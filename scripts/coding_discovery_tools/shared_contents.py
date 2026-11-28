@@ -9,6 +9,7 @@ from typing import Dict, Iterator, List
 logger = logging.getLogger(__name__)
 
 _TEXT_FIELDS = (("content", "content_sha256"), ("head", "head_sha256"))
+_REF_COST_CHARS = 100
 
 
 def _entries(tool: Dict) -> Iterator[Dict]:
@@ -34,12 +35,17 @@ def _digest(text: str) -> str:
 
 def _repeated_digests(tool: Dict) -> set:
     counts: Counter = Counter()
+    lengths: Dict[str, int] = {}
     for entry in _entries(tool):
         for field, _ in _TEXT_FIELDS:
             text = entry.get(field)
             if isinstance(text, str) and text:
-                counts[_digest(text)] += 1
-    return {digest for digest, count in counts.items() if count > 1}
+                digest = _digest(text)
+                counts[digest] += 1
+                lengths[digest] = len(text)
+    # Shared only when it shrinks the report: each ref, plus the map entry, costs under _REF_COST_CHARS.
+    return {digest for digest, count in counts.items()
+            if count > 1 and (count - 1) * lengths[digest] > (count + 1) * _REF_COST_CHARS}
 
 
 def has_repeated_texts(tools: List[Dict]) -> bool:

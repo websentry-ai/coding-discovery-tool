@@ -1685,18 +1685,22 @@ def send_report_to_backend(backend_url: str, api_key: str, report: Dict, app_nam
         payload["app_name"] = app_name
 
     # Skill folders are an add-on: a report too big for the backend goes without them, never not at all.
-    # Done before the hash, so the hash matches what is sent.
+    # Size is judged on the compact form (repeated texts sent once); the hash below is of the expanded tools.
     from . import skill_folder_helpers
-    if isinstance(payload.get("tools"), list) and len(json.dumps(payload)) > skill_folder_helpers.MAX_REPORT_BYTES:
-        payload["tools"] = copy.deepcopy(payload["tools"])
-        dropped = skill_folder_helpers.drop_all_folders(payload)
-        if dropped:
-            logger.warning(f"Report is over {skill_folder_helpers.MAX_REPORT_BYTES // (1024 * 1024)} MB; "
-                           f"sending {dropped} skill(s) as SKILL.md only, without their folders")
+    from .shared_contents import dedup_shared_contents
+    tools = payload.get("tools")
+    if isinstance(tools, list):
+        payload["tools"] = dedup_shared_contents(tools)
+        if len(json.dumps(payload)) > skill_folder_helpers.MAX_REPORT_BYTES:
+            tools = payload["tools"] = copy.deepcopy(tools)
+            dropped = skill_folder_helpers.drop_all_folders(payload)
+            payload["tools"] = dedup_shared_contents(tools)
+            if dropped:
+                logger.warning(f"Report is over {skill_folder_helpers.MAX_REPORT_BYTES // (1024 * 1024)} MB; "
+                               f"sending {dropped} skill(s) as SKILL.md only, without their folders")
 
     # Stamp tool_name + hash atomically; backend uses both to dedup unchanged re-scans.
     from .s3_uploader import compute_payload_hash, should_use_s3, try_s3_upload
-    tools = payload.get("tools")
     if isinstance(tools, list) and len(tools) == 1 and isinstance(tools[0], dict):
         raw_name = tools[0].get("name")
         if isinstance(raw_name, str) and raw_name.strip():

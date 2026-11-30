@@ -3339,8 +3339,10 @@ _SENTRY_DSN = os.environ.get(
     "https://62a73a0043568547cb63a35394b63906@o4509196569149440.ingest.us.sentry.io/4510874666663936",
 )
 _SENTRY_ENV = os.environ.get("AI_DISCOVERY_SENTRY_ENV", "production")
-# Every event sent to Sentry is also copied here.
-_GLITCHTIP_DSN = "https://09d866a8f3f34a269220c73a069e3e49@sentry.unboundsecurity.ai/7"
+# Every event sent to Sentry is also copied here, unless AI_DISCOVERY_SENTRY_DSN is set (even to empty).
+_GLITCHTIP_DSN = "" if "AI_DISCOVERY_SENTRY_DSN" in os.environ else (
+    "https://09d866a8f3f34a269220c73a069e3e49@sentry.unboundsecurity.ai/7"
+)
 
 
 def _parse_sentry_dsn(dsn: str) -> Optional[Dict[str, str]]:

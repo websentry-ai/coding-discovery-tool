@@ -95,7 +95,7 @@ class TestLockHeldRunIsRecorded(unittest.TestCase):
         self.assertEqual(event["scan_event"], "skipped")
         self.assertEqual(event["reason"], "another scan is running")
         self.assertEqual(uuid.UUID(event["run_id"]).version, 4)
-        self.assertTrue(event["device_id"])
+        self.assertTrue(event["device_discovery_id"])
         # The lock belongs to the running scan; a skipped run must leave it alone.
         self.assertTrue(self.lock.exists(), "the skipped run removed another run's lock")
 

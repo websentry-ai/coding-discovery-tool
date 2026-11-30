@@ -1520,7 +1520,7 @@ def send_scan_event(
         Tuple of (success, retryable): success=True if sent, retryable=True if caller should queue
     """
     payload = {
-        "device_id": device_id,
+        "device_discovery_id": device_id,
         "run_id": run_id,
         "scan_event": scan_event,
     }
@@ -1692,18 +1692,22 @@ def send_report_to_backend(backend_url: str, api_key: str, report: Dict, app_nam
         payload["app_name"] = app_name
 
     # Skill folders are an add-on: a report too big for the backend goes without them, never not at all.
-    # Done before the hash, so the hash matches what is sent.
+    # Size is judged on the compact form (repeated texts sent once); the hash below is of the expanded tools.
     from . import skill_folder_helpers
-    if isinstance(payload.get("tools"), list) and len(json.dumps(payload)) > skill_folder_helpers.MAX_REPORT_BYTES:
-        payload["tools"] = copy.deepcopy(payload["tools"])
-        dropped = skill_folder_helpers.drop_all_folders(payload)
-        if dropped:
-            logger.warning(f"Report is over {skill_folder_helpers.MAX_REPORT_BYTES // (1024 * 1024)} MB; "
-                           f"sending {dropped} skill(s) as SKILL.md only, without their folders")
+    from .shared_contents import dedup_shared_contents
+    tools = payload.get("tools")
+    if isinstance(tools, list):
+        payload["tools"] = dedup_shared_contents(tools)
+        if len(json.dumps(payload)) > skill_folder_helpers.MAX_REPORT_BYTES:
+            tools = payload["tools"] = copy.deepcopy(tools)
+            dropped = skill_folder_helpers.drop_all_folders(payload)
+            payload["tools"] = dedup_shared_contents(tools)
+            if dropped:
+                logger.warning(f"Report is over {skill_folder_helpers.MAX_REPORT_BYTES // (1024 * 1024)} MB; "
+                               f"sending {dropped} skill(s) as SKILL.md only, without their folders")
 
     # Stamp tool_name + hash atomically; backend uses both to dedup unchanged re-scans.
     from .s3_uploader import compute_payload_hash, should_use_s3, try_s3_upload
-    tools = payload.get("tools")
     if isinstance(tools, list) and len(tools) == 1 and isinstance(tools[0], dict):
         raw_name = tools[0].get("name")
         if isinstance(raw_name, str) and raw_name.strip():
@@ -3342,6 +3346,10 @@ _SENTRY_DSN = os.environ.get(
     "https://62a73a0043568547cb63a35394b63906@o4509196569149440.ingest.us.sentry.io/4510874666663936",
 )
 _SENTRY_ENV = os.environ.get("AI_DISCOVERY_SENTRY_ENV", "production")
+# Every event sent to Sentry is also copied here, unless AI_DISCOVERY_SENTRY_DSN is set (even to empty).
+_GLITCHTIP_DSN = "" if "AI_DISCOVERY_SENTRY_DSN" in os.environ else (
+    "https://09d866a8f3f34a269220c73a069e3e49@sentry.unboundsecurity.ai/7"
+)
 
 
 def _parse_sentry_dsn(dsn: str) -> Optional[Dict[str, str]]:
@@ -3396,6 +3404,7 @@ _sentry_sent_signatures = set()
 _sentry_event_count = 0
 _sentry_consecutive_fails = 0
 _sentry_dead_this_run = False
+_glitchtip_consecutive_fails = 0
 
 # Threads that may not report: the per-run state above has no lock.
 _sentry_thread_state = threading.local()
@@ -3593,10 +3602,12 @@ def npm_prefix_state() -> str:
 def reset_sentry_run_state() -> None:
     """Reset the per-run Sentry dedup / circuit-breaker state."""
     global _sentry_event_count, _sentry_consecutive_fails, _sentry_dead_this_run
+    global _glitchtip_consecutive_fails
     _sentry_sent_signatures.clear()
     _sentry_event_count = 0
     _sentry_consecutive_fails = 0
     _sentry_dead_this_run = False
+    _glitchtip_consecutive_fails = 0
     _rejected_binaries.clear()
     _vscode_bundles_found.clear()
     _cowork_probes.clear()
@@ -3657,6 +3668,48 @@ def _is_ci_or_local_event(ctx: Dict) -> bool:
         return False
 
 
+def _post_sentry_event(dsn: Dict[str, str], payload_path: str, timeout: int) -> bool:
+    """POST an event file to a Sentry-compatible store endpoint. True when curl exits 0."""
+    sentry_auth = f"Sentry sentry_version=7, sentry_key={dsn['key']}, sentry_client=ai-tools-discovery/1.0.0"
+    result = subprocess.run(
+        [
+            "curl", "-s", "-o", "/dev/null",
+            "-w", "%{http_code}",
+            "-X", "POST",
+            "-H", "Content-Type: application/json",
+            "-H", f"X-Sentry-Auth: {sentry_auth}",
+            "-d", f"@{payload_path}",
+            "--max-time", str(timeout),
+            dsn["store_url"],
+        ],
+        capture_output=True,
+        text=True,
+        timeout=timeout + 1,
+    )
+    sent_ok = (result.returncode == 0)
+    if sent_ok:
+        logger.debug(f"Sentry event sent to {dsn['store_url']} ({result.stdout.strip()})")
+    return sent_ok
+
+
+def _copy_event_to_glitchtip(payload_path: str, timeout: int, priority: bool) -> None:
+    """Send the same event file to GlitchTip. Never raises, and never touches the Sentry breaker."""
+    global _glitchtip_consecutive_fails
+    try:
+        dsn = _parse_sentry_dsn(_GLITCHTIP_DSN) if _GLITCHTIP_DSN else None
+        if not dsn or timeout < 1:
+            return
+        if _glitchtip_consecutive_fails >= _SENTRY_BREAKER_THRESHOLD and not priority:
+            return
+        sent_ok = False
+        try:
+            sent_ok = _post_sentry_event(dsn, payload_path, timeout)
+        finally:
+            _glitchtip_consecutive_fails = 0 if sent_ok else _glitchtip_consecutive_fails + 1
+    except Exception as glitchtip_err:
+        logger.debug(f"GlitchTip reporting failed: {glitchtip_err}")
+
+
 def report_to_sentry(
     exception: Exception,
     context: Optional[Dict] = None,
@@ -3674,7 +3727,7 @@ def report_to_sentry(
             (e.g. the no_tools_found summary) is delivered. Bypasses both the
             per-run event cap AND the circuit breaker so earlier transient
             per-tool send failures can't silently skip it -- it still gets ONE
-            attempt at the end of the run (bounded: at most one ~4s curl). Dedup
+            attempt at the end of the run (bounded: at most one ~4s curl per destination). Dedup
             is still honored (no spam). Reserve for a single terminal event/run.
     """
     try:
@@ -3745,7 +3798,6 @@ def report_to_sentry(
             "extra": ctx,
         }
 
-        sentry_auth = f"Sentry sentry_version=7, sentry_key={dsn['key']}, sentry_client=ai-tools-discovery/1.0.0"
         fd, tmp_path = tempfile.mkstemp(prefix="ai-discovery-sentry-", suffix=".json")
         sent_ok = False
         try:
@@ -3753,24 +3805,13 @@ def report_to_sentry(
                 os.write(fd, json.dumps(payload).encode("utf-8"))
             finally:
                 os.close(fd)
-            result = subprocess.run(
-                [
-                    "curl", "-s", "-o", "/dev/null",
-                    "-w", "%{http_code}",
-                    "-X", "POST",
-                    "-H", "Content-Type: application/json",
-                    "-H", f"X-Sentry-Auth: {sentry_auth}",
-                    "-d", f"@{tmp_path}",
-                    "--max-time", str(event_timeout),
-                    dsn["store_url"],
-                ],
-                capture_output=True,
-                text=True,
-                timeout=event_timeout + 1,
-            )
-            sent_ok = (result.returncode == 0)
-            if sent_ok:
-                logger.debug(f"Sentry event sent ({result.stdout.strip()})")
+            post_started = time.monotonic()
+            try:
+                sent_ok = _post_sentry_event(dsn, tmp_path, event_timeout)
+            finally:
+                glitchtip_timeout = event_timeout if max_seconds is None else int(
+                    min(event_timeout, max_seconds - (time.monotonic() - post_started)))
+                _copy_event_to_glitchtip(tmp_path, glitchtip_timeout, priority)
         finally:
             try:
                 os.unlink(tmp_path)
@@ -3824,7 +3865,7 @@ def send_discovery_metrics(
 
     url = f"{normalize_url(backend_url)}/api/v1/ai-tools/report/"
     payload: Dict[str, Any] = {
-        "device_id": device_id,
+        "device_discovery_id": device_id,
         "tools": [],
         "sentry_metrics": sentry_metrics,
     }

@@ -130,6 +130,7 @@ try:
     from .plugin_extraction_helpers import extract_claude_code_plugins, extract_cursor_plugins, build_plugin_install_path_lookup, extract_plugin_skills
     from .path_containment import owned_boundary
     from .s3_uploader import compute_payload_hash
+    from .shared_contents import has_repeated_texts
     from .hooks_extractor import extract_hooks, hook_files_for, hooks_from_settings, root_owned
     from .hook_policy import hook_policy_for
     from . import cache as discovery_cache
@@ -223,6 +224,7 @@ except ImportError:
     from scripts.coding_discovery_tools.plugin_extraction_helpers import extract_claude_code_plugins, extract_cursor_plugins, build_plugin_install_path_lookup, extract_plugin_skills
     from scripts.coding_discovery_tools.path_containment import owned_boundary
     from scripts.coding_discovery_tools.s3_uploader import compute_payload_hash
+    from scripts.coding_discovery_tools.shared_contents import has_repeated_texts
     from scripts.coding_discovery_tools.hooks_extractor import extract_hooks, hook_files_for, hooks_from_settings, root_owned
     from scripts.coding_discovery_tools.hook_policy import hook_policy_for
     from scripts.coding_discovery_tools import cache as discovery_cache
@@ -3826,7 +3828,7 @@ class AIToolsDetector:
         report = {
             "home_user": home_user,
             "system_user": system_user or home_user,
-            "device_id": device_id,
+            "device_discovery_id": device_id,
             "is_container": in_container(),
             "tools": [tool_for_report]
         }
@@ -3858,7 +3860,7 @@ class AIToolsDetector:
 
         return {
             "system_user": user_info,
-            "device_id": device_id,
+            "device_discovery_id": device_id,
             "tools": tools_with_projects
         }
 
@@ -4859,6 +4861,9 @@ def main():
                             memories_hash = (single_tool_report["tools"][0].get("memories") or {}).get("hash")
                             if memories_hash:
                                 local_payload_hash = f"{local_payload_hash}:{memories_hash}"
+                            # Reports with shared texts re-upload once: an oversize one was accepted here but refused by the backend.
+                            if has_repeated_texts(single_tool_report["tools"]):
+                                local_payload_hash = f"{local_payload_hash}:shared"
                         except Exception as hash_err:
                             local_payload_hash = None
                             logger.warning(f"  Could not compute payload hash, dedup disabled this run: {hash_err}")

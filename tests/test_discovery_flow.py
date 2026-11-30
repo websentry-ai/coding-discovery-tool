@@ -790,7 +790,7 @@ class TestSentryRunGuards(unittest.TestCase):
             report_to_sentry(RuntimeError("x"), {"phase": f"p{i}"})
         self.assertEqual(mock_run.call_count, 30)
 
-    def test_same_event_is_copied_to_glitchtip(self):
+    def _sentry_and_glitchtip_servers(self):
         servers = [HTTPServer(("127.0.0.1", 0), _CLIMockHandler) for _ in range(2)]
         for server in servers:
             server.requests, server.default_code = [], 200
@@ -798,13 +798,62 @@ class TestSentryRunGuards(unittest.TestCase):
             self.addCleanup(server.server_close)
             self.addCleanup(server.shutdown)
         sentry_port, glitchtip_port = (server.server_address[1] for server in servers)
-        with patch.object(utils_mod, "_SENTRY_DSN", f"http://k@127.0.0.1:{sentry_port}/1"), \
-             patch.object(utils_mod, "_GLITCHTIP_DSN", f"http://k@127.0.0.1:{glitchtip_port}/2"):
+        for name, port, project in (("_SENTRY_DSN", sentry_port, 1), ("_GLITCHTIP_DSN", glitchtip_port, 2)):
+            patcher = patch.object(utils_mod, name, f"http://k@127.0.0.1:{port}/{project}")
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return servers
+
+    def test_same_event_is_copied_to_glitchtip(self):
+        sentry, glitchtip = self._sentry_and_glitchtip_servers()
+        report_to_sentry(RuntimeError("x"), {"phase": "extract"})
+        self.assertEqual(1, len(sentry.requests))
+        self.assertEqual([event["event_id"] for event in sentry.requests],
+                         [event["event_id"] for event in glitchtip.requests])
+
+    def test_glitchtip_copy_groups_the_same_bug_across_scan_folders(self):
+        sentry, glitchtip = self._sentry_and_glitchtip_servers()
+
+        def frames_in(scan_folder):
+            return [{"filename": f"/private/var/folders/0z/T/{scan_folder}/scripts/coding_discovery_tools/utils.py",
+                     "lineno": 1840, "function": "send_report_to_backend"}]
+
+        for scan_folder, http_code in (("tmp.wUJAK3PwWf", 413), ("tmp.2obfHXgZ3i", 413), ("tmp.2obfHXgZ3i", 401)):
+            utils_mod.reset_sentry_run_state()
+            with patch.object(utils_mod, "_extract_frames", return_value=frames_in(scan_folder)):
+                report_to_sentry(RuntimeError(f"HTTP {http_code}: body from {scan_folder}"),
+                                 {"phase": "send_report", "http_code": http_code})
+        fingerprints = [event.get("fingerprint") for event in glitchtip.requests]
+        self.assertEqual(["RuntimeError", "utils.py:send_report_to_backend", "HTTP 413"], fingerprints[0])
+        self.assertEqual(fingerprints[0], fingerprints[1])
+        self.assertNotEqual(fingerprints[0], fingerprints[2])
+        self.assertEqual([None, None, None], [event.get("fingerprint") for event in sentry.requests])
+
+    def test_glitchtip_copy_without_a_fingerprint_when_building_it_fails(self):
+        sentry, glitchtip = self._sentry_and_glitchtip_servers()
+        with patch.object(utils_mod, "_grouping_fingerprint", side_effect=KeyError("frames")):
             report_to_sentry(RuntimeError("x"), {"phase": "extract"})
-        sentry_events, glitchtip_events = (server.requests for server in servers)
-        self.assertEqual(1, len(sentry_events))
-        self.assertEqual([event["event_id"] for event in sentry_events],
-                         [event["event_id"] for event in glitchtip_events])
+        self.assertEqual(1, len(glitchtip.requests))
+        self.assertNotIn("fingerprint", glitchtip.requests[0])
+
+    def test_glitchtip_fingerprint_keeps_os_folders_and_skips_version_specific_frames(self):
+        scan_folder = "C:\\Users\\x\\AppData\\Local\\Temp\\tmpabc\\scripts\\coding_discovery_tools\\"
+        frames = [
+            {"filename": scan_folder + "ai_tools_discovery.py", "function": "main"},
+            {"filename": scan_folder + "windows\\cursor\\mcp_config_extractor.py", "function": "<listcomp>"},
+            {"filename": scan_folder + "windows\\cursor\\mcp_config_extractor.py", "function": "extract"},
+            {"filename": "C:\\Python312\\Lib\\json\\decoder.py", "function": "decode"},
+        ]
+
+        def fingerprint_for(event_frames):
+            exception = {"type": "ValueError", "stacktrace": {"frames": event_frames}}
+            return utils_mod._grouping_fingerprint({"exception": {"values": [exception]}, "extra": {}})
+
+        self.assertEqual(
+            ["ValueError", "ai_tools_discovery.py:main", "windows/cursor/mcp_config_extractor.py:extract"],
+            fingerprint_for(frames))
+        self.assertEqual(["ValueError", "decoder.py:decode"], fingerprint_for(frames[3:]))
+        self.assertIsNone(fingerprint_for([]))
 
     def test_glitchtip_copy_is_off_when_the_sentry_dsn_is_overridden(self):
         probe = "import scripts.coding_discovery_tools.utils as u; print(bool(u._GLITCHTIP_DSN))"

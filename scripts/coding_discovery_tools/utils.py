@@ -1809,7 +1809,7 @@ def send_report_to_backend(backend_url: str, api_key: str, report: Dict, app_nam
                     try:
                         raise RuntimeError(error_msg)
                     except RuntimeError as exc:
-                        report_to_sentry(exc, {**ctx, "phase": "send_report", "attempt": attempt, "curl_stderr": (result.stderr.strip() or "")[:1024]}, level="warning",
+                        report_to_sentry(exc, {**ctx, "phase": "send_report", "attempt": attempt, "curl_exit_code": result.returncode, "curl_stderr": (result.stderr.strip() or "")[:1024]}, level="warning",
                                          max_seconds=_left_for_telemetry())
                     return (False, True)
 
@@ -3692,8 +3692,42 @@ def _post_sentry_event(dsn: Dict[str, str], payload_path: str, timeout: int) -> 
     return sent_ok
 
 
-def _copy_event_to_glitchtip(payload_path: str, timeout: int, priority: bool) -> None:
-    """Send the same event file to GlitchTip. Never raises, and never touches the Sentry breaker."""
+_AGENT_PACKAGE_DIR = "coding_discovery_tools/"
+
+
+def _frame_location(filename: str) -> str:
+    """The frame's path inside the agent package, without the per-scan temp folder."""
+    path = filename.replace("\\", "/")
+    if _AGENT_PACKAGE_DIR in path:
+        return path.rsplit(_AGENT_PACKAGE_DIR, 1)[1]
+    return path.rsplit("/", 1)[-1]
+
+
+def _grouping_fingerprint(payload: Dict) -> Optional[List[str]]:
+    """Group by error type and code path, since GlitchTip would otherwise split on the temp folder."""
+    exception = payload["exception"]["values"][-1]
+    frames = exception["stacktrace"]["frames"]
+    # Python 3.12 inlines comprehensions, so <listcomp>-style frames would split the same bug by version.
+    named_frames = [frame for frame in frames if not str(frame.get("function", "")).startswith("<")]
+    agent_frames = [
+        frame for frame in named_frames if _AGENT_PACKAGE_DIR in str(frame.get("filename", "")).replace("\\", "/")
+    ]
+    chosen_frames = agent_frames or named_frames[-1:] or frames[-1:]
+    if not chosen_frames:
+        return None
+    fingerprint = [str(exception["type"])]
+    fingerprint += [f"{_frame_location(str(frame['filename']))}:{frame['function']}" for frame in chosen_frames[-10:]]
+    http_code = payload["extra"].get("http_code")
+    if http_code:
+        fingerprint.append(f"HTTP {http_code}")
+    curl_exit_code = payload["extra"].get("curl_exit_code")
+    if curl_exit_code:
+        fingerprint.append(f"curl exit {curl_exit_code}")
+    return fingerprint
+
+
+def _copy_event_to_glitchtip(payload: Dict, timeout: int, priority: bool) -> None:
+    """Send the event to GlitchTip with a grouping fingerprint. Never raises or touches the Sentry breaker."""
     global _glitchtip_consecutive_fails
     try:
         dsn = _parse_sentry_dsn(_GLITCHTIP_DSN) if _GLITCHTIP_DSN else None
@@ -3701,11 +3735,26 @@ def _copy_event_to_glitchtip(payload_path: str, timeout: int, priority: bool) ->
             return
         if _glitchtip_consecutive_fails >= _SENTRY_BREAKER_THRESHOLD and not priority:
             return
-        sent_ok = False
         try:
+            fingerprint = _grouping_fingerprint(payload)
+        except Exception as fingerprint_err:
+            logger.debug(f"GlitchTip fingerprint failed; sending with default grouping: {fingerprint_err}")
+            fingerprint = None
+        glitchtip_payload = {**payload, "fingerprint": fingerprint} if fingerprint else payload
+        sent_ok = False
+        fd, payload_path = tempfile.mkstemp(prefix="ai-discovery-glitchtip-", suffix=".json")
+        try:
+            try:
+                os.write(fd, json.dumps(glitchtip_payload).encode("utf-8"))
+            finally:
+                os.close(fd)
             sent_ok = _post_sentry_event(dsn, payload_path, timeout)
         finally:
             _glitchtip_consecutive_fails = 0 if sent_ok else _glitchtip_consecutive_fails + 1
+            try:
+                os.unlink(payload_path)
+            except OSError:
+                pass
     except Exception as glitchtip_err:
         logger.debug(f"GlitchTip reporting failed: {glitchtip_err}")
 
@@ -3811,7 +3860,7 @@ def report_to_sentry(
             finally:
                 glitchtip_timeout = event_timeout if max_seconds is None else int(
                     min(event_timeout, max_seconds - (time.monotonic() - post_started)))
-                _copy_event_to_glitchtip(tmp_path, glitchtip_timeout, priority)
+                _copy_event_to_glitchtip(payload, glitchtip_timeout, priority)
         finally:
             try:
                 os.unlink(tmp_path)

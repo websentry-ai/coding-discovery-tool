@@ -855,6 +855,19 @@ class TestSentryRunGuards(unittest.TestCase):
         self.assertEqual(["ValueError", "decoder.py:decode"], fingerprint_for(frames[3:]))
         self.assertIsNone(fingerprint_for([]))
 
+    def test_glitchtip_fingerprint_splits_network_failures_by_curl_exit_code(self):
+        frames = [{"filename": "/tmp/tmp.a/scripts/coding_discovery_tools/utils.py",
+                   "function": "send_report_to_backend"}]
+
+        def fingerprint_for(extra):
+            exception = {"type": "RuntimeError", "stacktrace": {"frames": frames}}
+            return utils_mod._grouping_fingerprint({"exception": {"values": [exception]}, "extra": extra})
+
+        extras = ({"curl_exit_code": 6}, {"curl_exit_code": 35}, {})
+        dns, tls, no_exit_code = (fingerprint_for(extra) for extra in extras)
+        self.assertEqual(["RuntimeError", "utils.py:send_report_to_backend", "curl exit 6"], dns)
+        self.assertEqual(3, len({tuple(dns), tuple(tls), tuple(no_exit_code)}))
+
     def test_glitchtip_copy_is_off_when_the_sentry_dsn_is_overridden(self):
         probe = "import scripts.coding_discovery_tools.utils as u; print(bool(u._GLITCHTIP_DSN))"
         base_env = {name: value for name, value in os.environ.items() if name != "AI_DISCOVERY_SENTRY_DSN"}

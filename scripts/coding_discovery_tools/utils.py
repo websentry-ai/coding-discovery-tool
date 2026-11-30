@@ -1809,7 +1809,7 @@ def send_report_to_backend(backend_url: str, api_key: str, report: Dict, app_nam
                     try:
                         raise RuntimeError(error_msg)
                     except RuntimeError as exc:
-                        report_to_sentry(exc, {**ctx, "phase": "send_report", "attempt": attempt, "curl_stderr": (result.stderr.strip() or "")[:1024]}, level="warning",
+                        report_to_sentry(exc, {**ctx, "phase": "send_report", "attempt": attempt, "curl_exit_code": result.returncode, "curl_stderr": (result.stderr.strip() or "")[:1024]}, level="warning",
                                          max_seconds=_left_for_telemetry())
                     return (False, True)
 
@@ -3720,6 +3720,9 @@ def _grouping_fingerprint(payload: Dict) -> Optional[List[str]]:
     http_code = payload["extra"].get("http_code")
     if http_code:
         fingerprint.append(f"HTTP {http_code}")
+    curl_exit_code = payload["extra"].get("curl_exit_code")
+    if curl_exit_code:
+        fingerprint.append(f"curl exit {curl_exit_code}")
     return fingerprint
 
 

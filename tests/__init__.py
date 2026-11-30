@@ -9,6 +9,9 @@ import shutil
 import tempfile
 from unittest.mock import patch
 
+# Sentry and its GlitchTip copy are off for every test process and its children unless a test sets a DSN itself.
+os.environ.setdefault("AI_DISCOVERY_SENTRY_DSN", "")
+
 # Stub the MCP scanner so config-parsing tests don't spawn real subprocesses.
 patch(
     "scripts.coding_discovery_tools.mcp_extraction_helpers._scan_servers_in_mapping",

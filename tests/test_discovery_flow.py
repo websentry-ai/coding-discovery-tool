@@ -790,6 +790,69 @@ class TestSentryRunGuards(unittest.TestCase):
             report_to_sentry(RuntimeError("x"), {"phase": f"p{i}"})
         self.assertEqual(mock_run.call_count, 30)
 
+    @patch.object(utils_mod, "_GLITCHTIP_DSN", "https://key@glitchtip.example/2")
+    @patch.object(utils_mod, "_SENTRY_DSN", "https://key@host.example/1")
+    @patch("subprocess.run")
+    def test_same_event_is_copied_to_glitchtip(self, mock_run):
+        sent = []
+
+        def side_effect(cmd, *a, **kwargs):
+            path = cmd[cmd.index("-d") + 1].lstrip("@")
+            sent.append((cmd[-1], json.loads(Path(path).read_text())["event_id"]))
+            return Mock(returncode=0, stdout="200")
+
+        mock_run.side_effect = side_effect
+        report_to_sentry(RuntimeError("x"), {"phase": "extract"})
+        self.assertEqual(
+            ["https://host.example/api/1/store/", "https://glitchtip.example/api/2/store/"],
+            [url for url, _ in sent])
+        self.assertEqual(sent[0][1], sent[1][1])
+
+    @patch.object(utils_mod, "_GLITCHTIP_DSN", "https://key@glitchtip.example/2")
+    @patch.object(utils_mod, "_SENTRY_DSN", "https://key@host.example/1")
+    @patch("subprocess.run")
+    def test_blocked_glitchtip_leaves_sentry_reporting_on(self, mock_run):
+        mock_run.side_effect = lambda cmd, *a, **kwargs: Mock(
+            returncode=7 if "glitchtip.example" in cmd[-1] else 0, stdout="")
+        for i in range(6):
+            report_to_sentry(RuntimeError("x"), {"phase": f"p{i}"})
+        urls = [call.args[0][-1] for call in mock_run.call_args_list]
+        self.assertEqual(6, sum("host.example" in url for url in urls))
+        self.assertEqual(3, sum("glitchtip.example" in url for url in urls))
+        self.assertFalse(utils_mod._sentry_dead_this_run)
+
+    @patch.object(utils_mod, "_GLITCHTIP_DSN", "https://key@glitchtip.example/2")
+    @patch.object(utils_mod, "_SENTRY_DSN", "https://key@host.example/1")
+    @patch("subprocess.run")
+    def test_glitchtip_copy_still_goes_when_the_sentry_post_raises(self, mock_run):
+        def side_effect(cmd, *a, **kwargs):
+            if "host.example" in cmd[-1]:
+                raise subprocess.TimeoutExpired(cmd, 4)
+            return Mock(returncode=0, stdout="200")
+
+        mock_run.side_effect = side_effect
+        report_to_sentry(RuntimeError("x"), {"phase": "extract"})
+        self.assertEqual(2, mock_run.call_count)
+        self.assertEqual("https://glitchtip.example/api/2/store/", mock_run.call_args_list[1].args[0][-1])
+
+    @patch.object(utils_mod, "_GLITCHTIP_DSN", "https://key@glitchtip.example/2")
+    @patch.object(utils_mod, "_SENTRY_DSN", "https://key@host.example/1")
+    @patch("subprocess.run", return_value=Mock(returncode=0, stdout="200"))
+    def test_glitchtip_copy_stays_inside_the_callers_time_budget(self, mock_run):
+        report_to_sentry(RuntimeError("x"), {"phase": "tight"}, max_seconds=1)
+        self.assertEqual(1, mock_run.call_count)
+        report_to_sentry(RuntimeError("x"), {"phase": "roomy"}, max_seconds=7)
+        glitchtip_cmd = mock_run.call_args_list[2].args[0]
+        self.assertEqual("https://glitchtip.example/api/2/store/", glitchtip_cmd[-1])
+        self.assertEqual("3", glitchtip_cmd[glitchtip_cmd.index("--max-time") + 1])
+
+    @patch.object(utils_mod, "_GLITCHTIP_DSN", "https://key@glitchtip.example/2")
+    @patch.object(utils_mod, "_SENTRY_DSN", "")
+    @patch("subprocess.run", return_value=Mock(returncode=0, stdout="200"))
+    def test_no_glitchtip_copy_when_sentry_is_off(self, mock_run):
+        report_to_sentry(RuntimeError("x"), {"phase": "extract"})
+        self.assertEqual(0, mock_run.call_count)
+
 
 class TestSentryRunContext(unittest.TestCase):
     """Call sites that cannot reach main()'s context — the detect loop lives inside

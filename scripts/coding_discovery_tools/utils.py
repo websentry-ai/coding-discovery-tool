@@ -3339,6 +3339,8 @@ _SENTRY_DSN = os.environ.get(
     "https://62a73a0043568547cb63a35394b63906@o4509196569149440.ingest.us.sentry.io/4510874666663936",
 )
 _SENTRY_ENV = os.environ.get("AI_DISCOVERY_SENTRY_ENV", "production")
+# Every event sent to Sentry is also copied here.
+_GLITCHTIP_DSN = "https://09d866a8f3f34a269220c73a069e3e49@sentry.unboundsecurity.ai/7"
 
 
 def _parse_sentry_dsn(dsn: str) -> Optional[Dict[str, str]]:
@@ -3393,6 +3395,7 @@ _sentry_sent_signatures = set()
 _sentry_event_count = 0
 _sentry_consecutive_fails = 0
 _sentry_dead_this_run = False
+_glitchtip_consecutive_fails = 0
 
 # Held by reference, so the fields main() adds later (device_id, run_id) reach
 # every event without each call site having to thread the context through.
@@ -3569,10 +3572,12 @@ def npm_prefix_state() -> str:
 def reset_sentry_run_state() -> None:
     """Reset the per-run Sentry dedup / circuit-breaker state."""
     global _sentry_event_count, _sentry_consecutive_fails, _sentry_dead_this_run
+    global _glitchtip_consecutive_fails
     _sentry_sent_signatures.clear()
     _sentry_event_count = 0
     _sentry_consecutive_fails = 0
     _sentry_dead_this_run = False
+    _glitchtip_consecutive_fails = 0
     _rejected_binaries.clear()
     _vscode_bundles_found.clear()
     _cowork_probes.clear()
@@ -3633,6 +3638,48 @@ def _is_ci_or_local_event(ctx: Dict) -> bool:
         return False
 
 
+def _post_sentry_event(dsn: Dict[str, str], payload_path: str, timeout: int) -> bool:
+    """POST an event file to a Sentry-compatible store endpoint. True when curl exits 0."""
+    sentry_auth = f"Sentry sentry_version=7, sentry_key={dsn['key']}, sentry_client=ai-tools-discovery/1.0.0"
+    result = subprocess.run(
+        [
+            "curl", "-s", "-o", "/dev/null",
+            "-w", "%{http_code}",
+            "-X", "POST",
+            "-H", "Content-Type: application/json",
+            "-H", f"X-Sentry-Auth: {sentry_auth}",
+            "-d", f"@{payload_path}",
+            "--max-time", str(timeout),
+            dsn["store_url"],
+        ],
+        capture_output=True,
+        text=True,
+        timeout=timeout + 1,
+    )
+    sent_ok = (result.returncode == 0)
+    if sent_ok:
+        logger.debug(f"Sentry event sent to {dsn['store_url']} ({result.stdout.strip()})")
+    return sent_ok
+
+
+def _copy_event_to_glitchtip(payload_path: str, timeout: int, priority: bool) -> None:
+    """Send the same event file to GlitchTip. Never raises, and never touches the Sentry breaker."""
+    global _glitchtip_consecutive_fails
+    try:
+        dsn = _parse_sentry_dsn(_GLITCHTIP_DSN) if _GLITCHTIP_DSN else None
+        if not dsn or timeout < 1:
+            return
+        if _glitchtip_consecutive_fails >= _SENTRY_BREAKER_THRESHOLD and not priority:
+            return
+        sent_ok = False
+        try:
+            sent_ok = _post_sentry_event(dsn, payload_path, timeout)
+        finally:
+            _glitchtip_consecutive_fails = 0 if sent_ok else _glitchtip_consecutive_fails + 1
+    except Exception as glitchtip_err:
+        logger.debug(f"GlitchTip reporting failed: {glitchtip_err}")
+
+
 def report_to_sentry(
     exception: Exception,
     context: Optional[Dict] = None,
@@ -3650,7 +3697,7 @@ def report_to_sentry(
             (e.g. the no_tools_found summary) is delivered. Bypasses both the
             per-run event cap AND the circuit breaker so earlier transient
             per-tool send failures can't silently skip it -- it still gets ONE
-            attempt at the end of the run (bounded: at most one ~4s curl). Dedup
+            attempt at the end of the run (bounded: at most one ~4s curl per destination). Dedup
             is still honored (no spam). Reserve for a single terminal event/run.
     """
     try:
@@ -3719,7 +3766,6 @@ def report_to_sentry(
             "extra": ctx,
         }
 
-        sentry_auth = f"Sentry sentry_version=7, sentry_key={dsn['key']}, sentry_client=ai-tools-discovery/1.0.0"
         fd, tmp_path = tempfile.mkstemp(prefix="ai-discovery-sentry-", suffix=".json")
         sent_ok = False
         try:
@@ -3727,24 +3773,13 @@ def report_to_sentry(
                 os.write(fd, json.dumps(payload).encode("utf-8"))
             finally:
                 os.close(fd)
-            result = subprocess.run(
-                [
-                    "curl", "-s", "-o", "/dev/null",
-                    "-w", "%{http_code}",
-                    "-X", "POST",
-                    "-H", "Content-Type: application/json",
-                    "-H", f"X-Sentry-Auth: {sentry_auth}",
-                    "-d", f"@{tmp_path}",
-                    "--max-time", str(event_timeout),
-                    dsn["store_url"],
-                ],
-                capture_output=True,
-                text=True,
-                timeout=event_timeout + 1,
-            )
-            sent_ok = (result.returncode == 0)
-            if sent_ok:
-                logger.debug(f"Sentry event sent ({result.stdout.strip()})")
+            post_started = time.monotonic()
+            try:
+                sent_ok = _post_sentry_event(dsn, tmp_path, event_timeout)
+            finally:
+                glitchtip_timeout = event_timeout if max_seconds is None else int(
+                    min(event_timeout, max_seconds - (time.monotonic() - post_started)))
+                _copy_event_to_glitchtip(tmp_path, glitchtip_timeout, priority)
         finally:
             try:
                 os.unlink(tmp_path)

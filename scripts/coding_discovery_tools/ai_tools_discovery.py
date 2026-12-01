@@ -2313,10 +2313,12 @@ class AIToolsDetector:
             path = Path(record.get("settings_path", "")) if isinstance(record, dict) else Path()
             if path.parent.name == ".claude" and path.name in ("settings.json", "settings.local.json"):
                 project_paths.add(str(path.parent.parent))
-        if hook_files_for(tool.get("name", "")) is None:
+        # Routed: the hook spec is keyed on the product, and a rebranded row would
+        # otherwise match no spec and report no hooks at all.
+        if hook_files_for(routing) is None:
             return  # this product reads no hook files; skip the home scan
         homes = _scan_user_homes()
-        hooks_by_project = extract_hooks(tool.get("name", ""), homes, project_paths)
+        hooks_by_project = extract_hooks(routing, homes, project_paths)
         plist_hooks = [hook for record in tool.get("_settings") or []
                        if isinstance(record, dict) and record.get("scope") == "managed_plist"
                        for hook in hooks_from_settings((record.get("raw_settings") or {}).get("hooks"),

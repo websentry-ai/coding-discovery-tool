@@ -175,6 +175,43 @@ class LinuxFindsTheRenamedLauncher(unittest.TestCase):
         self.assertEqual("Cursor", self._detector().tool_name)
 
 
+class HooksStillReachTheRenamedEditor(unittest.TestCase):
+    """The hook spec is keyed on the product, so a rebranded row has to be routed
+    before it is looked up. Unrouted, the row matches no spec and the editor
+    reports no hooks at all — including Unbound's own, so a protected install
+    would read as unprotected.
+    """
+
+    def test_the_hook_spec_is_found_under_the_routed_name(self):
+        from scripts.coding_discovery_tools.ai_tools_discovery import _routing_name
+        from scripts.coding_discovery_tools.hooks_extractor import hook_files_for
+        self.assertIsNone(hook_files_for("Grok Build"),
+                          "the raw brand is not a hook spec key; routing is what makes it one")
+        self.assertIsNotNone(hook_files_for(_routing_name({"name": "Grok Build"})))
+
+    def test_both_brands_read_the_same_hook_files(self):
+        from scripts.coding_discovery_tools.ai_tools_discovery import _routing_name
+        from scripts.coding_discovery_tools.hooks_extractor import hook_files_for
+        self.assertEqual(hook_files_for("Cursor"),
+                         hook_files_for(_routing_name({"name": "Grok Build"})))
+
+    def test_the_merge_step_looks_the_spec_up_by_routed_name(self):
+        """``_merge_hooks_into_projects`` cannot be called in isolation, so its
+        lookups are read from source. ``ArtifactExtractionStillRoutes`` covers the
+        alias itself."""
+        import ast
+        path = (Path(__file__).resolve().parent.parent
+                / "scripts" / "coding_discovery_tools" / "ai_tools_discovery.py")
+        src = path.read_text()
+        fn = next(n for n in ast.walk(ast.parse(src))
+                  if isinstance(n, ast.FunctionDef) and n.name == "_merge_hooks_into_projects")
+        seg = "\n".join(src.split("\n")[fn.lineno - 1:fn.end_lineno])
+        for call in ("hook_files_for(", "extract_hooks("):
+            for line in (ln for ln in seg.splitlines() if call in ln):
+                self.assertNotIn('tool.get("name"', line,
+                                 f"a rebranded row reports no hooks here: {line.strip()}")
+
+
 class SubscriptionEnrichmentSurvivesTheRename(unittest.TestCase):
     """Plan enrichment dispatches on the reported name, so a renamed install
     reaches it only through the routing alias. An unrouted compare there costs a

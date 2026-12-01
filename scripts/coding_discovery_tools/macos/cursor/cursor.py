@@ -56,7 +56,9 @@ class MacOSCursorDetector(BaseToolDetector):
         }
 
     def _resolve_app_path(self) -> Optional[Path]:
-        """The installed bundle: machine-wide, else the scanned user's own."""
+        """The installed bundle, rebranded name first, then machine-wide before the
+        scanned user's own. An in-place update can leave the old bundle behind, so
+        brand outranks scope here: a leftover must not answer for a live install."""
         user_home = getattr(self, 'user_home', None)
         candidates = (macos_app_candidates(self.REBRANDED_APP_PATH, user_home)
                       + macos_app_candidates(self.DEFAULT_APP_PATH, user_home))

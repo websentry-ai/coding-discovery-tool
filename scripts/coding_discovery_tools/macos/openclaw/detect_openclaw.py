@@ -11,7 +11,7 @@ from ...macos_extraction_helpers import (
     scan_user_directories,
     is_running_as_root
 )
-from ...utils import resolve_npm_global_tool_bin
+from ...utils import resolve_npm_global_tool_bin, run_command
 
 from ...mcp_extraction_helpers import (
     extract_roo_mcp_from_dir,
@@ -96,18 +96,8 @@ class MacOSOpenClawDetector(BaseOpenClawDetector):
 
     def get_version(self, binary_path: str) -> Optional[str]:
         """Get the version of the binary."""
-        try:
-            result = subprocess.run(
-                [binary_path, "--version"],
-                capture_output=True,
-                text=True,
-                timeout=5
-            )
-            if result.returncode == 0:
-                return result.stdout.strip()
-        except Exception as e:
-            logger.debug(f"Version check failed for {binary_path}: {e}")
-        return None
+        # run_command refuses, on a root scan, a binary another account could have planted.
+        return run_command([binary_path, "--version"], 5)
 
     def _check_binary(self) -> Optional[str]:
         """Check if binary is in PATH."""

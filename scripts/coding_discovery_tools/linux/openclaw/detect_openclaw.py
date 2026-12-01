@@ -9,7 +9,7 @@ from typing import Optional, Dict
 
 from ...coding_tool_base import BaseOpenClawDetector
 from ...linux_extraction_helpers import get_linux_user_homes, is_running_as_root, scan_user_directories
-from ...utils import resolve_npm_global_tool_bin
+from ...utils import resolve_npm_global_tool_bin, run_command
 
 logger = logging.getLogger(__name__)
 
@@ -64,18 +64,8 @@ class LinuxOpenClawDetector(BaseOpenClawDetector):
             data["version"] = self.get_version(path)
 
     def get_version(self, binary_path: str) -> Optional[str]:
-        try:
-            result = subprocess.run(
-                [binary_path, "--version"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
-            if result.returncode == 0:
-                return result.stdout.strip()
-        except Exception as e:
-            logger.debug(f"Version check failed for {binary_path}: {e}")
-        return None
+        # run_command refuses, on a root scan, a binary another account could have planted.
+        return run_command([binary_path, "--version"], 5)
 
     def _check_binary(self) -> Optional[str]:
         return shutil.which("openclaw")

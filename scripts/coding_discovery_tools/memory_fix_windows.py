@@ -19,7 +19,7 @@ _SHARE_READ, _SHARE_WRITE, _SHARE_DELETE = 0x1, 0x2, 0x4
 _SHARE_ALL = _SHARE_READ | _SHARE_WRITE | _SHARE_DELETE
 _FILE_OPTIONS = _NON_DIRECTORY_FILE | _SYNCHRONOUS_IO | _OPEN_REPARSE_POINT
 _OBJ_CASE_INSENSITIVE = 0x40
-_ATTRIBUTE_NORMAL, _ATTRIBUTE_REPARSE_POINT = 0x80, 0x400
+_ATTRIBUTE_READONLY, _ATTRIBUTE_NORMAL, _ATTRIBUTE_REPARSE_POINT = 0x1, 0x80, 0x400
 _RENAME_INFORMATION_EX, _DISPOSITION_INFORMATION, _DISPOSITION_INFORMATION_EX = 65, 13, 64
 # FILE_DISPOSITION_DELETE | FILE_DISPOSITION_POSIX_SEMANTICS: the name goes at once, even while others hold it open.
 _DELETE_NOW = 0x1 | 0x2
@@ -167,11 +167,11 @@ def _final_path(handle: int) -> str:
 
 
 def _read_single_file(handle: int) -> bytes:
-    """The file's bytes, refused for a link or a file with more than one name."""
+    """The file's bytes, refused for a link, a read-only file or a file with more than one name."""
     api, info = _api(), _FileInfo()
     if not api.kernel32.GetFileInformationByHandle(handle, ctypes.byref(info)):
         raise _Failed("refused")
-    if info.attributes & _ATTRIBUTE_REPARSE_POINT or info.links != 1:
+    if info.attributes & (_ATTRIBUTE_REPARSE_POINT | _ATTRIBUTE_READONLY) or info.links != 1:
         raise _Failed("refused")
     if (info.size_high << 32 | info.size_low) > MAX_FILE_BYTES:
         raise _Failed("too_large")
@@ -291,31 +291,44 @@ def _rename(handle: int, folder: int, name: str) -> None:
         raise _status_failure(status)
 
 
-def _delete(handle: int) -> None:
-    """Deletes the handle's file at once where Windows can, else when the last handle on it closes; best effort."""
+def _delete(handle: int) -> bool:
+    """Deletes the handle's file at once where Windows can, else when the last handle on it closes; True if so."""
     api = _api()
     now = wintypes.ULONG(_DELETE_NOW)
-    if api.ntdll.NtSetInformationFile(handle, ctypes.byref(_IoStatus()), ctypes.byref(now), ctypes.sizeof(now),
-                                      _DISPOSITION_INFORMATION_EX):
-        on_close = ctypes.c_ubyte(1)
-        api.ntdll.NtSetInformationFile(handle, ctypes.byref(_IoStatus()), ctypes.byref(on_close), 1,
-                                       _DISPOSITION_INFORMATION)
+    if not api.ntdll.NtSetInformationFile(handle, ctypes.byref(_IoStatus()), ctypes.byref(now), ctypes.sizeof(now),
+                                          _DISPOSITION_INFORMATION_EX):
+        return True
+    on_close = ctypes.c_ubyte(1)
+    return not api.ntdll.NtSetInformationFile(handle, ctypes.byref(_IoStatus()), ctypes.byref(on_close), 1,
+                                              _DISPOSITION_INFORMATION)
+
+
+def _put_back(folder: int, original: int, name: str) -> None:
+    """Returns the original to its name; when a newer file took the name meanwhile, that file is kept instead."""
+    try:
+        _rename(original, folder, name)
+    except _Failed as failed:
+        # Only a taken name lets the original go; on any other failure it stays under its aside name.
+        if failed.reason == "changed":
+            _delete(original)
+        raise
 
 
 def _put_in_place(folder: int, original: int, temp: int, name: str) -> None:
     """Moves the held original aside, then the temp file to its name; whatever else appears at the name is kept."""
-    _rename(original, folder, ".%s.unbound-old-%s.tmp" % (name, os.urandom(8).hex()))
     try:
-        _rename(temp, folder, name)
-    except _Failed:
+        _rename(original, folder, ".%s.unbound-old-%s.tmp" % (name, os.urandom(8).hex()))
         try:
-            _rename(original, folder, name)
-        except _Failed as taken:
-            # Another file took the name while it was free; it is newer than the text that was read.
-            _delete(original)
-            raise _Failed("changed") from taken
+            _rename(temp, folder, name)
+        except _Failed:
+            _put_back(folder, original, name)
+            raise
+    except BaseException:
+        _delete(temp)
         raise
-    _delete(original)
+    # The fixed file is in place now; the old text must still leave the folder before this is a fix.
+    if not _delete(original):
+        raise _Failed("refused")
 
 
 def _replace(folder: int, original: int, name: str, data: bytes) -> None:
@@ -324,13 +337,14 @@ def _replace(folder: int, original: int, name: str, data: bytes) -> None:
     temp = _open(folder, temp_name, _GENERIC_WRITE | _DELETE | _WRITE_DAC | _WRITE_OWNER | _SYNCHRONIZE, 0,
                  _FILE_CREATE, _FILE_OPTIONS)
     try:
-        _keep_security(original, temp)
-        _write_all(temp, data)
-        _keep_attributes(original, temp)
+        try:
+            _keep_security(original, temp)
+            _write_all(temp, data)
+            _keep_attributes(original, temp)
+        except BaseException:
+            _delete(temp)
+            raise
         _put_in_place(folder, original, temp, name)
-    except BaseException:
-        _delete(temp)
-        raise
     finally:
         _close(temp)
 

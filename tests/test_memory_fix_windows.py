@@ -269,6 +269,46 @@ class WindowsFixRefusesAndLeavesTheFileAlone(_Folder):
         self.assertEqual(path.read_bytes(), text.encode())
         self.assert_only("m.md")
 
+    def test_a_failed_put_back_keeps_the_original_under_its_aside_name(self):
+        text = "t " + SECRET
+        path = self.write("m.md", text.encode())
+        rename, calls = windows_fix._rename, []
+
+        def refuse_after_the_move_aside(handle, folder, name):
+            calls.append(name)
+            if len(calls) > 1:
+                raise windows_fix._Failed("refused")
+            rename(handle, folder, name)
+
+        with patch.object(windows_fix, "_rename", side_effect=refuse_after_the_move_aside):
+            self.assert_failed(self.fix(path, text.encode(), [_span(text, SECRET)]), "refused")
+
+        aside = os.listdir(self.root)
+        self.assertEqual(len(aside), 1)
+        self.assertTrue(aside[0].startswith(".m.md.unbound-old-"), aside)
+        self.assertEqual((self.root / aside[0]).read_bytes(), text.encode())
+
+    def test_old_text_that_cannot_be_deleted_is_not_reported_as_fixed(self):
+        text = "t " + SECRET
+        path = self.write("m.md", text.encode())
+
+        with patch.object(windows_fix, "_delete", side_effect=lambda handle: False):
+            self.assert_failed(self.fix(path, text.encode(), [_span(text, SECRET)]), "refused")
+
+        self.assertEqual(path.read_text(), "t " + MARKER)
+        self.assertEqual(len(os.listdir(self.root)), 2)
+
+    def test_a_read_only_file_is_refused(self):
+        text = "t " + SECRET
+        path = self.write("m.md", text.encode())
+        ctypes.windll.kernel32.SetFileAttributesW(str(path), 0x1)
+        self.addCleanup(ctypes.windll.kernel32.SetFileAttributesW, str(path), 0x80)
+
+        self.assert_failed(self.fix(path, text.encode(), [_span(text, SECRET)]), "refused")
+
+        self.assertEqual(path.read_bytes(), text.encode())
+        self.assert_only("m.md")
+
     def test_a_file_owned_by_system_is_refused(self):
         text = "t " + SECRET
         path = self.write("m.md", text.encode())

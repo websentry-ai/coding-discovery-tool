@@ -152,6 +152,9 @@ EXEMPT = {
     "Replit": "not faked yet",
     "Pi Coding Agent": "not faked yet",
     "Grok Bot": "not faked yet",
+    # Detected but nothing read yet: the ~/.grok extractors are not written, so a
+    # fixture here would plant files no extractor reaches. Drop this line with them.
+    "Grok CLI": "presence only",
     "Muse": "presence only",
     "Muse Code": "not faked yet",
     "OpenClaw": "presence only",

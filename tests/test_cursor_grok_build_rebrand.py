@@ -143,7 +143,9 @@ class LinuxFindsTheRenamedLauncher(unittest.TestCase):
 
     def test_the_renamed_launcher_is_searched(self):
         from scripts.coding_discovery_tools.linux.cursor import cursor as mod
-        paths = {str(p) for p in mod._SYSTEM_PATHS}
+        # as_posix(), not str(): the list is the same on every host, but a Windows
+        # runner renders these paths with backslashes.
+        paths = {p.as_posix() for p in mod._SYSTEM_PATHS}
         self.assertIn("/usr/bin/cursor", paths)
         self.assertIn("/usr/bin/grok-build", paths)
 

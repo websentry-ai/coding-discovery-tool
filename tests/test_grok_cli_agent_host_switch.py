@@ -254,6 +254,39 @@ class AScanOfYourOwnHomeHonoursYourEnvironment(unittest.TestCase):
         self.assertEqual(row["version"], "1.0.82")
 
 
+@unittest.skipIf(os.name == "nt", "builds POSIX symlink layouts")
+class ASwitchedInstallNeverLeavesTheInventory(unittest.TestCase):
+    """Suppressing the Cursor row and reporting no Grok row would lose the device.
+
+    The switch repoints whatever path the Cursor CLI already occupied, which need
+    not be one of the three `.local/bin` names -- so the two halves have to be
+    paired: anything `_detect_cursor_cli` stops reporting because it resolves into
+    the Grok home is reported here instead.
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self._tmp.name) / "home"
+        self.home.mkdir(parents=True)
+        self.addCleanup(self._tmp.cleanup)
+        host = _executable(self.home / ".grok" / "downloads" / "agent-host-1.0.82-linux-x64")
+        _link(self.home / ".grok" / "bin" / "agent-host", host)
+        # A shim install: the command keeps its own path, not one of the names
+        # the fresh installer or the switch's own bin dir would use.
+        self.shim = self.home / ".local" / "share" / "cursor-agent" / "versions" / "9.9.9" / "cursor-agent"
+        self.shim.parent.mkdir(parents=True)
+        self.shim.symlink_to(self.home / ".grok" / "bin" / "agent-host")
+
+    def test_the_cursor_row_is_still_suppressed(self):
+        self.assertIsNone(_detect_cursor_cli(StubCursorCliDetector(), self.home))
+
+    def test_the_grok_row_replaces_it_rather_than_nothing(self):
+        row = _detect_grok_cli(StubGrokCliDetector(), self.home)
+        self.assertIsNotNone(row, "the device left the inventory entirely")
+        self.assertEqual(row["name"], "Grok CLI")
+        self.assertEqual(row["version"], "1.0.82")
+
+
 class GrokRootsFollowTheEnvironment(unittest.TestCase):
     def test_the_default_roots(self):
         home = Path("/home/someone")

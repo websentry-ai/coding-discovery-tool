@@ -497,7 +497,18 @@ def _detect_grok_cli(detector: BaseToolDetector, user_home: Path) -> Optional[Di
     there it reports an unknown version rather than being run.
     """
     own_home = _is_scanning_users_own_home(user_home)
-    binary = find_grok_cli_binary_for_user(user_home, None if own_home else _NO_ENV)
+    environ = None if own_home else _NO_ENV
+    binary = find_grok_cli_binary_for_user(user_home, environ)
+    if not binary:
+        # The switch repoints whatever path the Cursor CLI already occupied, and
+        # that need not be one of the names above -- an npm, bun or shim install
+        # keeps its own. ``_detect_cursor_cli`` stops reporting such a path once
+        # it resolves into the Grok home, so without this the device would leave
+        # the inventory altogether rather than change which product it reports.
+        # Whatever is suppressed there is reported here, so the two stay paired.
+        switched = find_cursor_agent_binary_for_user(user_home)
+        if switched and agent_command_product(switched, user_home, environ) == PRODUCT_GROK:
+            binary = switched
     if not binary:
         return None
     version = version_from_agent_host_link(binary)

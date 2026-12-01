@@ -1,0 +1,140 @@
+"""Which agent the ``cursor-agent`` / ``grok`` / ``agent`` commands really run.
+
+The Cursor CLI can turn itself into the Grok CLI. ``cursor-agent update
+--channel grok`` installs an agent host under the Grok home and repoints the
+commands ``agent``, ``grok`` and ``cursor-agent`` at it, **keeping their
+names**; ``--channel cursor`` undoes it. Separately, ``x.ai/cli/install.sh``
+lands the same agent host with no Cursor CLI involved.
+
+So a command name proves nothing about the product behind it, and
+``cursor-agent`` is the name that actively misleads, because it survives the
+switch. Only where the real file lives settles it:
+
+====================================  ============
+Real path of the command              Product
+====================================  ============
+``<grok home>/...``                   the Grok CLI
+``~/.local/share/cursor-agent/...``   the Cursor CLI
+anything else                         undecided
+====================================  ============
+
+``undecided`` is deliberate rather than a gap. An unrecognised layout leaves
+the caller's existing verdict alone, so a future change in either vendor's
+install shape can cost us a label we would have improved, never an install we
+already report.
+
+Stdlib only: this module runs on customer machines.
+"""
+
+import os
+import re
+from pathlib import Path
+from typing import List, Mapping, Optional
+
+from .path_containment import is_within
+
+#: What a switched or freshly installed Grok CLI reports as.
+GROK_CLI_TOOL_NAME = "Grok CLI"
+
+#: Verdicts from :func:`agent_command_product`.
+PRODUCT_GROK = "grok"
+PRODUCT_CURSOR_CLI = "cursor-cli"
+
+#: Commands the switch takes over, so each one can carry either product.
+SWITCHABLE_COMMANDS = ("cursor-agent", "grok", "agent")
+
+#: The switch names the agent host after its version; a fresh install does not.
+#: Three numeric parts only, matching the vendor's own check on this filename —
+#: widening it to accept a prerelease suffix would instead swallow the platform
+#: that follows, turning 1.0.82-darwin-arm64 into the version "1.0.82-darwin".
+_AGENT_HOST_VERSION = re.compile(r"^agent-host-(\d+\.\d+\.\d+)-")
+
+
+def _real(path) -> str:
+    """Normalised real path, matching how ``path_containment`` compares."""
+    return os.path.normcase(os.path.realpath(str(path)))
+
+
+def grok_home(user_home, environ: Optional[Mapping[str, str]] = None) -> Path:
+    """The Grok CLI's config and install root, ``$GROK_HOME`` or ``~/.grok``."""
+    env = os.environ if environ is None else environ
+    override = (env.get("GROK_HOME") or "").strip()
+    return Path(override) if override else Path(user_home) / ".grok"
+
+
+def grok_bin_dir(user_home, environ: Optional[Mapping[str, str]] = None) -> Path:
+    """Where a fresh install puts ``grok``, ``$GROK_BIN_DIR`` or ``<grok home>/bin``."""
+    env = os.environ if environ is None else environ
+    override = (env.get("GROK_BIN_DIR") or "").strip()
+    return Path(override) if override else grok_home(user_home, env) / "bin"
+
+
+def cursor_cli_install_roots(user_home) -> List[Path]:
+    """Where the Cursor CLI keeps its own versioned builds, per platform.
+
+    Both candidates are returned regardless of the running platform: a root or
+    MDM scan walks other users' homes, and ``LOCALAPPDATA`` then names the
+    scanner's home rather than the home being scanned.
+    """
+    home = Path(user_home)
+    return [
+        home / ".local" / "share" / "cursor-agent",
+        home / "AppData" / "Local" / "cursor-agent",
+    ]
+
+
+def agent_command_product(
+    binary,
+    user_home,
+    environ: Optional[Mapping[str, str]] = None,
+) -> Optional[str]:
+    """Which product ``binary`` runs, by where it really lives.
+
+    Returns :data:`PRODUCT_GROK`, :data:`PRODUCT_CURSOR_CLI`, or ``None`` when
+    the layout is not one we recognise.
+    """
+    try:
+        target = _real(binary)
+    except (OSError, ValueError):
+        return None
+
+    if is_within(target, _real(grok_home(user_home, environ))):
+        return PRODUCT_GROK
+    for root in cursor_cli_install_roots(user_home):
+        if is_within(target, _real(root)):
+            return PRODUCT_CURSOR_CLI
+    return None
+
+
+def grok_cli_candidates(
+    user_home,
+    environ: Optional[Mapping[str, str]] = None,
+) -> List[Path]:
+    """Paths a Grok CLI may be reachable at, most specific first.
+
+    ``<grok bin>/grok`` is a fresh install. The three switchable commands in
+    ``~/.local/bin`` are a Cursor CLI that switched, and each still has to be
+    confirmed with :func:`agent_command_product` because the same names carry
+    an unswitched Cursor CLI.
+    """
+    bin_dir = grok_bin_dir(user_home, environ)
+    candidates = [bin_dir / "grok", bin_dir / "grok.exe", bin_dir / "agent-host"]
+    local_bin = Path(user_home) / ".local" / "bin"
+    candidates += [local_bin / name for name in SWITCHABLE_COMMANDS]
+    return candidates
+
+
+def version_from_agent_host_link(binary) -> Optional[str]:
+    """Version of a switched install, from the agent host file it points at.
+
+    The switch downloads ``agent-host-<version>-<platform>`` and links the
+    command at it, so the version is readable without executing anything. A
+    fresh install downloads ``grok-<platform>`` with no version in the name,
+    and gets ``None`` here.
+    """
+    try:
+        basename = os.path.basename(_real(binary))
+    except (OSError, ValueError):
+        return None
+    match = _AGENT_HOST_VERSION.match(basename)
+    return match.group(1) if match else None

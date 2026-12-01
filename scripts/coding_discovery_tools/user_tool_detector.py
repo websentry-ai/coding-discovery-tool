@@ -13,6 +13,7 @@ import re
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from .agent_host_identity import PRODUCT_GROK, agent_command_product
 from .claude_cowork_skills_helpers import COWORK_SESSIONS_DIR
 from .coding_tool_base import BaseToolDetector
 from .constants import MAX_CONFIG_FILE_SIZE, VERSION_TIMEOUT
@@ -433,8 +434,17 @@ def _detect_cursor_cli(detector: BaseToolDetector, user_home: Path) -> Optional[
     Gates on the binary, not ``~/.cursor/cli-config.json`` — the Cursor IDE also
     writes ``~/.cursor`` and it survives a CLI uninstall, so gating on it produced
     false positives.
+
+    Finding the binary is not enough to name the product. ``cursor-agent update
+    --channel grok`` repoints ``cursor-agent`` and ``agent`` at the Grok CLI's
+    agent host and keeps both names, so a switched install answers every probe
+    below; reported as a Cursor CLI, it would carry a version read out of the
+    other product. Where the binary really lives is what decides.
     """
     cursor_agent_bin = find_cursor_agent_binary_for_user(user_home)
+    if cursor_agent_bin and agent_command_product(cursor_agent_bin, user_home) == PRODUCT_GROK:
+        logger.debug(f"{cursor_agent_bin} runs the Grok CLI, not the Cursor CLI")
+        return None
     if cursor_agent_bin:
         return {
             "name": detector.tool_name,

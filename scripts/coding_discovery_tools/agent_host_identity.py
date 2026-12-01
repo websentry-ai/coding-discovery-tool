@@ -124,6 +124,30 @@ def grok_cli_candidates(
     return candidates
 
 
+def find_grok_cli_binary_for_user(
+    user_home,
+    environ: Optional[Mapping[str, str]] = None,
+) -> Optional[str]:
+    """The Grok CLI command for ``user_home``, or None.
+
+    Every candidate is confirmed by where it really points, never by its name,
+    because the three switchable commands carry an unswitched Cursor CLI just as
+    readily. Executability is checked the POSIX way only: on Windows ``X_OK`` is
+    true for any file, so it cannot tell a binary from a text file.
+    """
+    for candidate in grok_cli_candidates(user_home, environ):
+        try:
+            if not candidate.exists():
+                continue
+            if os.name != "nt" and not os.access(str(candidate), os.X_OK):
+                continue
+            if agent_command_product(candidate, user_home, environ) == PRODUCT_GROK:
+                return str(candidate)
+        except (PermissionError, OSError):
+            continue
+    return None
+
+
 def version_from_agent_host_link(binary) -> Optional[str]:
     """Version of a switched install, from the agent host file it points at.
 

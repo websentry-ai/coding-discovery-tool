@@ -24,7 +24,23 @@ from scripts.coding_discovery_tools.agent_host_identity import (  # noqa: E402
     grok_home,
     version_from_agent_host_link,
 )
-from scripts.coding_discovery_tools.user_tool_detector import _detect_cursor_cli  # noqa: E402
+from scripts.coding_discovery_tools.user_tool_detector import (  # noqa: E402
+    _detect_cursor_cli,
+    _detect_grok_cli,
+)
+
+
+class StubGrokCliDetector:
+    """Stands in for the Grok CLI detector; its `--version` must not be needed."""
+
+    tool_name = "Grok CLI"
+
+    def __init__(self):
+        self.version_calls = []
+
+    def get_version(self, binary=None):
+        self.version_calls.append(binary)
+        return "9.9.9"
 
 
 class StubCursorCliDetector:
@@ -119,6 +135,52 @@ class SwitchedInstallIsNotTheCursorCli(unittest.TestCase):
             agent_command_product(link, self.home, {"GROK_HOME": str(elsewhere)}),
             PRODUCT_GROK,
         )
+
+
+@unittest.skipIf(os.name == "nt", "builds POSIX symlink layouts")
+class GrokCliIsReportedHoweverItWasInstalled(unittest.TestCase):
+    """Both install shapes reach the same agent host and must both be found."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self._tmp.name) / "home"
+        self.home.mkdir(parents=True)
+        self.addCleanup(self._tmp.cleanup)
+
+    def test_a_switched_install_is_reported_with_its_version(self):
+        """The version comes off the agent host's name, with nothing executed."""
+        _switched_home(self.home)
+        detector = StubGrokCliDetector()
+        row = _detect_grok_cli(detector, self.home)
+        self.assertIsNotNone(row)
+        self.assertEqual(row["name"], "Grok CLI")
+        self.assertEqual(row["version"], "1.0.82")
+        self.assertEqual(detector.version_calls, [])
+
+    def test_a_fresh_install_is_reported(self):
+        """`x.ai/cli/install.sh` puts `grok` in the Grok bin dir, with no Cursor CLI."""
+        host = _executable(self.home / ".grok" / "downloads" / "grok-darwin-arm64")
+        _link(self.home / ".grok" / "bin" / "grok", host)
+        row = _detect_grok_cli(StubGrokCliDetector(), self.home)
+        self.assertIsNotNone(row)
+        self.assertEqual(row["name"], "Grok CLI")
+
+    def test_a_fresh_install_falls_back_to_running_the_binary(self):
+        """Its filename carries no version, so `--version` is the only source."""
+        host = _executable(self.home / ".grok" / "downloads" / "grok-linux-x64")
+        _link(self.home / ".grok" / "bin" / "grok", host)
+        detector = StubGrokCliDetector()
+        row = _detect_grok_cli(detector, self.home)
+        self.assertEqual(row["version"], "9.9.9")
+        self.assertEqual(len(detector.version_calls), 1)
+
+    def test_an_unswitched_cursor_cli_is_not_reported_as_grok(self):
+        """The names are shared, so this is the false positive to stay clear of."""
+        _unswitched_home(self.home)
+        self.assertIsNone(_detect_grok_cli(StubGrokCliDetector(), self.home))
+
+    def test_nothing_installed_reports_nothing(self):
+        self.assertIsNone(_detect_grok_cli(StubGrokCliDetector(), self.home))
 
 
 class GrokRootsFollowTheEnvironment(unittest.TestCase):

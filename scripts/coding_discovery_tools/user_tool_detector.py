@@ -13,7 +13,12 @@ import re
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from .agent_host_identity import PRODUCT_GROK, agent_command_product
+from .agent_host_identity import (
+    PRODUCT_GROK,
+    agent_command_product,
+    find_grok_cli_binary_for_user,
+    version_from_agent_host_link,
+)
 from .claude_cowork_skills_helpers import COWORK_SESSIONS_DIR
 from .coding_tool_base import BaseToolDetector
 from .constants import MAX_CONFIG_FILE_SIZE, VERSION_TIMEOUT
@@ -95,6 +100,10 @@ def detect_tool_for_user(detector: BaseToolDetector, user_home: Path) -> Optiona
     # Cursor CLI detection
     elif tool_name == "cursor cli":
         return _detect_cursor_cli(detector, user_home)
+
+    # Grok CLI detection -- the Cursor CLI's next channel, under its own root
+    elif tool_name == "grok cli":
+        return _detect_grok_cli(detector, user_home)
 
     # Claude Cowork detection
     elif tool_name == "claude cowork":
@@ -456,6 +465,29 @@ def _detect_cursor_cli(detector: BaseToolDetector, user_home: Path) -> Optional[
         }
 
     return None
+
+
+def _detect_grok_cli(detector: BaseToolDetector, user_home: Path) -> Optional[Dict]:
+    """Detect the Grok CLI for a user, however it got there.
+
+    Two install shapes reach the same agent host: a Cursor CLI that ran
+    ``update --channel grok``, and a fresh ``x.ai/cli/install.sh``. Candidates
+    are confirmed by where they point rather than by name, so an unswitched
+    Cursor CLI sharing those names is not picked up here.
+
+    The switch names the agent host after its version, so the common case needs
+    nothing executed. A fresh install does not, and falls back to running the
+    binary.
+    """
+    binary = find_grok_cli_binary_for_user(user_home)
+    if not binary:
+        return None
+    version = version_from_agent_host_link(binary) or detector.get_version(binary)
+    return {
+        "name": detector.tool_name,
+        "version": version or "Unknown",
+        "install_path": binary,
+    }
 
 
 def _cowork_app_install(detector: BaseToolDetector, user_home: Path) -> Tuple[bool, Optional[Path]]:

@@ -6,6 +6,7 @@ editor under a new label rather than a second tool. Nobody is forced to update,
 so every check has to accept either name.
 """
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -130,6 +131,48 @@ class RowsWrittenBeforeTheRenameStillResolve(unittest.TestCase):
     def test_current_labels_are_preferred_over_alternates(self):
         labels = list(VSCODE_EDITOR_ROW_LABELS)
         self.assertLess(labels.index("Cursor"), labels.index("Grok Build"))
+
+
+class LinuxFindsTheRenamedLauncher(unittest.TestCase):
+    """The Linux package installs ``grok-build`` and keeps ``cursor`` only as a
+    compatibility symlink, so detection must not depend on the old name alone."""
+
+    def _detector(self):
+        from scripts.coding_discovery_tools.linux.cursor.cursor import LinuxCursorDetector
+        return LinuxCursorDetector()
+
+    def test_the_renamed_launcher_is_searched(self):
+        from scripts.coding_discovery_tools.linux.cursor import cursor as mod
+        paths = {str(p) for p in mod._SYSTEM_PATHS}
+        self.assertIn("/usr/bin/cursor", paths)
+        self.assertIn("/usr/bin/grok-build", paths)
+
+    def test_a_home_with_only_the_renamed_launcher_is_detected(self):
+        """What a machine looks like once the compatibility symlink goes away.
+
+        The real path list is used, not a patched one, so this fails when the
+        renamed launcher is missing from it.
+        """
+        from unittest.mock import patch
+        from scripts.coding_discovery_tools.linux.cursor import cursor as mod
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            launcher = home / ".local" / "bin" / "grok-build"
+            launcher.parent.mkdir(parents=True)
+            launcher.write_text("#!/bin/sh\n")
+            with patch.object(mod, "run_command", return_value=""), \
+                 patch.object(mod, "_SYSTEM_PATHS", []), \
+                 patch.object(mod, "get_linux_user_homes", return_value=[home]):
+                det = self._detector()
+                with patch.object(det, "get_version", return_value="3.32.24"):
+                    found = det.detect()
+        self.assertIsNotNone(found, "the renamed launcher was not searched under a home")
+        self.assertEqual("Cursor", found["name"])
+        self.assertEqual(str(launcher), found["install_path"])
+
+    def test_the_linux_row_keeps_the_stable_name(self):
+        """The install directory and product name did not rebrand on Linux."""
+        self.assertEqual("Cursor", self._detector().tool_name)
 
 
 if __name__ == "__main__":

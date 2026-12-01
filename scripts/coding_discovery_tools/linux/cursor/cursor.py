@@ -11,14 +11,21 @@ from ...linux_extraction_helpers import get_linux_user_homes
 
 logger = logging.getLogger(__name__)
 
-# Common Cursor install locations on Linux
+# Common Cursor install locations on Linux. Since the rebrand the package
+# installs ``grok-build`` as the primary launcher and keeps ``cursor`` only as a
+# compatibility symlink, so both names are searched and neither is relied on
+# alone. The install directory itself did not rename.
 _SYSTEM_PATHS = [
     Path("/usr/bin/cursor"),
+    Path("/usr/bin/grok-build"),
     Path("/usr/local/bin/cursor"),
+    Path("/usr/local/bin/grok-build"),
     Path("/opt/cursor/cursor"),
+    Path("/usr/share/cursor/bin/grok-build"),
 ]
 _USER_RELATIVE_PATHS = [
     Path(".local/bin/cursor"),
+    Path(".local/bin/grok-build"),
     Path(".local/share/cursor/cursor"),
     Path(".local/share/Cursor/cursor"),
 ]
@@ -33,7 +40,8 @@ class LinuxCursorDetector(BaseToolDetector):
 
     def detect(self) -> Optional[Dict]:
         # 1. PATH check
-        which_out = install_from_lookup(run_command(["which", "cursor"], VERSION_TIMEOUT))
+        which_out = (install_from_lookup(run_command(["which", "cursor"], VERSION_TIMEOUT))
+                     or install_from_lookup(run_command(["which", "grok-build"], VERSION_TIMEOUT)))
         if which_out:
             install_path = which_out.strip()
             return {

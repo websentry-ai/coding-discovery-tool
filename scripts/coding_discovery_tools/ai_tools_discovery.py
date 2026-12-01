@@ -4706,8 +4706,9 @@ def main():
                             except (PermissionError, OSError) as e:
                                 logger.warning(f"    Could not detect plan for {user_name}: {e}")
 
-                        # Detect subscription plan for Cursor / Cursor CLI
-                        if tool_name.lower() in ("cursor", "cursor cli"):
+                        # Detect subscription plan for Cursor / Cursor CLI. Routed, so
+                        # a rebranded install still gets its plan.
+                        if _routing_name(tool) in ("cursor", "cursor cli"):
                             try:
                                 with time_step("detect_subscriptions", "process"):
                                     subscription = get_cursor_subscription_type(user_home)

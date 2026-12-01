@@ -175,5 +175,33 @@ class LinuxFindsTheRenamedLauncher(unittest.TestCase):
         self.assertEqual("Cursor", self._detector().tool_name)
 
 
+class SubscriptionEnrichmentSurvivesTheRename(unittest.TestCase):
+    """Plan enrichment dispatches on the reported name, so a renamed install
+    reaches it only through the routing alias. An unrouted compare there costs a
+    rebranded Mac its plan while an un-updated one keeps it.
+
+    ``main`` cannot be called from a unit test, so the dispatch is read from its
+    source; that the routed name lands in the tuple is covered separately by
+    ``ArtifactExtractionStillRoutes``.
+    """
+
+    def _main_source(self):
+        import ast
+        path = (Path(__file__).resolve().parent.parent
+                / "scripts" / "coding_discovery_tools" / "ai_tools_discovery.py")
+        src = path.read_text()
+        fn = next(n for n in ast.walk(ast.parse(src))
+                  if isinstance(n, ast.FunctionDef) and n.name == "main")
+        return "\n".join(src.split("\n")[fn.lineno - 1:fn.end_lineno])
+
+    def test_the_plan_dispatch_routes_the_reported_name(self):
+        dispatches = [ln for ln in self._main_source().splitlines()
+                      if '("cursor", "cursor cli")' in ln]
+        self.assertTrue(dispatches, "the Cursor plan dispatch is no longer recognisable")
+        for line in dispatches:
+            self.assertIn("_routing_name", line,
+                          f"a rebranded install loses its plan here: {line.strip()}")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

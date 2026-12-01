@@ -213,36 +213,61 @@ class WindowsFixRefusesAndLeavesTheFileAlone(_Folder):
         with open(str(path) + ":Zone.Identifier") as stream:
             self.assertIn("ZoneId=3", stream.read())
 
-    def test_a_file_that_takes_the_name_after_the_read_is_kept_and_the_fix_is_changed(self):
+    def test_nothing_else_can_rename_replace_or_write_the_file_while_it_is_fixed(self):
         text = "t " + SECRET
         path = self.write("m.md", text.encode())
-        write_all = windows_fix._write_all
+        newer = self.write("newer.md", b"newer")
+        write_all, blocked = windows_fix._write_all, []
 
-        def swap_in_a_newer_file(handle, data):
-            os.rename(path, self.root / "moved.md")
-            path.write_bytes(b"newer")
+        def try_to_change_it(handle, data):
+            for change in (lambda: os.rename(path, self.root / "moved.md"), lambda: os.replace(newer, path),
+                           lambda: path.open("ab").close()):
+                try:
+                    change()
+                except PermissionError:
+                    blocked.append(True)
             write_all(handle, data)
 
-        with patch.object(windows_fix, "_write_all", side_effect=swap_in_a_newer_file):
+        with patch.object(windows_fix, "_write_all", side_effect=try_to_change_it):
+            self.assertEqual(self.fix(path, text.encode(), [_span(text, SECRET)]), {"outcome": "fixed"})
+
+        self.assertEqual(blocked, [True, True, True])
+        self.assertEqual(path.read_text(), "t " + MARKER)
+        self.assert_only("m.md", "newer.md")
+
+    def test_a_file_that_appears_at_the_name_while_it_is_free_is_kept_and_the_fix_is_changed(self):
+        text = "t " + SECRET
+        path = self.write("m.md", text.encode())
+        rename, calls = windows_fix._rename, []
+
+        def save_a_newer_file_first(handle, folder, name):
+            calls.append(name)
+            if len(calls) == 2:
+                path.write_bytes(b"newer")
+            rename(handle, folder, name)
+
+        with patch.object(windows_fix, "_rename", side_effect=save_a_newer_file_first):
             self.assert_failed(self.fix(path, text.encode(), [_span(text, SECRET)]), "changed")
 
         self.assertEqual(path.read_bytes(), b"newer")
-        self.assert_only("m.md", "moved.md")
+        self.assert_only("m.md")
 
-    def test_a_file_swapped_in_between_the_name_check_and_the_rename_is_reported_as_changed(self):
+    def test_a_failed_move_into_place_puts_the_original_back(self):
         text = "t " + SECRET
         path = self.write("m.md", text.encode())
-        rename_over = windows_fix._rename_over
+        rename, calls = windows_fix._rename, []
 
-        def swap_in_a_newer_file(temp, folder, name):
-            os.rename(path, self.root / "moved.md")
-            path.write_bytes(b"newer")
-            rename_over(temp, folder, name)
+        def refuse_the_second_rename(handle, folder, name):
+            calls.append(name)
+            if len(calls) == 2:
+                raise windows_fix._Failed("refused")
+            rename(handle, folder, name)
 
-        with patch.object(windows_fix, "_rename_over", side_effect=swap_in_a_newer_file):
-            self.assert_failed(self.fix(path, text.encode(), [_span(text, SECRET)]), "changed")
+        with patch.object(windows_fix, "_rename", side_effect=refuse_the_second_rename):
+            self.assert_failed(self.fix(path, text.encode(), [_span(text, SECRET)]), "refused")
 
-        self.assertEqual((self.root / "moved.md").read_bytes(), text.encode())
+        self.assertEqual(path.read_bytes(), text.encode())
+        self.assert_only("m.md")
 
     def test_a_file_owned_by_system_is_refused(self):
         text = "t " + SECRET

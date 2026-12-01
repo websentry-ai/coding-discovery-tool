@@ -20,11 +20,11 @@ _SHARE_ALL = _SHARE_READ | _SHARE_WRITE | _SHARE_DELETE
 _FILE_OPTIONS = _NON_DIRECTORY_FILE | _SYNCHRONOUS_IO | _OPEN_REPARSE_POINT
 _OBJ_CASE_INSENSITIVE = 0x40
 _ATTRIBUTE_NORMAL, _ATTRIBUTE_REPARSE_POINT = 0x80, 0x400
-# FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS: replaces the name even while others hold it open.
-_REPLACE_POSIX = 0x1 | 0x2
-_RENAME_INFORMATION_EX, _DISPOSITION_INFORMATION = 65, 13
+_RENAME_INFORMATION_EX, _DISPOSITION_INFORMATION, _DISPOSITION_INFORMATION_EX = 65, 13, 64
+# FILE_DISPOSITION_DELETE | FILE_DISPOSITION_POSIX_SEMANTICS: the name goes at once, even while others hold it open.
+_DELETE_NOW = 0x1 | 0x2
 _MISSING_STATUSES = (0xC0000034, 0xC000003A)
-_SHARING_VIOLATION = 0xC0000043
+_SHARING_VIOLATION, _NAME_COLLISION = 0xC0000043, 0xC0000035
 _SE_FILE_OBJECT, _OWNER_AND_DACL = 1, 0x1 | 0x4
 _TOKEN_ADJUST_PRIVILEGES, _TOKEN_QUERY, _PRIVILEGE_ENABLED = 0x20, 0x8, 0x2
 _ERROR_NOT_ALL_ASSIGNED = 1300
@@ -119,6 +119,8 @@ def _status_failure(status: int) -> _Failed:
     status &= 0xFFFFFFFF
     if status in _MISSING_STATUSES:
         return _Failed("missing")
+    if status == _NAME_COLLISION:
+        return _Failed("changed")
     return _Failed("in_use" if status == _SHARING_VIOLATION else "refused")
 
 
@@ -274,52 +276,50 @@ def _has_only_its_data(handle: int) -> bool:
     return ctypes.c_uint32.from_buffer(streams).value == 0
 
 
-def _identity(handle: int) -> Tuple[int, int, int]:
-    info = _FileInfo()
-    if not _api().kernel32.GetFileInformationByHandle(handle, ctypes.byref(info)):
-        raise _Failed("refused")
-    return info.volume, info.index_high, info.index_low
-
-
-def _still_linked(handle: int) -> bool:
-    """True while the handle's file has a name in some folder; a file the rename replaced has none."""
-    info = _FileInfo()
-    return bool(_api().kernel32.GetFileInformationByHandle(handle, ctypes.byref(info))) and info.links > 0
-
-
-def _still_named(folder: int, name: str, original: int) -> None:
-    """Refused as changed unless name still names the file that was read: it may have been renamed and replaced."""
-    current = _open(folder, name, _READ_ATTRIBUTES | _SYNCHRONIZE, _SHARE_ALL, _FILE_OPEN, _FILE_OPTIONS)
-    try:
-        if _identity(current) != _identity(original):
-            raise _Failed("changed")
-    finally:
-        _close(current)
-
-
-def _rename_over(temp: int, folder: int, name: str) -> None:
-    """Renames the temp file to name inside the opened folder, replacing the original in one step."""
+def _rename(handle: int, folder: int, name: str) -> None:
+    """Renames the handle's file to name inside the opened folder; fails rather than replace a file already there."""
     length = len(name.encode("utf-16-le"))
 
     class _RenameInformation(ctypes.Structure):
         _fields_ = [("Flags", wintypes.ULONG), ("RootDirectory", wintypes.HANDLE),
                     ("FileNameLength", wintypes.ULONG), ("FileName", ctypes.c_wchar * (length // 2 + 1))]
 
-    rename = _RenameInformation(_REPLACE_POSIX, folder, length, name)
-    status = _api().ntdll.NtSetInformationFile(temp, ctypes.byref(_IoStatus()), ctypes.byref(rename),
+    rename = _RenameInformation(0, folder, length, name)
+    status = _api().ntdll.NtSetInformationFile(handle, ctypes.byref(_IoStatus()), ctypes.byref(rename),
                                                ctypes.sizeof(rename), _RENAME_INFORMATION_EX)
     if status != 0:
         raise _status_failure(status)
 
 
-def _delete_on_close(temp: int) -> None:
-    delete = ctypes.c_ubyte(1)
-    _api().ntdll.NtSetInformationFile(temp, ctypes.byref(_IoStatus()), ctypes.byref(delete), 1,
-                                      _DISPOSITION_INFORMATION)
+def _delete(handle: int) -> None:
+    """Deletes the handle's file at once where Windows can, else when the last handle on it closes; best effort."""
+    api = _api()
+    now = wintypes.ULONG(_DELETE_NOW)
+    if api.ntdll.NtSetInformationFile(handle, ctypes.byref(_IoStatus()), ctypes.byref(now), ctypes.sizeof(now),
+                                      _DISPOSITION_INFORMATION_EX):
+        on_close = ctypes.c_ubyte(1)
+        api.ntdll.NtSetInformationFile(handle, ctypes.byref(_IoStatus()), ctypes.byref(on_close), 1,
+                                       _DISPOSITION_INFORMATION)
+
+
+def _put_in_place(folder: int, original: int, temp: int, name: str) -> None:
+    """Moves the held original aside, then the temp file to its name; whatever else appears at the name is kept."""
+    _rename(original, folder, ".%s.unbound-old-%s.tmp" % (name, os.urandom(8).hex()))
+    try:
+        _rename(temp, folder, name)
+    except _Failed:
+        try:
+            _rename(original, folder, name)
+        except _Failed as taken:
+            # Another file took the name while it was free; it is newer than the text that was read.
+            _delete(original)
+            raise _Failed("changed") from taken
+        raise
+    _delete(original)
 
 
 def _replace(folder: int, original: int, name: str, data: bytes) -> None:
-    """Writes data to a new file in the folder, as the original's twin, and renames it over the original."""
+    """Writes data to a new file in the folder, as the original's twin, and puts it in the original's place."""
     temp_name = ".%s.unbound-fix-%s.tmp" % (name, os.urandom(8).hex())
     temp = _open(folder, temp_name, _GENERIC_WRITE | _DELETE | _WRITE_DAC | _WRITE_OWNER | _SYNCHRONIZE, 0,
                  _FILE_CREATE, _FILE_OPTIONS)
@@ -327,10 +327,9 @@ def _replace(folder: int, original: int, name: str, data: bytes) -> None:
         _keep_security(original, temp)
         _write_all(temp, data)
         _keep_attributes(original, temp)
-        _still_named(folder, name, original)
-        _rename_over(temp, folder, name)
+        _put_in_place(folder, original, temp, name)
     except BaseException:
-        _delete_on_close(temp)
+        _delete(temp)
         raise
     finally:
         _close(temp)
@@ -344,8 +343,8 @@ def _fix(file_path: str, memory_root: str, sha256: str, spans: List, handles: Li
     # The open follows any junction or link on the way, so the folder's real place decides.
     if ntpath.normcase(_final_path(folder)) != ntpath.normcase(folder_path):
         raise _Failed("refused")
-    # Held with no write share until the rename, so nothing else can change the file in between.
-    original = _open(folder, name, _GENERIC_READ | _READ_CONTROL | _SYNCHRONIZE, _SHARE_READ | _SHARE_DELETE,
+    # Shared for reading only, so nothing else can write, rename or replace the file until it is moved aside.
+    original = _open(folder, name, _GENERIC_READ | _READ_CONTROL | _DELETE | _SYNCHRONIZE, _SHARE_READ,
                      _FILE_OPEN, _FILE_OPTIONS)
     handles.append(original)
     data = _read_single_file(original)
@@ -364,10 +363,6 @@ def _fix(file_path: str, memory_root: str, sha256: str, spans: List, handles: Li
     if len(fixed) > MAX_FILE_BYTES:
         raise _Failed("too_large")
     _replace(folder, original, name, fixed)
-    # The name check and the rename are two calls; a file swapped in between them is the one replaced, and then
-    # the file that was read still has a name.
-    if _still_linked(original):
-        raise _Failed("changed")
     written = _open(folder, name, _GENERIC_READ | _SYNCHRONIZE, _SHARE_ALL, _FILE_OPEN, _FILE_OPTIONS)
     handles.append(written)
     if _read_single_file(written) != fixed:

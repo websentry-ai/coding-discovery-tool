@@ -281,6 +281,12 @@ def _identity(handle: int) -> Tuple[int, int, int]:
     return info.volume, info.index_high, info.index_low
 
 
+def _still_linked(handle: int) -> bool:
+    """True while the handle's file has a name in some folder; a file the rename replaced has none."""
+    info = _FileInfo()
+    return bool(_api().kernel32.GetFileInformationByHandle(handle, ctypes.byref(info))) and info.links > 0
+
+
 def _still_named(folder: int, name: str, original: int) -> None:
     """Refused as changed unless name still names the file that was read: it may have been renamed and replaced."""
     current = _open(folder, name, _READ_ATTRIBUTES | _SYNCHRONIZE, _SHARE_ALL, _FILE_OPEN, _FILE_OPTIONS)
@@ -358,6 +364,10 @@ def _fix(file_path: str, memory_root: str, sha256: str, spans: List, handles: Li
     if len(fixed) > MAX_FILE_BYTES:
         raise _Failed("too_large")
     _replace(folder, original, name, fixed)
+    # The name check and the rename are two calls; a file swapped in between them is the one replaced, and then
+    # the file that was read still has a name.
+    if _still_linked(original):
+        raise _Failed("changed")
     written = _open(folder, name, _GENERIC_READ | _SYNCHRONIZE, _SHARE_ALL, _FILE_OPEN, _FILE_OPTIONS)
     handles.append(written)
     if _read_single_file(written) != fixed:

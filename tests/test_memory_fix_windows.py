@@ -229,6 +229,21 @@ class WindowsFixRefusesAndLeavesTheFileAlone(_Folder):
         self.assertEqual(path.read_bytes(), b"newer")
         self.assert_only("m.md", "moved.md")
 
+    def test_a_file_swapped_in_between_the_name_check_and_the_rename_is_reported_as_changed(self):
+        text = "t " + SECRET
+        path = self.write("m.md", text.encode())
+        rename_over = windows_fix._rename_over
+
+        def swap_in_a_newer_file(temp, folder, name):
+            os.rename(path, self.root / "moved.md")
+            path.write_bytes(b"newer")
+            rename_over(temp, folder, name)
+
+        with patch.object(windows_fix, "_rename_over", side_effect=swap_in_a_newer_file):
+            self.assert_failed(self.fix(path, text.encode(), [_span(text, SECRET)]), "changed")
+
+        self.assertEqual((self.root / "moved.md").read_bytes(), text.encode())
+
     def test_a_file_owned_by_system_is_refused(self):
         text = "t " + SECRET
         path = self.write("m.md", text.encode())

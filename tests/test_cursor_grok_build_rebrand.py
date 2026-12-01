@@ -266,6 +266,38 @@ class LinuxReadsTheVersionFromEitherLauncher(unittest.TestCase):
              patch.object(mod, "get_linux_user_homes", return_value=[]):
             self.assertEqual(mod.LinuxCursorDetector().get_version(), "3.32.24")
 
+    def test_the_renamed_launcher_in_a_home_is_never_executed(self):
+        """Detection may find it; a privileged scan must not run it.
+
+        A path under a user's home is content that user controls, so adding a
+        filename to the detection list must not also hand the scanner a new
+        thing to execute as root.
+        """
+        import tempfile
+        from unittest.mock import patch
+        from scripts.coding_discovery_tools.linux.cursor import cursor as mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            planted = home / ".local" / "bin" / "grok-build"
+            planted.parent.mkdir(parents=True)
+            planted.write_text("#!/bin/sh\nexit 0\n")
+            planted.chmod(0o755)
+
+            calls = []
+
+            def spy(command, _timeout=None):
+                calls.append(command)
+                return ""
+
+            with patch.object(mod, "run_command", side_effect=spy), \
+                 patch.object(mod, "_SYSTEM_PATHS", []), \
+                 patch.object(mod, "get_linux_user_homes", return_value=[home]):
+                mod.LinuxCursorDetector().get_version()
+
+            executed = [c for c in calls if str(planted) in " ".join(str(a) for a in c)]
+            self.assertEqual(executed, [], "the planted launcher was executed")
+
     def test_the_old_launcher_still_answers_first(self):
         """Backward compatibility: an un-updated box behaves exactly as before."""
         from unittest.mock import patch

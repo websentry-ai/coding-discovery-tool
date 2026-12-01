@@ -27,9 +27,23 @@ _SYSTEM_PATHS = [
     Path("/opt/cursor/cursor"),
     Path("/usr/share/cursor/bin/grok-build"),
 ]
+# Searched to decide an install is present. Presence is a stat, so a path here
+# costs nothing to add; executing one is a separate decision made in
+# ``_USER_VERSION_PATHS``.
 _USER_RELATIVE_PATHS = [
     Path(".local/bin/cursor"),
     Path(".local/bin/grok-build"),
+    Path(".local/share/cursor/cursor"),
+    Path(".local/share/Cursor/cursor"),
+]
+
+# The subset the version probe may execute. A privileged scan runs these, and a
+# path under someone's home is content that user controls, so the rebrand adds
+# no new candidate here: `.local/bin/grok-build` stays detection-only until the
+# probe stops executing user-owned files altogether. The entries that remain are
+# unchanged, long-standing behaviour, not an endorsement of it.
+_USER_VERSION_PATHS = [
+    Path(".local/bin/cursor"),
     Path(".local/share/cursor/cursor"),
     Path(".local/share/Cursor/cursor"),
 ]
@@ -90,7 +104,7 @@ class LinuxCursorDetector(BaseToolDetector):
                 continue
 
         for user_home in get_linux_user_homes():
-            for rel in _USER_RELATIVE_PATHS:
+            for rel in _USER_VERSION_PATHS:
                 binary = user_home / rel
                 try:
                     if binary.exists():

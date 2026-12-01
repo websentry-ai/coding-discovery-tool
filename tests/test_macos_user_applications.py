@@ -90,6 +90,12 @@ class TestCursorUserApplications(_UserApplicationsCase):
         app = self._bundle(self.machine_apps, "Grok Build.app")
         self.assertEqual(str(app), self._detect()["install_path"])
 
+    def test_the_rebranded_bundle_wins_when_both_exist(self):
+        """A migrated machine reports the bundle the installed build runs from."""
+        self._bundle(self.machine_apps, "Cursor.app")
+        live = self._bundle(self.machine_apps, "Grok Build.app")
+        self.assertEqual(str(live), self._detect()["install_path"])
+
     def test_legacy_bundle_still_detected(self):
         """Nobody is forced to update, so the old bundle must keep working."""
         app = self._bundle(self.machine_apps, "Cursor.app")

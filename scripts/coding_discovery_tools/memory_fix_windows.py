@@ -303,6 +303,11 @@ def _delete(handle: int) -> bool:
                                               _DISPOSITION_INFORMATION)
 
 
+def _scratch_name(kind: str) -> str:
+    """A short name for a file the fix keeps beside the original; it does not grow with the original's name."""
+    return ".unbound-%s-%s.tmp" % (kind, os.urandom(8).hex())
+
+
 def _put_back(folder: int, original: int, name: str) -> None:
     """Returns the original to its name; when a newer file took the name meanwhile, that file is kept instead."""
     try:
@@ -317,7 +322,7 @@ def _put_back(folder: int, original: int, name: str) -> None:
 def _put_in_place(folder: int, original: int, temp: int, name: str) -> None:
     """Moves the held original aside, then the temp file to its name; whatever else appears at the name is kept."""
     try:
-        _rename(original, folder, ".%s.unbound-old-%s.tmp" % (name, os.urandom(8).hex()))
+        _rename(original, folder, _scratch_name("old"))
         try:
             _rename(temp, folder, name)
         except _Failed:
@@ -333,8 +338,7 @@ def _put_in_place(folder: int, original: int, temp: int, name: str) -> None:
 
 def _replace(folder: int, original: int, name: str, data: bytes) -> None:
     """Writes data to a new file in the folder, as the original's twin, and puts it in the original's place."""
-    temp_name = ".%s.unbound-fix-%s.tmp" % (name, os.urandom(8).hex())
-    temp = _open(folder, temp_name, _GENERIC_WRITE | _DELETE | _WRITE_DAC | _WRITE_OWNER | _SYNCHRONIZE, 0,
+    temp = _open(folder, _scratch_name("fix"), _GENERIC_WRITE | _DELETE | _WRITE_DAC | _WRITE_OWNER | _SYNCHRONIZE, 0,
                  _FILE_CREATE, _FILE_OPTIONS)
     try:
         try:

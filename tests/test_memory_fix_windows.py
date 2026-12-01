@@ -102,6 +102,16 @@ class WindowsFixEditsTheFile(_Folder):
         self.assertEqual(path.read_bytes(), text.replace(SECRET, MARKER).encode("utf-8"))
         self.assert_only("MEMORY.md")
 
+    def test_a_name_at_the_length_limit_is_fixed(self):
+        text = "t " + SECRET
+        path = self.root / ("n" * 252 + ".md")
+        Path("\\\\?\\" + str(path)).write_bytes(text.encode())
+
+        self.assertEqual(self.fix(path, text.encode(), [_span(text, SECRET)]), {"outcome": "fixed"})
+
+        self.assertEqual(Path("\\\\?\\" + str(path)).read_text(), "t " + MARKER)
+        self.assert_only(path.name)
+
     def test_a_name_outside_the_basic_plane_is_fixed_in_place(self):
         text = "t " + SECRET
         path = self.write("keys-\U0001F511.md", text.encode())
@@ -285,7 +295,7 @@ class WindowsFixRefusesAndLeavesTheFileAlone(_Folder):
 
         aside = os.listdir(self.root)
         self.assertEqual(len(aside), 1)
-        self.assertTrue(aside[0].startswith(".m.md.unbound-old-"), aside)
+        self.assertTrue(aside[0].startswith(".unbound-old-"), aside)
         self.assertEqual((self.root / aside[0]).read_bytes(), text.encode())
 
     def test_old_text_that_cannot_be_deleted_is_not_reported_as_fixed(self):

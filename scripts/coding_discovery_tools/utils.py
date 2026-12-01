@@ -1523,6 +1523,7 @@ def send_scan_event(
         "device_discovery_id": device_id,
         "run_id": run_id,
         "scan_event": scan_event,
+        "source": "session_start" if os.environ.get("UNBOUND_SCAN_SOURCE") == "session_start" else "command",
     }
 
     if reason:

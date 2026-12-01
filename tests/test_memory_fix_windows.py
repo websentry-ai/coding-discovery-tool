@@ -4,6 +4,7 @@ import ctypes
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -43,12 +44,16 @@ def _span(text: str, part: str) -> list:
     return [start, start + len(part)]
 
 
-def _security(path: Path) -> str:
-    """The file's owner and each permission entry, one per line."""
-    command = (f"$acl = Get-Acl -LiteralPath '{path}'; $acl.Owner; $acl.Access | ForEach-Object "
-               "{ \"$($_.IdentityReference) $($_.FileSystemRights) $($_.AccessControlType) $($_.IsInherited)\" }")
-    return subprocess.run(["powershell", "-NoProfile", "-Command", command], capture_output=True, text=True,
-                          check=True).stdout.strip()
+def _security(path: Path) -> tuple:
+    """(owner, permission entries) in SDDL, read by name; the descriptor's control flags are left out."""
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    descriptor, text = ctypes.c_void_p(), wintypes.LPWSTR()
+    error = advapi32.GetNamedSecurityInfoW(str(path), 1, 0x1 | 0x4, None, None, None, None, ctypes.byref(descriptor))
+    if error or not advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            descriptor, 1, 0x1 | 0x4, ctypes.byref(text), None):
+        raise ctypes.WinError(error or ctypes.get_last_error())
+    owner, permissions = text.value.split("D:", 1)
+    return owner, re.findall(r"\([^)]*\)", permissions)
 
 
 def _hold(path: Path, access: int, share: int):
@@ -116,8 +121,8 @@ class WindowsFixEditsTheFile(_Folder):
         self.assertEqual(self.fix(path, text.encode(), [_span(text, SECRET)]), {"outcome": "fixed"})
 
         self.assertEqual(_security(path), before)
-        self.assertTrue(before.startswith("BUILTIN\\Users\n"), before)
-        self.assertIn("BUILTIN\\Users Read", before)
+        self.assertEqual(before[0], "O:BU")
+        self.assertIn("(A;;FR;;;BU)", before[1])
 
     def test_a_reader_that_shares_delete_does_not_block_the_fix_and_keeps_reading_the_old_text(self):
         text = "t " + SECRET

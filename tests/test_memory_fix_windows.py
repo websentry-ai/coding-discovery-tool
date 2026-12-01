@@ -124,6 +124,17 @@ class WindowsFixEditsTheFile(_Folder):
         self.assertEqual(before[0], "O:BU")
         self.assertIn("(A;;FR;;;BU)", before[1])
 
+    def test_attributes_and_creation_time_are_kept(self):
+        text = "t " + SECRET
+        path = self.write("m.md", text.encode())
+        ctypes.windll.kernel32.SetFileAttributesW(str(path), 0x2 | 0x20)  # hidden, archive
+        created = os.stat(path).st_ctime_ns
+
+        self.assertEqual(self.fix(path, text.encode(), [_span(text, SECRET)]), {"outcome": "fixed"})
+
+        self.assertEqual(ctypes.windll.kernel32.GetFileAttributesW(str(path)) & 0x2, 0x2)
+        self.assertEqual(os.stat(path).st_ctime_ns, created)
+
     def test_a_reader_that_shares_delete_does_not_block_the_fix_and_keeps_reading_the_old_text(self):
         text = "t " + SECRET
         path = self.write("m.md", text.encode())
@@ -190,6 +201,43 @@ class WindowsFixRefusesAndLeavesTheFileAlone(_Folder):
         self.assertEqual(sorted(os.listdir(outside)), ["m.md"])
         self.assertEqual(target.read_bytes(), text.encode())
 
+    def test_a_file_with_an_alternate_data_stream_is_refused_and_keeps_it(self):
+        text = "t " + SECRET
+        path = self.write("m.md", text.encode())
+        with open(str(path) + ":Zone.Identifier", "w") as stream:
+            stream.write("[ZoneTransfer]\nZoneId=3\n")
+
+        self.assert_failed(self.fix(path, text.encode(), [_span(text, SECRET)]), "refused")
+
+        self.assertEqual(path.read_bytes(), text.encode())
+        with open(str(path) + ":Zone.Identifier") as stream:
+            self.assertIn("ZoneId=3", stream.read())
+
+    def test_a_file_that_takes_the_name_after_the_read_is_kept_and_the_fix_is_changed(self):
+        text = "t " + SECRET
+        path = self.write("m.md", text.encode())
+        write_all = windows_fix._write_all
+
+        def swap_in_a_newer_file(handle, data):
+            os.rename(path, self.root / "moved.md")
+            path.write_bytes(b"newer")
+            write_all(handle, data)
+
+        with patch.object(windows_fix, "_write_all", side_effect=swap_in_a_newer_file):
+            self.assert_failed(self.fix(path, text.encode(), [_span(text, SECRET)]), "changed")
+
+        self.assertEqual(path.read_bytes(), b"newer")
+        self.assert_only("m.md", "moved.md")
+
+    def test_a_file_owned_by_system_is_refused(self):
+        text = "t " + SECRET
+        path = self.write("m.md", text.encode())
+        subprocess.run(["icacls", str(path), "/setowner", "*S-1-5-18"], capture_output=True, check=True)
+
+        self.assert_failed(self.fix(path, text.encode(), [_span(text, SECRET)]), "refused")
+
+        self.assertEqual(path.read_bytes(), text.encode())
+
     def test_a_hard_link_is_refused(self):
         text = "t " + SECRET
         other = self.base / "other.md"
@@ -249,6 +297,9 @@ class WindowsGateAndFiles(unittest.TestCase):
         with patch("scripts.coding_discovery_tools.windows_extraction_helpers._running_as_local_system",
                    return_value=True), patch.object(windows_fix, "available", return_value=False):
             self.assertFalse(memory_fix.supports_fixes([]))
+
+    def test_a_file_with_no_home_user_gets_no_answer(self):
+        self.assertIsNone(memory_fix._outcome({"home_user": ""}, [[0, 1]], False))
 
     def test_user_scope_files_under_the_claude_folder_are_held_whatever_the_case(self):
         home = Path("C:\\Users\\Ann")

@@ -233,6 +233,8 @@ def _outcome(entry: Dict, spans: List[List[int]], outside: bool) -> Optional[Dic
     refused = {"outcome": "failed", "reason": "refused"}
     if sys.platform == "win32":
         from . import memory_fix_windows
+        if not entry.get("home_user"):
+            return None
         return refused if outside else memory_fix_windows.fix_file(
             entry["file_path"], entry["memory_root"], entry["sha256"], spans)
     owner = _home_owner(entry.get("home")) if entry.get("home_user") else None

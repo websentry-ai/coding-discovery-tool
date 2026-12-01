@@ -28,6 +28,10 @@ _SHARING_VIOLATION = 0xC0000043
 _SE_FILE_OBJECT, _OWNER_AND_DACL = 1, 0x1 | 0x4
 _TOKEN_ADJUST_PRIVILEGES, _TOKEN_QUERY, _PRIVILEGE_ENABLED = 0x20, 0x8, 0x2
 _ERROR_NOT_ALL_ASSIGNED = 1300
+_FILE_BASIC_INFO, _FILE_STREAM_INFO = 0, 7
+_STREAM_LIST_BYTES = 64 * 1024
+# SYSTEM, LocalService and NetworkService, as macOS refuses root; an admin's file may be owned by Administrators.
+_PRIVILEGED_OWNERS = ("S-1-5-18", "S-1-5-19", "S-1-5-20")
 _FINAL_PATH_CHARS = 32768
 _LOCAL_DRIVE = re.compile(r"[A-Za-z]:")
 
@@ -58,6 +62,13 @@ class _Luid(ctypes.Structure):
     _fields_ = [("LowPart", wintypes.DWORD), ("HighPart", wintypes.LONG)]
 
 
+class _BasicInfo(ctypes.Structure):
+    """FILE_BASIC_INFO; a time of 0 leaves that time as it is."""
+    _fields_ = [("CreationTime", ctypes.c_longlong), ("LastAccessTime", ctypes.c_longlong),
+                ("LastWriteTime", ctypes.c_longlong), ("ChangeTime", ctypes.c_longlong),
+                ("FileAttributes", wintypes.DWORD)]
+
+
 class _TokenPrivilege(ctypes.Structure):
     """TOKEN_PRIVILEGES holding at most one privilege."""
     _fields_ = [("PrivilegeCount", wintypes.DWORD), ("Luid", _Luid), ("Attributes", wintypes.DWORD)]
@@ -79,12 +90,15 @@ class _Api:
         self._type(self.kernel32.WriteFile, wintypes.BOOL, handle, void, dword, ctypes.POINTER(dword), void)
         self._type(self.kernel32.FlushFileBuffers, wintypes.BOOL, handle)
         self._type(self.kernel32.GetFileInformationByHandle, wintypes.BOOL, handle, ctypes.POINTER(_FileInfo))
+        self._type(self.kernel32.GetFileInformationByHandleEx, wintypes.BOOL, handle, ctypes.c_int, void, dword)
+        self._type(self.kernel32.SetFileInformationByHandle, wintypes.BOOL, handle, ctypes.c_int, void, dword)
         self._type(self.kernel32.GetFinalPathNameByHandleW, dword, handle, wintypes.LPWSTR, dword, dword)
         self._type(self.kernel32.GetCurrentProcess, handle)
         self._type(self.kernel32.LocalFree, void, void)
         self._type(self.advapi32.GetSecurityInfo, dword, handle, ctypes.c_int, dword, ctypes.POINTER(void), void,
                    ctypes.POINTER(void), void, ctypes.POINTER(void))
         self._type(self.advapi32.SetKernelObjectSecurity, wintypes.BOOL, handle, dword, void)
+        self._type(self.advapi32.ConvertSidToStringSidW, wintypes.BOOL, void, ctypes.POINTER(void))
         self._type(self.advapi32.OpenProcessToken, wintypes.BOOL, handle, dword, ctypes.POINTER(handle))
         self._type(self.advapi32.LookupPrivilegeValueW, wintypes.BOOL, wintypes.LPCWSTR, wintypes.LPCWSTR,
                    ctypes.POINTER(_Luid))
@@ -206,14 +220,26 @@ def _restore_privilege_enabled() -> Optional[_TokenPrivilege]:
     return _set_restore_privilege(enabled)
 
 
+def _sid_text(sid: Optional[int]) -> str:
+    api, text = _api(), ctypes.c_void_p()
+    if not sid or not api.advapi32.ConvertSidToStringSidW(sid, ctypes.byref(text)):
+        return ""
+    try:
+        return ctypes.wstring_at(text.value)
+    finally:
+        api.kernel32.LocalFree(text)
+
+
 def _keep_security(original: int, temp: int) -> None:
-    """Gives the new file the original's owner and permission entries; refused when that cannot be done."""
+    """Gives the new file the original's owner and permission entries; refused for a privileged owner or on error."""
     api = _api()
     owner, dacl, descriptor = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
     if api.advapi32.GetSecurityInfo(original, _SE_FILE_OBJECT, _OWNER_AND_DACL, ctypes.byref(owner), None,
                                     ctypes.byref(dacl), None, ctypes.byref(descriptor)):
         raise _Failed("refused")
     try:
+        if _sid_text(owner.value) in ("",) + _PRIVILEGED_OWNERS:
+            raise _Failed("refused")
         before = _restore_privilege_enabled()
         if before is None:
             raise _Failed("refused")
@@ -226,6 +252,43 @@ def _keep_security(original: int, temp: int) -> None:
                 _set_restore_privilege(before)
     finally:
         api.kernel32.LocalFree(descriptor)
+
+
+def _keep_attributes(original: int, temp: int) -> None:
+    """Gives the new file the original's attributes and creation time; its write time is the fix's own."""
+    api, basic = _api(), _BasicInfo()
+    if not api.kernel32.GetFileInformationByHandleEx(original, _FILE_BASIC_INFO, ctypes.byref(basic),
+                                                     ctypes.sizeof(basic)):
+        raise _Failed("refused")
+    kept = _BasicInfo(basic.CreationTime, 0, 0, 0, basic.FileAttributes)
+    if not api.kernel32.SetFileInformationByHandle(temp, _FILE_BASIC_INFO, ctypes.byref(kept), ctypes.sizeof(kept)):
+        raise _Failed("refused")
+
+
+def _has_only_its_data(handle: int) -> bool:
+    """True when the file has no alternate data streams, which a new file could not carry over."""
+    streams = ctypes.create_string_buffer(_STREAM_LIST_BYTES)
+    if not _api().kernel32.GetFileInformationByHandleEx(handle, _FILE_STREAM_INFO, streams, _STREAM_LIST_BYTES):
+        return False
+    # The first entry's NextEntryOffset: 0 means the unnamed data stream is the only one.
+    return ctypes.c_uint32.from_buffer(streams).value == 0
+
+
+def _identity(handle: int) -> Tuple[int, int, int]:
+    info = _FileInfo()
+    if not _api().kernel32.GetFileInformationByHandle(handle, ctypes.byref(info)):
+        raise _Failed("refused")
+    return info.volume, info.index_high, info.index_low
+
+
+def _still_named(folder: int, name: str, original: int) -> None:
+    """Refused as changed unless name still names the file that was read: it may have been renamed and replaced."""
+    current = _open(folder, name, _READ_ATTRIBUTES | _SYNCHRONIZE, _SHARE_ALL, _FILE_OPEN, _FILE_OPTIONS)
+    try:
+        if _identity(current) != _identity(original):
+            raise _Failed("changed")
+    finally:
+        _close(current)
 
 
 def _rename_over(temp: int, folder: int, name: str) -> None:
@@ -250,13 +313,15 @@ def _delete_on_close(temp: int) -> None:
 
 
 def _replace(folder: int, original: int, name: str, data: bytes) -> None:
-    """Writes data to a new file in the folder, with the original's security, and renames it over the original."""
+    """Writes data to a new file in the folder, as the original's twin, and renames it over the original."""
     temp_name = ".%s.unbound-fix-%s.tmp" % (name, os.urandom(8).hex())
     temp = _open(folder, temp_name, _GENERIC_WRITE | _DELETE | _WRITE_DAC | _WRITE_OWNER | _SYNCHRONIZE, 0,
                  _FILE_CREATE, _FILE_OPTIONS)
     try:
         _keep_security(original, temp)
         _write_all(temp, data)
+        _keep_attributes(original, temp)
+        _still_named(folder, name, original)
         _rename_over(temp, folder, name)
     except BaseException:
         _delete_on_close(temp)
@@ -278,6 +343,8 @@ def _fix(file_path: str, memory_root: str, sha256: str, spans: List, handles: Li
                      _FILE_OPEN, _FILE_OPTIONS)
     handles.append(original)
     data = _read_single_file(original)
+    if not _has_only_its_data(original):
+        raise _Failed("refused")
     if hashlib.sha256(data).hexdigest() != sha256.lower():
         raise _Failed("changed")
     try:

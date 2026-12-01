@@ -29,7 +29,7 @@ class LinuxCursorDetector(BaseToolDetector):
 
     @property
     def tool_name(self) -> str:
-        return "Cursor"
+        return "Grok Build"
 
     def detect(self) -> Optional[Dict]:
         # 1. PATH check

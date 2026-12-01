@@ -402,7 +402,7 @@ def _permissions_from_own_settings(tool_name: Optional[str], own_settings: List[
     if not own_settings:
         return None
     try:
-        if (tool_name or "").lower() in ("cursor", "cursor cli"):
+        if _routing_name({"name": tool_name}) in ("cursor", "cursor cli"):
             return own_settings[0]  # already backend-ready, highest precedence first
         return transform_settings_to_backend_format(own_settings)
     except Exception as e:

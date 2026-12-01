@@ -56,6 +56,37 @@ class DetectorsAcceptBothBundles(unittest.TestCase):
         self.assertEqual("Grok Build", MacOSClineDetector.SUPPORTED_IDES["Cursor"])
 
 
+class EveryPlatformReportsOneBrand(unittest.TestCase):
+    """A per-OS label would split one editor into two tools in the product."""
+
+    def test_every_platform_detector_reports_the_new_name(self):
+        from scripts.coding_discovery_tools.linux.cursor.cursor import LinuxCursorDetector
+        from scripts.coding_discovery_tools.macos.cursor.cursor import MacOSCursorDetector
+        from scripts.coding_discovery_tools.windows.cursor.cursor import WindowsCursorDetector
+        for cls in (LinuxCursorDetector, MacOSCursorDetector, WindowsCursorDetector):
+            self.assertEqual("Grok Build", cls.tool_name.fget(cls), cls.__name__)
+
+
+class PermissionsSurviveTheRename(unittest.TestCase):
+    """Permissions arrive backend-ready for this editor, keyed through the alias."""
+
+    def _record(self, name):
+        from scripts.coding_discovery_tools.ai_tools_discovery import (
+            _permissions_from_own_settings,
+        )
+        ready = {"allow_rules": ["Bash(ls *)"], "deny_rules": []}
+        return _permissions_from_own_settings(name, [ready])
+
+    def test_the_new_name_keeps_its_rules(self):
+        self.assertEqual(["Bash(ls *)"], self._record("Grok Build")["allow_rules"])
+
+    def test_the_former_name_keeps_its_rules(self):
+        self.assertEqual(["Bash(ls *)"], self._record("Cursor")["allow_rules"])
+
+    def test_the_cli_keeps_its_rules(self):
+        self.assertEqual(["Bash(ls *)"], self._record("Cursor CLI")["allow_rules"])
+
+
 class ArtifactExtractionStillRoutes(unittest.TestCase):
     """The rename must not cost the editor its rules, skills, MCP and hooks."""
 

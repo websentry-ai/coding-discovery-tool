@@ -31,7 +31,7 @@ import re
 from pathlib import Path
 from typing import List, Mapping, Optional
 
-from .path_containment import is_within
+from .path_containment import is_within, owned_boundary
 
 #: What a switched or freshly installed Grok CLI reports as.
 GROK_CLI_TOOL_NAME = "Grok CLI"
@@ -83,6 +83,21 @@ def cursor_cli_install_roots(user_home) -> List[Path]:
     ]
 
 
+def _grok_boundary(user_home, environ: Optional[Mapping[str, str]] = None) -> Optional[str]:
+    """Real path of the Grok home, or None when it is not really this user's.
+
+    The default ``~/.grok`` has to resolve inside the home it was built from. A
+    user can point their own at another user's, and a root scan would otherwise
+    credit that user's install, and its version, to the one who planted the link.
+    An explicit ``GROK_HOME`` is a deliberate relocation and is taken as given.
+    """
+    home = grok_home(user_home, environ)
+    env = os.environ if environ is None else environ
+    if (env.get("GROK_HOME") or "").strip():
+        return _real(home)
+    return owned_boundary(user_home, home)
+
+
 def agent_command_product(
     binary,
     user_home,
@@ -98,7 +113,8 @@ def agent_command_product(
     except (OSError, ValueError):
         return None
 
-    if is_within(target, _real(grok_home(user_home, environ))):
+    boundary = _grok_boundary(user_home, environ)
+    if boundary is not None and is_within(target, boundary):
         return PRODUCT_GROK
     for root in cursor_cli_install_roots(user_home):
         if is_within(target, _real(root)):

@@ -34,7 +34,8 @@ from scripts.coding_discovery_tools.user_tool_detector import (  # noqa: E402
     _detect_grok_cli,
 )
 
-_UTILS = "scripts.coding_discovery_tools.utils"
+_GROK_MOD = "scripts.coding_discovery_tools.grok_cli_detector"
+_HOME = "pathlib.Path"
 
 
 class StubGrokCliDetector:
@@ -172,14 +173,20 @@ class GrokCliIsReportedHoweverItWasInstalled(unittest.TestCase):
         self.assertIsNotNone(row)
         self.assertEqual(row["name"], "Grok CLI")
 
-    def test_a_fresh_install_falls_back_to_running_the_binary(self):
-        """Its filename carries no version, so `--version` is the only source."""
+    def test_a_fresh_install_is_reported_without_its_version(self):
+        """Its filename carries no version, and this path will not run it to ask.
+
+        ``--version`` is the only other source, and on this path the file belongs
+        to the user being scanned. The install is still reported; the version is
+        the part that is given up; a self-scan still reads it, pinned by
+        ``AScanOfYourOwnHomeStillReadsTheVersion``.
+        """
         host = _executable(self.home / ".grok" / "downloads" / "grok-linux-x64")
         _link(self.home / ".grok" / "bin" / "grok", host)
         detector = StubGrokCliDetector()
         row = _detect_grok_cli(detector, self.home)
-        self.assertEqual(row["version"], "9.9.9")
-        self.assertEqual(len(detector.version_calls), 1)
+        self.assertEqual(row["version"], "Unknown")
+        self.assertEqual(detector.version_calls, [])
 
     def test_an_unswitched_cursor_cli_is_not_reported_as_grok(self):
         """The names are shared, so this is the false positive to stay clear of."""
@@ -268,39 +275,114 @@ class TheScannerEnvironmentDoesNotFollowItIntoOtherHomes(unittest.TestCase):
         self.assertIsNone(_detect_grok_cli(StubGrokCliDetector(), self.home))
 
 
-@unittest.skipIf(os.name == "nt", "the exec gate is POSIX-only")
-class APlantedAgentHostIsNotRunByARootScan(unittest.TestCase):
-    """A fresh-install filename carries no version, so the version comes from
-    running the file. Under a root scan that file belongs to the user being
-    scanned, so ``run_command``'s exec gate has to refuse it and the row has to
-    degrade to an unknown version rather than losing the install.
+class ScanningAnotherHomeNeverRunsWhatIsInIt(unittest.TestCase):
+    """The owner of a scanned home chooses what is in it, so nothing there runs.
+
+    A per-user scan reads other people's homes as root, or as SYSTEM on Windows.
+    A fresh-install filename carries no version, so reading one by running the
+    file would turn "owns a home" into "runs code as root". Not skipped on any
+    platform on purpose: ``safe_exec_argv`` is a POSIX gate and refuses nothing
+    on Windows, which is where these scans mostly run.
     """
 
     def setUp(self):
-        # Under HOME: the gate walks ancestors and refuses world-writable /tmp.
-        self._tmp = tempfile.TemporaryDirectory(dir=Path.home())
+        self._tmp = tempfile.TemporaryDirectory()
         self.home = Path(self._tmp.name) / "victim"
         self.addCleanup(self._tmp.cleanup)
-        host = self.home / ".grok" / "downloads" / "grok-darwin-arm64"
-        host.parent.mkdir(parents=True, exist_ok=True)
-        host.write_text("#!/bin/sh\necho 1.2.3\n")
-        host.chmod(0o755)
-        _link(self.home / ".grok" / "bin" / "grok", host)
-        self.planted = host
 
-    def test_the_binary_is_not_executed_and_the_install_still_reports(self):
-        os.chmod(self.planted.parent, 0o777)
-        with patch(f"{_UTILS}._running_as_root", return_value=True), \
-                patch(f"{_UTILS}.subprocess.run") as run:
+    def _plant(self, name: str) -> Path:
+        """A fresh-install shape whose name carries no version, so it invites a probe."""
+        return _executable(self.home / ".grok" / "bin" / name)
+
+    def _detect_watching_for_execution(self):
+        # Patched where the probe would actually reach for it, so a returning
+        # fallback shows up as a call rather than as a plausible version string.
+        with patch(f"{_GROK_MOD}.run_command") as run_command:
+            run_command.return_value = "grok 1.2.3"
             row = _detect_grok_cli(GrokCliDetector(), self.home)
-        run.assert_not_called()
-        self.assertIsNotNone(row)
+        return row, run_command
+
+    def test_a_planted_posix_binary_is_never_executed(self):
+        planted = self._plant("grok")
+        row, run_command = self._detect_watching_for_execution()
+        run_command.assert_not_called()
+        self.assertEqual(row["install_path"], str(planted))
         self.assertEqual(row["version"], "Unknown")
 
-    def test_an_ordinary_single_user_scan_still_reads_the_version(self):
-        """Not root: running your own binary as yourself escalates nothing."""
-        row = _detect_grok_cli(GrokCliDetector(), self.home)
+    def test_a_planted_windows_binary_is_never_executed(self):
+        """The same hole, under the name a Windows install uses."""
+        planted = self._plant("grok.exe")
+        row, run_command = self._detect_watching_for_execution()
+        run_command.assert_not_called()
+        self.assertEqual(row["install_path"], str(planted))
+        self.assertEqual(row["version"], "Unknown")
+
+    @unittest.skipIf(os.name == "nt", "the switch links the agent host; its installer is POSIX")
+    def test_a_switched_install_still_reports_its_real_version(self):
+        """Not a regression: the version is in the link target, so it costs no exec."""
+        host = _executable(self.home / ".grok" / "downloads" / "agent-host-1.0.82-linux-x64")
+        _link(self.home / ".grok" / "bin" / "agent-host", host)
+        row, run_command = self._detect_watching_for_execution()
+        run_command.assert_not_called()
+        self.assertEqual(row["version"], "1.0.82")
+
+
+@unittest.skipIf(os.name == "nt", "builds POSIX symlink layouts")
+class AGrokHomeLinkedOutOfTheHomeIsNotThatUsersInstall(unittest.TestCase):
+    """One user must not be credited with another's install by planting a link.
+
+    The scanned home's own ``.grok`` is the boundary, so pointing it at someone
+    else's would otherwise file their install, and their version, under the
+    planter. ``path_containment.owned_boundary`` is the rule this reuses.
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        root = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+        self.bob, self.alice = root / "bob", root / "alice"
+        host = _executable(self.bob / ".grok" / "downloads" / "agent-host-1.0.82-linux-x64")
+        _link(self.bob / ".grok" / "bin" / "agent-host", host)
+        self.alice.mkdir(parents=True)
+
+    def test_a_linked_grok_home_reports_nothing_for_the_planter(self):
+        _link(self.alice / ".grok", self.bob / ".grok")
+        self.assertIsNone(_detect_grok_cli(StubGrokCliDetector(), self.alice))
+
+    def test_the_owner_still_reports_their_own_install(self):
+        """The check must cost the real owner nothing."""
+        row = _detect_grok_cli(StubGrokCliDetector(), self.bob)
         self.assertIsNotNone(row)
+        self.assertEqual(row["version"], "1.0.82")
+
+    def test_a_linked_grok_home_cannot_silence_a_real_cursor_cli(self):
+        """The guard direction too: the link must not suppress what alice does have."""
+        _unswitched_home(self.alice)
+        _link(self.alice / ".grok", self.bob / ".grok")
+        row = _detect_cursor_cli(StubCursorCliDetector(), self.alice)
+        self.assertIsNotNone(row)
+        self.assertEqual(row["name"], "Cursor CLI")
+
+
+class AScanOfYourOwnHomeStillReadsTheVersion(unittest.TestCase):
+    """No privilege boundary on a self-scan, so the version stays available.
+
+    ``GrokCliDetector.detect`` resolves ``Path.home()``: the scanner is the owner,
+    and running your own binary as yourself escalates nothing.
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self._tmp.name) / "mine"
+        self.addCleanup(self._tmp.cleanup)
+        _executable(self.home / ".grok" / "bin" / "grok")
+
+    def test_a_fresh_install_version_comes_from_the_binary(self):
+        with patch(f"{_HOME}.home", return_value=self.home), \
+                patch(f"{_GROK_MOD}.run_command", return_value="grok 1.2.3") as run_command:
+            row = GrokCliDetector().detect()
+        run_command.assert_called_once()
+        self.assertEqual(row["name"], "Grok CLI")
         self.assertEqual(row["version"], "1.2.3")
 
 

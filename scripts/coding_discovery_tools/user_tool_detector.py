@@ -482,14 +482,16 @@ def _detect_grok_cli(detector: BaseToolDetector, user_home: Path) -> Optional[Di
     are confirmed by where they point rather than by name, so an unswitched
     Cursor CLI sharing those names is not picked up here.
 
-    The switch names the agent host after its version, so the common case needs
-    nothing executed. A fresh install does not, and falls back to running the
-    binary.
+    The version comes from the agent host's filename, never from running the
+    binary: this path is handed someone else's home, whose owner chooses what is
+    in it, and ``safe_exec_argv`` cannot refuse it on Windows for want of a cheap
+    ownership check there. Only a fresh ``install.sh`` shape has no version in
+    its name, and it reports an unknown version rather than being run.
     """
     binary = find_grok_cli_binary_for_user(user_home, _NO_ENV)
     if not binary:
         return None
-    version = version_from_agent_host_link(binary) or detector.get_version(binary)
+    version = version_from_agent_host_link(binary)
     return {
         "name": detector.tool_name,
         "version": version or "Unknown",

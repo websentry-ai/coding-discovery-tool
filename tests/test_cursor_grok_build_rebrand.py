@@ -38,10 +38,13 @@ class DetectorsAcceptBothBundles(unittest.TestCase):
         self.assertEqual(MacOSCursorDetector.DEFAULT_APP_PATH.name, "Cursor.app")
         self.assertEqual(MacOSCursorDetector.REBRANDED_APP_PATH.name, "Grok Build.app")
 
-    def test_the_detector_reports_the_new_name(self):
+    def test_the_reported_name_follows_the_installed_bundle(self):
+        """An un-updated install keeps working as Cursor, so it reports as Cursor."""
+        from pathlib import Path
         from scripts.coding_discovery_tools.macos.cursor.cursor import MacOSCursorDetector
-        self.assertEqual("Grok Build",
-                         MacOSCursorDetector.tool_name.fget(MacOSCursorDetector))
+        d = MacOSCursorDetector()
+        self.assertEqual("Cursor", d.reported_name(Path("/Applications/Cursor.app")))
+        self.assertEqual("Grok Build", d.reported_name(Path("/Applications/Grok Build.app")))
 
     def test_host_ide_lists_include_the_renamed_bundle(self):
         from scripts.coding_discovery_tools.macos.cline.cline import MacOSClineDetector
@@ -56,15 +59,22 @@ class DetectorsAcceptBothBundles(unittest.TestCase):
         self.assertEqual("Grok Build", MacOSClineDetector.SUPPORTED_IDES["Cursor"])
 
 
-class EveryPlatformReportsOneBrand(unittest.TestCase):
-    """A per-OS label would split one editor into two tools in the product."""
+class TheStableIdentifierDoesNotMove(unittest.TestCase):
+    """Registration, dispatch and fixtures key on tool_name, so it stays put."""
 
-    def test_every_platform_detector_reports_the_new_name(self):
+    def test_every_platform_keeps_the_stable_identifier(self):
         from scripts.coding_discovery_tools.linux.cursor.cursor import LinuxCursorDetector
         from scripts.coding_discovery_tools.macos.cursor.cursor import MacOSCursorDetector
         from scripts.coding_discovery_tools.windows.cursor.cursor import WindowsCursorDetector
         for cls in (LinuxCursorDetector, MacOSCursorDetector, WindowsCursorDetector):
-            self.assertEqual("Grok Build", cls.tool_name.fget(cls), cls.__name__)
+            self.assertEqual("Cursor", cls.tool_name.fget(cls), cls.__name__)
+
+    def test_windows_and_linux_cannot_tell_the_builds_apart(self):
+        """Neither platform renamed anything, so there is no signal to read."""
+        from scripts.coding_discovery_tools.linux.cursor.cursor import LinuxCursorDetector
+        from scripts.coding_discovery_tools.windows.cursor.cursor import WindowsCursorDetector
+        for cls in (LinuxCursorDetector, WindowsCursorDetector):
+            self.assertFalse(hasattr(cls, "REBRANDED_APP_PATH"), cls.__name__)
 
 
 class PermissionsSurviveTheRename(unittest.TestCase):

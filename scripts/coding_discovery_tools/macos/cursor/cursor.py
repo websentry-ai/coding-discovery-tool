@@ -27,8 +27,16 @@ class MacOSCursorDetector(BaseToolDetector):
 
     @property
     def tool_name(self) -> str:
-        """Return the name of the tool being detected."""
-        return "Grok Build"
+        """The stable identifier: registration, dispatch and fixtures key on it."""
+        return "Cursor"
+
+    def reported_name(self, app_path) -> str:
+        """The brand the installed bundle actually ships under.
+
+        An un-updated install keeps working as Cursor, so it is reported as
+        Cursor; only the renamed bundle is Grok Build.
+        """
+        return "Grok Build" if app_path.name == self.REBRANDED_APP_PATH.name else "Cursor"
 
     def detect(self) -> Optional[Dict]:
         """
@@ -42,7 +50,7 @@ class MacOSCursorDetector(BaseToolDetector):
             return None
 
         return {
-            "name": self.tool_name,
+            "name": self.reported_name(app_path),
             "version": self.get_version(app_path),
             "install_path": str(app_path)
         }

@@ -72,7 +72,7 @@ def fixture_files(os_name: str) -> dict:
         "Claude Desktop": {
             f"{app_support}/Claude/claude_desktop_config.json": json.dumps({"mcpServers": _mcp("{u}-desktop")}),
         },
-        "Grok Build": {
+        "Cursor": {
             f"{app_support}/Cursor/User/globalStorage/state.vscdb": json.dumps(
                 {"composerState": {"useYoloMode": True, "yoloCommandAllowlist": ["{u}"]}}),
             ".cursor/mcp.json": json.dumps({"mcpServers": _mcp("{u}-cursormcp")}),
@@ -431,9 +431,11 @@ def isolation_problems(machine: FakeMachine, admin: dict, user_scans: dict) -> l
 
 
 # Each tool here must report permissions for every user with data, in both scan modes.
-PERMISSION_TOOLS = ("Claude Code", "Grok Build", "Cursor CLI")
+PERMISSION_TOOLS = ("Claude Code", "Cursor", "Cursor CLI")
 # Fixture tool -> the report names its data may arrive under.
-REPORT_NAMES = {"GitHub Copilot": ("GitHub Copilot", "GitHub Copilot Chat (VS Code)")}
+REPORT_NAMES = {"GitHub Copilot": ("GitHub Copilot", "GitHub Copilot Chat (VS Code)"),
+                # The editor reports the brand its installed bundle ships under.
+                "Cursor": ("Cursor", "Grok Build")}
 
 
 class _AdminScanChecks:

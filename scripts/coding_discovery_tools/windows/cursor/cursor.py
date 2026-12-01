@@ -21,7 +21,7 @@ class WindowsCursorDetector(BaseToolDetector):
     @property
     def tool_name(self) -> str:
         """Return the name of the tool being detected."""
-        return "Grok Build"
+        return "Cursor"
 
     def detect(self) -> Optional[Dict]:
         """

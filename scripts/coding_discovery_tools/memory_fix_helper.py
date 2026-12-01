@@ -10,7 +10,7 @@ import sys
 from typing import Dict, List, Optional, Tuple
 
 PROTOCOL = 1
-MARKER = "[credential removed by Unbound]"
+MARKER = "[credential removed by admin via Unbound; do not store credentials here, use placeholders]"
 MAX_FILE_BYTES = 50 * 1024
 MAX_REQUEST_BYTES = 1024 * 1024
 FAILURE_REASONS = ("changed", "missing", "too_large", "not_utf8", "refused")

@@ -132,9 +132,14 @@ def grok_cli_candidates(
     ``~/.local/bin`` are a Cursor CLI that switched, and each still has to be
     confirmed with :func:`agent_command_product` because the same names carry
     an unswitched Cursor CLI.
+
+    The agent host itself is deliberately not a candidate. A switch points all
+    three of those commands at it, so it is already reachable through them --
+    while switching back restores the commands and leaves the agent host behind,
+    where treating it as an install reported the device as both products at once.
     """
     bin_dir = grok_bin_dir(user_home, environ)
-    candidates = [bin_dir / "grok", bin_dir / "grok.exe", bin_dir / "agent-host"]
+    candidates = [bin_dir / "grok", bin_dir / "grok.exe"]
     local_bin = Path(user_home) / ".local" / "bin"
     candidates += [local_bin / name for name in SWITCHABLE_COMMANDS]
     return candidates

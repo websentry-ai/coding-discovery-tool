@@ -458,7 +458,8 @@ def _detect_cursor_cli(detector: BaseToolDetector, user_home: Path) -> Optional[
     other product. Where the binary really lives is what decides.
     """
     cursor_agent_bin = find_cursor_agent_binary_for_user(user_home)
-    if cursor_agent_bin and agent_command_product(cursor_agent_bin, user_home, _NO_ENV) == PRODUCT_GROK:
+    environ = None if _is_scanning_users_own_home(user_home) else _NO_ENV
+    if cursor_agent_bin and agent_command_product(cursor_agent_bin, user_home, environ) == PRODUCT_GROK:
         logger.debug(f"{cursor_agent_bin} runs the Grok CLI, not the Cursor CLI")
         return None
     if cursor_agent_bin:
@@ -482,16 +483,26 @@ def _detect_grok_cli(detector: BaseToolDetector, user_home: Path) -> Optional[Di
     are confirmed by where they point rather than by name, so an unswitched
     Cursor CLI sharing those names is not picked up here.
 
-    The version comes from the agent host's filename, never from running the
-    binary: this path is handed someone else's home, whose owner chooses what is
-    in it, and ``safe_exec_argv`` cannot refuse it on Windows for want of a cheap
-    ownership check there. Only a fresh ``install.sh`` shape has no version in
-    its name, and it reports an unknown version rather than being run.
+    Scanning your own home and scanning someone else's are different problems,
+    so they get different rules -- the same split the Claude Code path here makes.
+    On your own home the environment is yours, and running the binary is running
+    your own file. Handed another user's home by a privileged scan, neither holds:
+    ``$GROK_HOME`` then names the scanner's root rather than the scanned user's,
+    and executing what that user put in their home would run it with the
+    scanner's privileges, which ``safe_exec_argv`` cannot refuse on Windows for
+    want of a cheap ownership check there.
+
+    So a cross-user scan reads the version from the agent host's filename and
+    stops. Only a fresh ``install.sh`` shape has no version in its name, and
+    there it reports an unknown version rather than being run.
     """
-    binary = find_grok_cli_binary_for_user(user_home, _NO_ENV)
+    own_home = _is_scanning_users_own_home(user_home)
+    binary = find_grok_cli_binary_for_user(user_home, None if own_home else _NO_ENV)
     if not binary:
         return None
     version = version_from_agent_host_link(binary)
+    if not version and own_home:
+        version = detector.get_version(binary)
     return {
         "name": detector.tool_name,
         "version": version or "Unknown",

@@ -197,6 +197,63 @@ class GrokCliIsReportedHoweverItWasInstalled(unittest.TestCase):
         self.assertIsNone(_detect_grok_cli(StubGrokCliDetector(), self.home))
 
 
+@unittest.skipIf(os.name == "nt", "builds POSIX symlink layouts")
+class SwitchingBackLeavesOneInstall(unittest.TestCase):
+    """`cursor-agent update --channel cursor` is the documented reverse operation.
+
+    It restores the three commands to the Cursor build but can leave the
+    downloaded agent host behind. Counting that leftover as an install reported
+    one machine as both products at once.
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self._tmp.name) / "home"
+        self.home.mkdir(parents=True)
+        self.addCleanup(self._tmp.cleanup)
+        _unswitched_home(self.home)
+        leftover = _executable(self.home / ".grok" / "downloads" / "agent-host-1.0.82-linux-x64")
+        _link(self.home / ".grok" / "bin" / "agent-host", leftover)
+
+    def test_the_leftover_agent_host_is_not_an_install(self):
+        self.assertIsNone(_detect_grok_cli(StubGrokCliDetector(), self.home))
+
+    def test_the_restored_cursor_cli_is_the_only_row(self):
+        row = _detect_cursor_cli(StubCursorCliDetector(), self.home)
+        self.assertIsNotNone(row)
+        self.assertEqual(row["name"], "Cursor CLI")
+
+
+@unittest.skipIf(os.name == "nt", "builds POSIX symlink layouts")
+class AScanOfYourOwnHomeHonoursYourEnvironment(unittest.TestCase):
+    """The self-scan is the ordinary production path, and it is the scanner's own
+    environment, so ``$GROK_HOME`` is this user's own setting rather than a
+    stranger's. Ignoring it here left the very mislabel this change exists to fix.
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self._tmp.name) / "home"
+        self.home.mkdir(parents=True)
+        self.addCleanup(self._tmp.cleanup)
+
+    def test_a_relocated_grok_home_is_still_recognised_on_a_self_scan(self):
+        from unittest.mock import patch as _patch
+        import scripts.coding_discovery_tools.user_tool_detector as utd
+
+        elsewhere = self.home / "somewhere-else"
+        host = _executable(elsewhere / "downloads" / "agent-host-1.0.82-linux-x64")
+        for name in ("cursor-agent", "agent", "grok"):
+            _link(self.home / ".local" / "bin" / name, host)
+
+        with _patch.object(utd, "_is_scanning_users_own_home", return_value=True), \
+             _patch.dict(os.environ, {"GROK_HOME": str(elsewhere)}):
+            self.assertIsNone(_detect_cursor_cli(StubCursorCliDetector(), self.home))
+            row = _detect_grok_cli(StubGrokCliDetector(), self.home)
+        self.assertIsNotNone(row)
+        self.assertEqual(row["version"], "1.0.82")
+
+
 class GrokRootsFollowTheEnvironment(unittest.TestCase):
     def test_the_default_roots(self):
         home = Path("/home/someone")
@@ -320,8 +377,7 @@ class ScanningAnotherHomeNeverRunsWhatIsInIt(unittest.TestCase):
     @unittest.skipIf(os.name == "nt", "the switch links the agent host; its installer is POSIX")
     def test_a_switched_install_still_reports_its_real_version(self):
         """Not a regression: the version is in the link target, so it costs no exec."""
-        host = _executable(self.home / ".grok" / "downloads" / "agent-host-1.0.82-linux-x64")
-        _link(self.home / ".grok" / "bin" / "agent-host", host)
+        _switched_home(self.home)
         row, run_command = self._detect_watching_for_execution()
         run_command.assert_not_called()
         self.assertEqual(row["version"], "1.0.82")
@@ -341,8 +397,8 @@ class AGrokHomeLinkedOutOfTheHomeIsNotThatUsersInstall(unittest.TestCase):
         root = Path(self._tmp.name)
         self.addCleanup(self._tmp.cleanup)
         self.bob, self.alice = root / "bob", root / "alice"
-        host = _executable(self.bob / ".grok" / "downloads" / "agent-host-1.0.82-linux-x64")
-        _link(self.bob / ".grok" / "bin" / "agent-host", host)
+        self.bob.mkdir(parents=True)
+        _switched_home(self.bob)
         self.alice.mkdir(parents=True)
 
     def test_a_linked_grok_home_reports_nothing_for_the_planter(self):

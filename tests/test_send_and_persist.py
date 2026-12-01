@@ -415,6 +415,23 @@ class TestScanEvents(unittest.TestCase):
 
     @patch("time.sleep")
     @patch.object(utils_mod, "_SENTRY_DSN", "")
+    def test_scan_event_source_defaults_to_command(self, _sleep):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("UNBOUND_SCAN_SOURCE", None)
+            send_scan_event(self.base_url, "test-key", "DEVICE123", "run-uuid-1234", "in_progress")
+        payload = json.loads(self.server.requests[0]["body"])
+        self.assertEqual(payload["source"], "command")
+
+    @patch("time.sleep")
+    @patch.object(utils_mod, "_SENTRY_DSN", "")
+    def test_scan_event_source_is_session_start_from_hook_env(self, _sleep):
+        with patch.dict(os.environ, {"UNBOUND_SCAN_SOURCE": "session_start"}):
+            send_scan_event(self.base_url, "test-key", "DEVICE123", "run-uuid-1234", "in_progress")
+        payload = json.loads(self.server.requests[0]["body"])
+        self.assertEqual(payload["source"], "session_start")
+
+    @patch("time.sleep")
+    @patch.object(utils_mod, "_SENTRY_DSN", "")
     def test_scan_event_includes_system_user_when_provided(self, _sleep):
         """A real human system_user is included in the lifecycle payload."""
         success, _retryable = send_scan_event(

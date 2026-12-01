@@ -1,0 +1,321 @@
+"""Fix It on Windows: the SYSTEM scan removes confirmed credentials from a user's memory file, through handles only."""
+import ctypes
+import functools
+import hashlib
+import ntpath
+import os
+import re
+from ctypes import wintypes
+from typing import Dict, List, Optional, Tuple
+
+from .memory_fix_helper import MAX_FILE_BYTES, _Failed, _replaced, _valid_spans
+
+_FILE_OPEN, _FILE_CREATE = 1, 2
+_DIRECTORY_FILE, _NON_DIRECTORY_FILE, _SYNCHRONOUS_IO, _OPEN_REPARSE_POINT = 0x1, 0x40, 0x20, 0x200000
+_GENERIC_READ, _GENERIC_WRITE = 0x80000000, 0x40000000
+_DELETE, _READ_CONTROL, _WRITE_DAC, _WRITE_OWNER, _SYNCHRONIZE = 0x10000, 0x20000, 0x40000, 0x80000, 0x100000
+_TRAVERSE, _ADD_FILE, _READ_ATTRIBUTES = 0x20, 0x2, 0x80
+_SHARE_READ, _SHARE_WRITE, _SHARE_DELETE = 0x1, 0x2, 0x4
+_SHARE_ALL = _SHARE_READ | _SHARE_WRITE | _SHARE_DELETE
+_FILE_OPTIONS = _NON_DIRECTORY_FILE | _SYNCHRONOUS_IO | _OPEN_REPARSE_POINT
+_OBJ_CASE_INSENSITIVE = 0x40
+_ATTRIBUTE_NORMAL, _ATTRIBUTE_REPARSE_POINT = 0x80, 0x400
+# FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS: replaces the name even while others hold it open.
+_REPLACE_POSIX = 0x1 | 0x2
+_RENAME_INFORMATION_EX, _DISPOSITION_INFORMATION = 65, 13
+_MISSING_STATUSES = (0xC0000034, 0xC000003A)
+_SHARING_VIOLATION = 0xC0000043
+_SE_FILE_OBJECT, _OWNER_AND_DACL = 1, 0x1 | 0x4
+_TOKEN_ADJUST_PRIVILEGES, _TOKEN_QUERY, _PRIVILEGE_ENABLED = 0x20, 0x8, 0x2
+_ERROR_NOT_ALL_ASSIGNED = 1300
+_FINAL_PATH_CHARS = 32768
+_LOCAL_DRIVE = re.compile(r"[A-Za-z]:")
+
+
+class _UnicodeString(ctypes.Structure):
+    _fields_ = [("Length", wintypes.USHORT), ("MaximumLength", wintypes.USHORT), ("Buffer", ctypes.c_void_p)]
+
+
+class _ObjectAttributes(ctypes.Structure):
+    _fields_ = [("Length", wintypes.ULONG), ("RootDirectory", wintypes.HANDLE),
+                ("ObjectName", ctypes.POINTER(_UnicodeString)), ("Attributes", wintypes.ULONG),
+                ("SecurityDescriptor", ctypes.c_void_p), ("SecurityQualityOfService", ctypes.c_void_p)]
+
+
+class _IoStatus(ctypes.Structure):
+    _fields_ = [("Status", ctypes.c_void_p), ("Information", ctypes.c_size_t)]
+
+
+class _FileInfo(ctypes.Structure):
+    """BY_HANDLE_FILE_INFORMATION."""
+    _fields_ = [("attributes", wintypes.DWORD), ("created", wintypes.FILETIME), ("accessed", wintypes.FILETIME),
+                ("written", wintypes.FILETIME), ("volume", wintypes.DWORD), ("size_high", wintypes.DWORD),
+                ("size_low", wintypes.DWORD), ("links", wintypes.DWORD), ("index_high", wintypes.DWORD),
+                ("index_low", wintypes.DWORD)]
+
+
+class _Luid(ctypes.Structure):
+    _fields_ = [("LowPart", wintypes.DWORD), ("HighPart", wintypes.LONG)]
+
+
+class _TokenPrivilege(ctypes.Structure):
+    """TOKEN_PRIVILEGES holding at most one privilege."""
+    _fields_ = [("PrivilegeCount", wintypes.DWORD), ("Luid", _Luid), ("Attributes", wintypes.DWORD)]
+
+
+class _Api:
+    """The Win32 and native calls a fix makes, typed once."""
+
+    def __init__(self) -> None:
+        handle, ulong, dword, void = wintypes.HANDLE, wintypes.ULONG, wintypes.DWORD, ctypes.c_void_p
+        self.ntdll = ctypes.WinDLL("ntdll")
+        self.kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        self._type(self.ntdll.NtCreateFile, wintypes.LONG, ctypes.POINTER(handle), dword, void, void, void, ulong,
+                   ulong, ulong, ulong, void, ulong)
+        self._type(self.ntdll.NtSetInformationFile, wintypes.LONG, handle, void, void, ulong, ctypes.c_int)
+        self._type(self.kernel32.CloseHandle, wintypes.BOOL, handle)
+        self._type(self.kernel32.ReadFile, wintypes.BOOL, handle, void, dword, ctypes.POINTER(dword), void)
+        self._type(self.kernel32.WriteFile, wintypes.BOOL, handle, void, dword, ctypes.POINTER(dword), void)
+        self._type(self.kernel32.FlushFileBuffers, wintypes.BOOL, handle)
+        self._type(self.kernel32.GetFileInformationByHandle, wintypes.BOOL, handle, ctypes.POINTER(_FileInfo))
+        self._type(self.kernel32.GetFinalPathNameByHandleW, dword, handle, wintypes.LPWSTR, dword, dword)
+        self._type(self.kernel32.GetCurrentProcess, handle)
+        self._type(self.kernel32.LocalFree, void, void)
+        self._type(self.advapi32.GetSecurityInfo, dword, handle, ctypes.c_int, dword, ctypes.POINTER(void), void,
+                   ctypes.POINTER(void), void, ctypes.POINTER(void))
+        self._type(self.advapi32.SetKernelObjectSecurity, wintypes.BOOL, handle, dword, void)
+        self._type(self.advapi32.OpenProcessToken, wintypes.BOOL, handle, dword, ctypes.POINTER(handle))
+        self._type(self.advapi32.LookupPrivilegeValueW, wintypes.BOOL, wintypes.LPCWSTR, wintypes.LPCWSTR,
+                   ctypes.POINTER(_Luid))
+        self._type(self.advapi32.AdjustTokenPrivileges, wintypes.BOOL, handle, wintypes.BOOL,
+                   ctypes.POINTER(_TokenPrivilege), dword, ctypes.POINTER(_TokenPrivilege), ctypes.POINTER(dword))
+
+    @staticmethod
+    def _type(function, restype, *argtypes) -> None:
+        function.restype, function.argtypes = restype, list(argtypes)
+
+
+@functools.lru_cache(maxsize=None)
+def _api() -> _Api:
+    return _Api()
+
+
+def _status_failure(status: int) -> _Failed:
+    status &= 0xFFFFFFFF
+    if status in _MISSING_STATUSES:
+        return _Failed("missing")
+    return _Failed("in_use" if status == _SHARING_VIOLATION else "refused")
+
+
+def _contained(file_path: str, memory_root: str) -> Tuple[str, str]:
+    """(folder, name) of a file on a local drive below memory_root once `..` is resolved by text, else refused."""
+    path, root = ntpath.normpath(file_path), ntpath.normpath(memory_root)
+    # A drive letter only: a UNC or device path could reach another machine or a raw device.
+    if not all(_LOCAL_DRIVE.fullmatch(ntpath.splitdrive(each)[0]) for each in (path, root)):
+        raise _Failed("refused")
+    if not ntpath.normcase(path).startswith(ntpath.normcase(root).rstrip("\\") + "\\"):
+        raise _Failed("refused")
+    folder, name = ntpath.split(path)
+    return folder, name
+
+
+def _open(root: Optional[int], name: str, access: int, share: int, disposition: int, options: int) -> int:
+    """A handle on name inside the root handle's folder, or on the NT path name when root is None."""
+    encoded = name.encode("utf-16-le")
+    buffer = ctypes.create_string_buffer(encoded + b"\0\0")
+    text = _UnicodeString(len(encoded), len(encoded) + 2, ctypes.cast(buffer, ctypes.c_void_p))
+    attributes = _ObjectAttributes(ctypes.sizeof(_ObjectAttributes), root, ctypes.pointer(text),
+                                   _OBJ_CASE_INSENSITIVE, None, None)
+    handle = wintypes.HANDLE()
+    status = _api().ntdll.NtCreateFile(ctypes.byref(handle), access, ctypes.byref(attributes),
+                                       ctypes.byref(_IoStatus()), None, _ATTRIBUTE_NORMAL, share, disposition,
+                                       options, None, 0)
+    if status != 0:
+        raise _status_failure(status)
+    return handle.value
+
+
+def _close(handle: Optional[int]) -> None:
+    if handle:
+        _api().kernel32.CloseHandle(handle)
+
+
+def _final_path(handle: int) -> str:
+    """Where the handle's file really is, without the \\\\?\\ prefix; empty when it is not on a local drive."""
+    buffer = ctypes.create_unicode_buffer(_FINAL_PATH_CHARS)
+    length = _api().kernel32.GetFinalPathNameByHandleW(handle, buffer, _FINAL_PATH_CHARS, 0)
+    if not 0 < length < _FINAL_PATH_CHARS or not buffer.value.startswith("\\\\?\\"):
+        return ""
+    return buffer.value[4:]
+
+
+def _read_single_file(handle: int) -> bytes:
+    """The file's bytes, refused for a link or a file with more than one name."""
+    api, info = _api(), _FileInfo()
+    if not api.kernel32.GetFileInformationByHandle(handle, ctypes.byref(info)):
+        raise _Failed("refused")
+    if info.attributes & _ATTRIBUTE_REPARSE_POINT or info.links != 1:
+        raise _Failed("refused")
+    if (info.size_high << 32 | info.size_low) > MAX_FILE_BYTES:
+        raise _Failed("too_large")
+    data, chunk, read = b"", ctypes.create_string_buffer(MAX_FILE_BYTES + 1), wintypes.DWORD()
+    while len(data) <= MAX_FILE_BYTES:
+        if not api.kernel32.ReadFile(handle, chunk, MAX_FILE_BYTES + 1 - len(data), ctypes.byref(read), None):
+            raise _Failed("refused")
+        if not read.value:
+            break
+        data += chunk.raw[:read.value]
+    if len(data) > MAX_FILE_BYTES:
+        raise _Failed("too_large")
+    return data
+
+
+def _write_all(handle: int, data: bytes) -> None:
+    api, written = _api(), wintypes.DWORD()
+    while data:
+        if not api.kernel32.WriteFile(handle, data, len(data), ctypes.byref(written), None) or not written.value:
+            raise _Failed("refused")
+        data = data[written.value:]
+    if not api.kernel32.FlushFileBuffers(handle):
+        raise _Failed("refused")
+
+
+def _set_restore_privilege(state: _TokenPrivilege) -> Optional[_TokenPrivilege]:
+    """Applies state to SeRestorePrivilege, which lets SYSTEM give a file another owner; returns the state before."""
+    api, token = _api(), wintypes.HANDLE()
+    if not api.advapi32.OpenProcessToken(api.kernel32.GetCurrentProcess(), _TOKEN_ADJUST_PRIVILEGES | _TOKEN_QUERY,
+                                         ctypes.byref(token)):
+        return None
+    try:
+        before, size = _TokenPrivilege(), wintypes.DWORD()
+        ctypes.set_last_error(0)
+        if not api.advapi32.AdjustTokenPrivileges(token, False, ctypes.byref(state), ctypes.sizeof(before),
+                                                  ctypes.byref(before), ctypes.byref(size)):
+            return None
+        return None if ctypes.get_last_error() == _ERROR_NOT_ALL_ASSIGNED else before
+    finally:
+        _close(token.value)
+
+
+def _restore_privilege_enabled() -> Optional[_TokenPrivilege]:
+    """Turns SeRestorePrivilege on; returns the state to put back, or None when this process does not hold it."""
+    enabled = _TokenPrivilege(1, _Luid(), _PRIVILEGE_ENABLED)
+    if not _api().advapi32.LookupPrivilegeValueW(None, "SeRestorePrivilege", ctypes.byref(enabled.Luid)):
+        return None
+    return _set_restore_privilege(enabled)
+
+
+def _keep_security(original: int, temp: int) -> None:
+    """Gives the new file the original's owner and permission entries; refused when that cannot be done."""
+    api = _api()
+    owner, dacl, descriptor = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+    if api.advapi32.GetSecurityInfo(original, _SE_FILE_OBJECT, _OWNER_AND_DACL, ctypes.byref(owner), None,
+                                    ctypes.byref(dacl), None, ctypes.byref(descriptor)):
+        raise _Failed("refused")
+    try:
+        before = _restore_privilege_enabled()
+        if before is None:
+            raise _Failed("refused")
+        try:
+            # The kernel call, not SetSecurityInfo: it sets the descriptor as given, with no inheritance pass.
+            if not api.advapi32.SetKernelObjectSecurity(temp, _OWNER_AND_DACL, descriptor):
+                raise _Failed("refused")
+        finally:
+            if before.PrivilegeCount:
+                _set_restore_privilege(before)
+    finally:
+        api.kernel32.LocalFree(descriptor)
+
+
+def _rename_over(temp: int, folder: int, name: str) -> None:
+    """Renames the temp file to name inside the opened folder, replacing the original in one step."""
+    length = len(name.encode("utf-16-le"))
+
+    class _RenameInformation(ctypes.Structure):
+        _fields_ = [("Flags", wintypes.ULONG), ("RootDirectory", wintypes.HANDLE),
+                    ("FileNameLength", wintypes.ULONG), ("FileName", ctypes.c_wchar * (length // 2 + 1))]
+
+    rename = _RenameInformation(_REPLACE_POSIX, folder, length, name)
+    status = _api().ntdll.NtSetInformationFile(temp, ctypes.byref(_IoStatus()), ctypes.byref(rename),
+                                               ctypes.sizeof(rename), _RENAME_INFORMATION_EX)
+    if status != 0:
+        raise _status_failure(status)
+
+
+def _delete_on_close(temp: int) -> None:
+    delete = ctypes.c_ubyte(1)
+    _api().ntdll.NtSetInformationFile(temp, ctypes.byref(_IoStatus()), ctypes.byref(delete), 1,
+                                      _DISPOSITION_INFORMATION)
+
+
+def _replace(folder: int, original: int, name: str, data: bytes) -> None:
+    """Writes data to a new file in the folder, with the original's security, and renames it over the original."""
+    temp_name = ".%s.unbound-fix-%s.tmp" % (name, os.urandom(8).hex())
+    temp = _open(folder, temp_name, _GENERIC_WRITE | _DELETE | _WRITE_DAC | _WRITE_OWNER | _SYNCHRONIZE, 0,
+                 _FILE_CREATE, _FILE_OPTIONS)
+    try:
+        _keep_security(original, temp)
+        _write_all(temp, data)
+        _rename_over(temp, folder, name)
+    except BaseException:
+        _delete_on_close(temp)
+        raise
+    finally:
+        _close(temp)
+
+
+def _fix(file_path: str, memory_root: str, sha256: str, spans: List, handles: List[int]) -> None:
+    folder_path, name = _contained(file_path, memory_root)
+    folder = _open(None, "\\??\\" + folder_path, _TRAVERSE | _ADD_FILE | _READ_ATTRIBUTES | _SYNCHRONIZE,
+                   _SHARE_ALL, _FILE_OPEN, _DIRECTORY_FILE | _SYNCHRONOUS_IO)
+    handles.append(folder)
+    # The open follows any junction or link on the way, so the folder's real place decides.
+    if ntpath.normcase(_final_path(folder)) != ntpath.normcase(folder_path):
+        raise _Failed("refused")
+    # Held with no write share until the rename, so nothing else can change the file in between.
+    original = _open(folder, name, _GENERIC_READ | _READ_CONTROL | _SYNCHRONIZE, _SHARE_READ | _SHARE_DELETE,
+                     _FILE_OPEN, _FILE_OPTIONS)
+    handles.append(original)
+    data = _read_single_file(original)
+    if hashlib.sha256(data).hexdigest() != sha256.lower():
+        raise _Failed("changed")
+    try:
+        text = data.decode("utf-8", errors="strict")
+    except UnicodeDecodeError as error:
+        raise _Failed("not_utf8") from error
+    if not _valid_spans(spans, len(text)):
+        raise _Failed("refused")
+    fixed = _replaced(text, spans).encode("utf-8")
+    # Checked before the write: past the cap the scan would stop reading the file in full.
+    if len(fixed) > MAX_FILE_BYTES:
+        raise _Failed("too_large")
+    _replace(folder, original, name, fixed)
+    written = _open(folder, name, _GENERIC_READ | _SYNCHRONIZE, _SHARE_ALL, _FILE_OPEN, _FILE_OPTIONS)
+    handles.append(written)
+    if _read_single_file(written) != fixed:
+        raise _Failed("changed")
+
+
+def fix_file(file_path: str, memory_root: str, sha256: str, spans: List) -> Dict:
+    """The outcome of removing spans from the file, which must still hash to sha256; the macOS helper's answers."""
+    handles: List[int] = []
+    try:
+        _fix(file_path, memory_root, sha256, spans, handles)
+        return {"outcome": "fixed"}
+    except _Failed as failed:
+        return {"outcome": "failed", "reason": failed.reason}
+    finally:
+        for handle in reversed(handles):
+            _close(handle)
+
+
+def available() -> bool:
+    """True when this process can give a fixed file its owner back, the one right a fix needs beyond file access."""
+    try:
+        before = _restore_privilege_enabled()
+        if before is not None and before.PrivilegeCount:
+            _set_restore_privilege(before)
+        return before is not None
+    except Exception:  # pylint: disable=broad-except
+        return False

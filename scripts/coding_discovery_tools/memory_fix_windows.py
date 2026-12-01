@@ -1,4 +1,5 @@
 """Fix It on Windows: the SYSTEM scan removes confirmed credentials from a user's memory file, through handles only."""
+import contextlib
 import ctypes
 import functools
 import hashlib
@@ -6,7 +7,7 @@ import ntpath
 import os
 import re
 from ctypes import wintypes
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterator, List, Optional, Tuple
 
 from .memory_fix_helper import MAX_FILE_BYTES, _Failed, _replaced, _valid_spans
 
@@ -25,7 +26,10 @@ _RENAME_INFORMATION_EX, _DISPOSITION_INFORMATION, _DISPOSITION_INFORMATION_EX = 
 _DELETE_NOW = 0x1 | 0x2
 _MISSING_STATUSES = (0xC0000034, 0xC000003A)
 _SHARING_VIOLATION, _NAME_COLLISION = 0xC0000043, 0xC0000035
-_SE_FILE_OBJECT, _OWNER_AND_DACL = 1, 0x1 | 0x4
+_ACCESS_SYSTEM_SECURITY = 0x01000000
+# Owner, DACL and SACL; setting another owner needs SeRestorePrivilege, reading and setting a SACL SeSecurityPrivilege.
+_SE_FILE_OBJECT, _SECURITY_TO_KEEP = 1, 0x1 | 0x4 | 0x8
+_PRIVILEGES = ("SeRestorePrivilege", "SeSecurityPrivilege")
 _TOKEN_ADJUST_PRIVILEGES, _TOKEN_QUERY, _PRIVILEGE_ENABLED = 0x20, 0x8, 0x2
 _ERROR_NOT_ALL_ASSIGNED = 1300
 _FILE_BASIC_INFO, _FILE_STREAM_INFO = 0, 7
@@ -197,29 +201,40 @@ def _write_all(handle: int, data: bytes) -> None:
         raise _Failed("refused")
 
 
-def _set_restore_privilege(state: _TokenPrivilege) -> Optional[_TokenPrivilege]:
-    """Applies state to SeRestorePrivilege, which lets SYSTEM give a file another owner; returns the state before."""
-    api, token = _api(), wintypes.HANDLE()
+def _set_privilege(token: int, name: str, attributes: int) -> Optional[int]:
+    """Sets one privilege's state on the token; returns its state before, or None when the token does not hold it."""
+    api, change = _api(), _TokenPrivilege(1, _Luid(), attributes)
+    if not api.advapi32.LookupPrivilegeValueW(None, name, ctypes.byref(change.Luid)):
+        return None
+    before, size = _TokenPrivilege(), wintypes.DWORD()
+    ctypes.set_last_error(0)
+    if not api.advapi32.AdjustTokenPrivileges(token, False, ctypes.byref(change), ctypes.sizeof(before),
+                                              ctypes.byref(before), ctypes.byref(size)):
+        return None
+    if ctypes.get_last_error() == _ERROR_NOT_ALL_ASSIGNED:
+        return None
+    # No previous state comes back when the privilege was already in the state asked for.
+    return before.Attributes if before.PrivilegeCount else attributes
+
+
+@contextlib.contextmanager
+def _privileges() -> Iterator[None]:
+    """Turns on the privileges a fix needs for the block and puts each back as it was; refused when one is missing."""
+    api, token, changed = _api(), wintypes.HANDLE(), []
     if not api.advapi32.OpenProcessToken(api.kernel32.GetCurrentProcess(), _TOKEN_ADJUST_PRIVILEGES | _TOKEN_QUERY,
                                          ctypes.byref(token)):
-        return None
+        raise _Failed("refused")
     try:
-        before, size = _TokenPrivilege(), wintypes.DWORD()
-        ctypes.set_last_error(0)
-        if not api.advapi32.AdjustTokenPrivileges(token, False, ctypes.byref(state), ctypes.sizeof(before),
-                                                  ctypes.byref(before), ctypes.byref(size)):
-            return None
-        return None if ctypes.get_last_error() == _ERROR_NOT_ALL_ASSIGNED else before
+        for name in _PRIVILEGES:
+            before = _set_privilege(token.value, name, _PRIVILEGE_ENABLED)
+            if before is None:
+                raise _Failed("refused")
+            changed.append((name, before))
+        yield
     finally:
+        for name, before in reversed(changed):
+            _set_privilege(token.value, name, before)
         _close(token.value)
-
-
-def _restore_privilege_enabled() -> Optional[_TokenPrivilege]:
-    """Turns SeRestorePrivilege on; returns the state to put back, or None when this process does not hold it."""
-    enabled = _TokenPrivilege(1, _Luid(), _PRIVILEGE_ENABLED)
-    if not _api().advapi32.LookupPrivilegeValueW(None, "SeRestorePrivilege", ctypes.byref(enabled.Luid)):
-        return None
-    return _set_restore_privilege(enabled)
 
 
 def _sid_text(sid: Optional[int]) -> str:
@@ -232,28 +247,26 @@ def _sid_text(sid: Optional[int]) -> str:
         api.kernel32.LocalFree(text)
 
 
-def _keep_security(original: int, temp: int) -> None:
-    """Gives the new file the original's owner and permission entries; refused for a privileged owner or on error."""
+def _keep_security(folder: int, name: str, temp: int) -> None:
+    """Gives the new file the original's owner, permissions and audit entries; refused for a privileged owner."""
     api = _api()
-    owner, dacl, descriptor = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
-    if api.advapi32.GetSecurityInfo(original, _SE_FILE_OBJECT, _OWNER_AND_DACL, ctypes.byref(owner), None,
-                                    ctypes.byref(dacl), None, ctypes.byref(descriptor)):
-        raise _Failed("refused")
+    # A second handle that reads security only; the held original keeps anything else from taking the name.
+    source = _open(folder, name, _READ_CONTROL | _ACCESS_SYSTEM_SECURITY | _SYNCHRONIZE, _SHARE_ALL, _FILE_OPEN,
+                   _FILE_OPTIONS)
+    owner, descriptor = ctypes.c_void_p(), ctypes.c_void_p()
     try:
+        if api.advapi32.GetSecurityInfo(source, _SE_FILE_OBJECT, _SECURITY_TO_KEEP, ctypes.byref(owner), None, None,
+                                        None, ctypes.byref(descriptor)):
+            raise _Failed("refused")
         if _sid_text(owner.value) in ("",) + _PRIVILEGED_OWNERS:
             raise _Failed("refused")
-        before = _restore_privilege_enabled()
-        if before is None:
+        # The kernel call, not SetSecurityInfo: it sets the descriptor as given, with no inheritance pass.
+        if not api.advapi32.SetKernelObjectSecurity(temp, _SECURITY_TO_KEEP, descriptor):
             raise _Failed("refused")
-        try:
-            # The kernel call, not SetSecurityInfo: it sets the descriptor as given, with no inheritance pass.
-            if not api.advapi32.SetKernelObjectSecurity(temp, _OWNER_AND_DACL, descriptor):
-                raise _Failed("refused")
-        finally:
-            if before.PrivilegeCount:
-                _set_restore_privilege(before)
     finally:
-        api.kernel32.LocalFree(descriptor)
+        if descriptor.value:
+            api.kernel32.LocalFree(descriptor)
+        _close(source)
 
 
 def _keep_attributes(original: int, temp: int) -> None:
@@ -338,11 +351,17 @@ def _put_in_place(folder: int, original: int, temp: int, name: str) -> None:
 
 def _replace(folder: int, original: int, name: str, data: bytes) -> None:
     """Writes data to a new file in the folder, as the original's twin, and puts it in the original's place."""
-    temp = _open(folder, _scratch_name("fix"), _GENERIC_WRITE | _DELETE | _WRITE_DAC | _WRITE_OWNER | _SYNCHRONIZE, 0,
-                 _FILE_CREATE, _FILE_OPTIONS)
+    with _privileges():
+        temp = _open(folder, _scratch_name("fix"), _GENERIC_WRITE | _DELETE | _WRITE_DAC | _WRITE_OWNER
+                     | _ACCESS_SYSTEM_SECURITY | _SYNCHRONIZE, 0, _FILE_CREATE, _FILE_OPTIONS)
+        try:
+            _keep_security(folder, name, temp)
+        except BaseException:
+            _delete(temp)
+            _close(temp)
+            raise
     try:
         try:
-            _keep_security(original, temp)
             _write_all(temp, data)
             _keep_attributes(original, temp)
         except BaseException:
@@ -401,11 +420,9 @@ def fix_file(file_path: str, memory_root: str, sha256: str, spans: List) -> Dict
 
 
 def available() -> bool:
-    """True when this process can give a fixed file its owner back, the one right a fix needs beyond file access."""
+    """True when this process holds the privileges that keep a fixed file's owner and audit entries."""
     try:
-        before = _restore_privilege_enabled()
-        if before is not None and before.PrivilegeCount:
-            _set_restore_privilege(before)
-        return before is not None
+        with _privileges():
+            return True
     except Exception:  # pylint: disable=broad-except
         return False

@@ -56,6 +56,27 @@ def _security(path: Path) -> tuple:
     return owner, re.findall(r"\([^)]*\)", permissions)
 
 
+def _audit_entries(path: Path, sddl: str = None) -> list:
+    """The file's audit entries (SACL) in SDDL, without its control flags; sets them from sddl first when given."""
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    with windows_fix._privileges():
+        if sddl is not None:
+            descriptor, sacl = ctypes.c_void_p(), ctypes.c_void_p()
+            present, defaulted = wintypes.BOOL(), wintypes.BOOL()
+            advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, ctypes.byref(descriptor), None)
+            advapi32.GetSecurityDescriptorSacl(descriptor, ctypes.byref(present), ctypes.byref(sacl),
+                                               ctypes.byref(defaulted))
+            error = advapi32.SetNamedSecurityInfoW(str(path), 1, 0x8, None, None, None, sacl)
+            if error:
+                raise ctypes.WinError(error)
+        descriptor, text = ctypes.c_void_p(), wintypes.LPWSTR()
+        error = advapi32.GetNamedSecurityInfoW(str(path), 1, 0x8, None, None, None, None, ctypes.byref(descriptor))
+        if error or not advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                descriptor, 1, 0x8, ctypes.byref(text), None):
+            raise ctypes.WinError(error or ctypes.get_last_error())
+    return re.findall(r"\([^)]*\)", text.value)
+
+
 def _hold(path: Path, access: int, share: int):
     """An open handle on path from another opener, closed when the test ends."""
     handle = _KERNEL32.CreateFileW(str(path), access, share, None, 3, 0x80, None)
@@ -133,6 +154,16 @@ class WindowsFixEditsTheFile(_Folder):
         self.assertEqual(_security(path), before)
         self.assertEqual(before[0], "O:BU")
         self.assertIn("(A;;FR;;;BU)", before[1])
+
+    def test_audit_entries_are_kept(self):
+        text = "t " + SECRET
+        path = self.write("m.md", text.encode())
+        before = _audit_entries(path, "S:(AU;SAFA;FA;;;WD)")
+
+        self.assertEqual(self.fix(path, text.encode(), [_span(text, SECRET)]), {"outcome": "fixed"})
+
+        self.assertEqual(_audit_entries(path), before)
+        self.assertEqual(before, ["(AU;SAFA;FA;;;WD)"])
 
     def test_attributes_and_creation_time_are_kept(self):
         text = "t " + SECRET

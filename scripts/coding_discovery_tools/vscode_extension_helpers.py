@@ -44,7 +44,7 @@ VSCODE_EDITOR_KEYS = tuple(_EXTENSIONS_DIR_BY_EDITOR)
 # Row label per user-data dir name. Insiders is folded into ``Code`` downstream.
 VSCODE_EDITOR_DISPLAY_NAMES = {
     "Code": "VS Code",
-    "Cursor": "Cursor",
+    "Cursor": "Grok Build",
     "Windsurf": "Devin Desktop",
     "VSCodium": "VSCodium",
     "Antigravity": "Antigravity",
@@ -52,7 +52,12 @@ VSCODE_EDITOR_DISPLAY_NAMES = {
 
 # Names an editor used to ship under. A row written before the rename still reads
 # "(Windsurf)", and it has to resolve to the same editor as one written after it.
-_FORMER_DISPLAY_NAMES = {"Windsurf": "Windsurf"}
+_FORMER_DISPLAY_NAMES = {"Windsurf": "Windsurf", "Cursor": "Cursor"}
+
+# Labels a Copilot row can carry: current first so a live name wins, then the
+# names an editor shipped under before a rebrand.
+VSCODE_EDITOR_ROW_LABELS = tuple(dict.fromkeys(
+    list(VSCODE_EDITOR_DISPLAY_NAMES.values()) + list(_FORMER_DISPLAY_NAMES.values())))
 
 _EDITOR_KEY_BY_DISPLAY = {
     display.lower(): key

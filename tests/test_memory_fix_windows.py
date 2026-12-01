@@ -329,15 +329,20 @@ class WindowsFixRefusesAndLeavesTheFileAlone(_Folder):
         self.assertTrue(aside[0].startswith(".unbound-old-"), aside)
         self.assertEqual((self.root / aside[0]).read_bytes(), text.encode())
 
-    def test_old_text_that_cannot_be_deleted_is_not_reported_as_fixed(self):
+    def test_old_text_that_cannot_be_deleted_is_put_back_and_no_copy_is_left(self):
         text = "t " + SECRET
         path = self.write("m.md", text.encode())
+        delete, calls = windows_fix._delete, []
 
-        with patch.object(windows_fix, "_delete", side_effect=lambda handle: False):
+        def fail_the_first_delete(handle):
+            calls.append(handle)
+            return len(calls) > 1 and delete(handle)
+
+        with patch.object(windows_fix, "_delete", side_effect=fail_the_first_delete):
             self.assert_failed(self.fix(path, text.encode(), [_span(text, SECRET)]), "refused")
 
-        self.assertEqual(path.read_text(), "t " + MARKER)
-        self.assertEqual(len(os.listdir(self.root)), 2)
+        self.assertEqual(path.read_bytes(), text.encode())
+        self.assert_only("m.md")
 
     def test_a_read_only_file_is_refused(self):
         text = "t " + SECRET

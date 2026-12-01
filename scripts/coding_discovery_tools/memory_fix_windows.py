@@ -344,8 +344,15 @@ def _put_in_place(folder: int, original: int, temp: int, name: str) -> None:
     except BaseException:
         _delete(temp)
         raise
-    # The fixed file is in place now; the old text must still leave the folder before this is a fix.
     if not _delete(original):
+        # The old text could not leave the folder: undo, so no hidden copy of the credential stays behind.
+        _rename(temp, folder, _scratch_name("fix"))
+        try:
+            _put_back(folder, original, name)
+        except _Failed:
+            _rename(temp, folder, name)
+            raise
+        _delete(temp)
         raise _Failed("refused")
 
 

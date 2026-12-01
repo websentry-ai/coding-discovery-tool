@@ -48,6 +48,13 @@ from .vscode_extension_helpers import (
 
 logger = logging.getLogger(__name__)
 
+#: Every detector here is handed a home to scan, which under a root/MDM scan is
+#: someone else's. ``os.environ`` then describes the scanner, so a variable like
+#: ``GROK_HOME`` would re-target one user's verdict with another user's setting;
+#: paths for a scanned home stay home-relative. Same rule as
+#: ``cursor_cli_install_roots`` and ``LOCALAPPDATA``.
+_NO_ENV: Dict[str, str] = {}
+
 # Junie CLI version directories look like "1.4.2" / "v2025.1".
 _JUNIE_VERSION_DIR = re.compile(r"^v?\d+(?:\.\d+)*$")
 
@@ -451,7 +458,7 @@ def _detect_cursor_cli(detector: BaseToolDetector, user_home: Path) -> Optional[
     other product. Where the binary really lives is what decides.
     """
     cursor_agent_bin = find_cursor_agent_binary_for_user(user_home)
-    if cursor_agent_bin and agent_command_product(cursor_agent_bin, user_home) == PRODUCT_GROK:
+    if cursor_agent_bin and agent_command_product(cursor_agent_bin, user_home, _NO_ENV) == PRODUCT_GROK:
         logger.debug(f"{cursor_agent_bin} runs the Grok CLI, not the Cursor CLI")
         return None
     if cursor_agent_bin:
@@ -479,7 +486,7 @@ def _detect_grok_cli(detector: BaseToolDetector, user_home: Path) -> Optional[Di
     nothing executed. A fresh install does not, and falls back to running the
     binary.
     """
-    binary = find_grok_cli_binary_for_user(user_home)
+    binary = find_grok_cli_binary_for_user(user_home, _NO_ENV)
     if not binary:
         return None
     version = version_from_agent_host_link(binary) or detector.get_version(binary)

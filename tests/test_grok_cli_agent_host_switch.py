@@ -13,10 +13,12 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scripts.coding_discovery_tools.agent_host_identity import (  # noqa: E402
+    GROK_CLI_TOOL_NAME,
     PRODUCT_CURSOR_CLI,
     PRODUCT_GROK,
     agent_command_product,
@@ -24,10 +26,15 @@ from scripts.coding_discovery_tools.agent_host_identity import (  # noqa: E402
     grok_home,
     version_from_agent_host_link,
 )
+from scripts.coding_discovery_tools.coding_tool_factory import ToolDetectorFactory  # noqa: E402
+from scripts.coding_discovery_tools.grok_cli_detector import GrokCliDetector  # noqa: E402
+from scripts.coding_discovery_tools.hooks_extractor import hook_files_for  # noqa: E402
 from scripts.coding_discovery_tools.user_tool_detector import (  # noqa: E402
     _detect_cursor_cli,
     _detect_grok_cli,
 )
+
+_UTILS = "scripts.coding_discovery_tools.utils"
 
 
 class StubGrokCliDetector:
@@ -222,6 +229,139 @@ class VersionComesFromTheAgentHostName(unittest.TestCase):
         self.assertIsNone(
             version_from_agent_host_link(Path("/h/.grok/downloads/grok-darwin-arm64"))
         )
+
+
+@unittest.skipIf(os.name == "nt", "builds POSIX symlink layouts")
+class TheScannerEnvironmentDoesNotFollowItIntoOtherHomes(unittest.TestCase):
+    """A root/MDM scan reads every home, but only ever its own environment.
+
+    ``GROK_HOME`` and ``GROK_BIN_DIR`` describe the process that set them. Letting
+    them move the boundary for a *scanned* home re-targets one user's verdict with
+    another user's setting -- which is the same reasoning that keeps
+    ``cursor_cli_install_roots`` off ``LOCALAPPDATA``.
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self._tmp.name) / "home"
+        self.home.mkdir(parents=True)
+        self.addCleanup(self._tmp.cleanup)
+        _unswitched_home(self.home)
+        # As if the scanning process had it set; the scanned user does not.
+        self._prev = os.environ.get("GROK_HOME")
+        os.environ["GROK_HOME"] = str(self.home / ".local")
+        self.addCleanup(self._restore)
+
+    def _restore(self):
+        if self._prev is None:
+            os.environ.pop("GROK_HOME", None)
+        else:
+            os.environ["GROK_HOME"] = self._prev
+
+    def test_it_cannot_suppress_a_scanned_users_cursor_cli(self):
+        """The invariant: this change never costs us an install we already report."""
+        row = _detect_cursor_cli(StubCursorCliDetector(), self.home)
+        self.assertIsNotNone(row)
+        self.assertEqual(row["name"], "Cursor CLI")
+
+    def test_it_cannot_invent_a_grok_cli_for_a_scanned_user(self):
+        self.assertIsNone(_detect_grok_cli(StubGrokCliDetector(), self.home))
+
+
+@unittest.skipIf(os.name == "nt", "the exec gate is POSIX-only")
+class APlantedAgentHostIsNotRunByARootScan(unittest.TestCase):
+    """A fresh-install filename carries no version, so the version comes from
+    running the file. Under a root scan that file belongs to the user being
+    scanned, so ``run_command``'s exec gate has to refuse it and the row has to
+    degrade to an unknown version rather than losing the install.
+    """
+
+    def setUp(self):
+        # Under HOME: the gate walks ancestors and refuses world-writable /tmp.
+        self._tmp = tempfile.TemporaryDirectory(dir=Path.home())
+        self.home = Path(self._tmp.name) / "victim"
+        self.addCleanup(self._tmp.cleanup)
+        host = self.home / ".grok" / "downloads" / "grok-darwin-arm64"
+        host.parent.mkdir(parents=True, exist_ok=True)
+        host.write_text("#!/bin/sh\necho 1.2.3\n")
+        host.chmod(0o755)
+        _link(self.home / ".grok" / "bin" / "grok", host)
+        self.planted = host
+
+    def test_the_binary_is_not_executed_and_the_install_still_reports(self):
+        os.chmod(self.planted.parent, 0o777)
+        with patch(f"{_UTILS}._running_as_root", return_value=True), \
+                patch(f"{_UTILS}.subprocess.run") as run:
+            row = _detect_grok_cli(GrokCliDetector(), self.home)
+        run.assert_not_called()
+        self.assertIsNotNone(row)
+        self.assertEqual(row["version"], "Unknown")
+
+    def test_an_ordinary_single_user_scan_still_reads_the_version(self):
+        """Not root: running your own binary as yourself escalates nothing."""
+        row = _detect_grok_cli(GrokCliDetector(), self.home)
+        self.assertIsNotNone(row)
+        self.assertEqual(row["version"], "1.2.3")
+
+
+class TheTwoCursorGroupDetectorsNeverDoubleCount(unittest.TestCase):
+    """Both register under the ``cursor`` group id, so this pins what that means."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self._tmp.name) / "home"
+        self.home.mkdir(parents=True)
+        self.addCleanup(self._tmp.cleanup)
+
+    def test_the_detector_is_built_for_every_supported_os_and_no_other(self):
+        for os_name in ("Darwin", "Linux", "Windows"):
+            self.assertIsNotNone(ToolDetectorFactory.create_grok_cli_detector(os_name), os_name)
+        self.assertIsNone(ToolDetectorFactory.create_grok_cli_detector("Plan9"))
+
+    def test_it_is_registered_under_the_cursor_group(self):
+        groups = {
+            d.tool_name: d.agent_group_id
+            for d in ToolDetectorFactory.create_all_tool_detectors("Darwin")
+        }
+        self.assertEqual(groups.get("Grok CLI"), "cursor")
+        self.assertEqual(groups.get("Cursor CLI"), "cursor")
+
+    @unittest.skipIf(os.name == "nt", "builds POSIX symlink layouts")
+    def test_one_install_yields_exactly_one_row(self):
+        """Switched or not, a single install is one product, never both brands."""
+        for build, expected in ((_unswitched_home, "Cursor CLI"), (_switched_home, "Grok CLI")):
+            with self.subTest(shape=build.__name__):
+                tmp = tempfile.TemporaryDirectory()
+                self.addCleanup(tmp.cleanup)
+                home = build(Path(tmp.name) / "home")
+                rows = [
+                    _detect_cursor_cli(StubCursorCliDetector(), home),
+                    _detect_grok_cli(StubGrokCliDetector(), home),
+                ]
+                named = [r["name"] for r in rows if r]
+                self.assertEqual(named, [expected])
+
+    @unittest.skipIf(os.name == "nt", "builds POSIX symlink layouts")
+    def test_both_products_installed_side_by_side_report_separately(self):
+        """Two real installs are two rows; that is not double counting."""
+        _unswitched_home(self.home)
+        host = _executable(self.home / ".grok" / "downloads" / "grok-linux-x64")
+        _link(self.home / ".grok" / "bin" / "grok", host)
+        self.assertEqual(_detect_cursor_cli(StubCursorCliDetector(), self.home)["name"], "Cursor CLI")
+        self.assertEqual(_detect_grok_cli(StubGrokCliDetector(), self.home)["name"], "Grok CLI")
+
+
+class TheGrokCliReadsNoHookFilesYet(unittest.TestCase):
+    """Detect-only for now: the name must resolve to no hook spec, not to Cursor's.
+
+    Claiming Cursor's ``~/.cursor/hooks.json`` for it would report governance the
+    switched agent may not honour, so this fails closed until the ``~/.grok``
+    extractors land.
+    """
+
+    def test_no_hook_spec_is_claimed(self):
+        self.assertIsNone(hook_files_for(GROK_CLI_TOOL_NAME))
+        self.assertIsNotNone(hook_files_for("Cursor CLI"))
 
 
 if __name__ == "__main__":

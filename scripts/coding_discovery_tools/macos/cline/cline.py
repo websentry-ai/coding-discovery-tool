@@ -42,7 +42,7 @@ class MacOSClineDetector(BaseToolDetector):
 
     SUPPORTED_IDES = {
         'Code': 'VS Code',
-        'Cursor': 'Grok Build',
+        'Cursor': 'Cursor',
         'Windsurf': 'Devin Desktop',
     }
 

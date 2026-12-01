@@ -88,14 +88,14 @@ class _EditorCoverageCase(_Fixture):
     def test_chat_extension_labelled_per_editor(self):
         self._install("Cursor", "github.copilot-chat", "9.9.9")
         res = self._detect()
-        self.assertEqual(["GitHub Copilot Chat (Grok Build)"], [r["name"] for r in res])
+        self.assertEqual(["GitHub Copilot Chat (Cursor)"], [r["name"] for r in res])
         self.assertEqual("9.9.9", res[0]["version"])
 
     def test_multiple_editors_each_reported(self):
         self._install("Code", "github.copilot")
         self._install("Cursor", "github.copilot")
         self.assertEqual(
-            {"GitHub Copilot (VS Code)", "GitHub Copilot (Grok Build)"},
+            {"GitHub Copilot (VS Code)", "GitHub Copilot (Cursor)"},
             {r["name"] for r in self._detect()},
         )
 
@@ -136,7 +136,7 @@ class _BuiltinFallbackCase(_Fixture):
     def test_cursor_extension_does_not_suppress_builtin(self):
         self._install("Cursor", "github.copilot")
         names = [r["name"] for r in self._detect_with_builtin()]
-        self.assertIn("GitHub Copilot (Grok Build)", names)
+        self.assertIn("GitHub Copilot (Cursor)", names)
         self.assertIn("GitHub Copilot (VS Code)", names)
 
     def test_vscode_extension_still_suppresses_builtin(self):

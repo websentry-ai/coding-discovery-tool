@@ -23,11 +23,13 @@ class TheRenameDidNotCreateASecondEditor(unittest.TestCase):
         self.assertIn("Cursor", VSCODE_EDITOR_KEYS)
         self.assertNotIn("Grok Build", VSCODE_EDITOR_KEYS)
 
-    def test_only_the_label_changed(self):
-        self.assertEqual("Grok Build", VSCODE_EDITOR_DISPLAY_NAMES["Cursor"])
+    def test_an_extension_host_row_keeps_the_stable_label(self):
+        """The user-data dir name does not rebrand, so a hosted row cannot tell an
+        updated install from an un-updated one; it keeps the stable label."""
+        self.assertEqual("Cursor", VSCODE_EDITOR_DISPLAY_NAMES["Cursor"])
 
-    def test_one_row_label_mentions_the_new_brand(self):
-        self.assertEqual(1, sum(1 for name in VSCODE_EDITOR_DISPLAY_NAMES.values()
+    def test_no_row_label_hardcodes_the_new_brand(self):
+        self.assertEqual(0, sum(1 for name in VSCODE_EDITOR_DISPLAY_NAMES.values()
                                 if "Grok Build" in name))
 
 
@@ -54,9 +56,9 @@ class DetectorsAcceptBothBundles(unittest.TestCase):
             self.assertIn("Cursor.app", apps, cls.__name__)
             self.assertIn("Grok Build.app", apps, cls.__name__)
 
-    def test_a_hosted_row_names_the_editor_by_its_new_name(self):
+    def test_a_hosted_row_keeps_the_stable_label(self):
         from scripts.coding_discovery_tools.macos.cline.cline import MacOSClineDetector
-        self.assertEqual("Grok Build", MacOSClineDetector.SUPPORTED_IDES["Cursor"])
+        self.assertEqual("Cursor", MacOSClineDetector.SUPPORTED_IDES["Cursor"])
 
 
 class TheStableIdentifierDoesNotMove(unittest.TestCase):
@@ -120,14 +122,14 @@ class RowsWrittenBeforeTheRenameStillResolve(unittest.TestCase):
         self.assertEqual(["Cursor"],
                          vscode_family_editor_dirs("GitHub Copilot (Grok Build)"))
 
-    def test_the_former_label_is_still_a_known_row_label(self):
-        """A canonical Copilot row written as "(Cursor)" must still be found."""
+    def test_both_brands_are_known_row_labels(self):
+        """A canonical Copilot row written under either brand must still be found."""
         self.assertIn("Cursor", VSCODE_EDITOR_ROW_LABELS)
         self.assertIn("Grok Build", VSCODE_EDITOR_ROW_LABELS)
 
-    def test_current_labels_are_preferred_over_former_ones(self):
+    def test_current_labels_are_preferred_over_alternates(self):
         labels = list(VSCODE_EDITOR_ROW_LABELS)
-        self.assertLess(labels.index("Grok Build"), labels.index("Cursor"))
+        self.assertLess(labels.index("Cursor"), labels.index("Grok Build"))
 
 
 if __name__ == "__main__":

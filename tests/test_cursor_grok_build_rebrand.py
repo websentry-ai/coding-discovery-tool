@@ -242,5 +242,43 @@ class SubscriptionEnrichmentSurvivesTheRename(unittest.TestCase):
                           f"a rebranded install loses its plan here: {line.strip()}")
 
 
+class LinuxReadsTheVersionFromEitherLauncher(unittest.TestCase):
+    """The PATH fallback has to try both names, not just the old one.
+
+    Once the compatibility symlink goes away, a box carrying only the renamed
+    launcher reported the install with the version "Unknown".
+    """
+
+    def test_a_box_with_only_the_renamed_launcher_reports_its_version(self):
+        """Nothing on disk and only ``grok-build`` on PATH: the real fallback runs."""
+        from unittest.mock import patch
+        from scripts.coding_discovery_tools.linux.cursor import cursor as mod
+
+        def fake_run(command, _timeout=None):
+            if command[:1] == ["cursor"]:
+                return ""
+            if command[:1] == ["grok-build"]:
+                return "Grok Build 3.32.24"
+            return ""
+
+        with patch.object(mod, "run_command", side_effect=fake_run), \
+             patch.object(mod, "_SYSTEM_PATHS", []), \
+             patch.object(mod, "get_linux_user_homes", return_value=[]):
+            self.assertEqual(mod.LinuxCursorDetector().get_version(), "3.32.24")
+
+    def test_the_old_launcher_still_answers_first(self):
+        """Backward compatibility: an un-updated box behaves exactly as before."""
+        from unittest.mock import patch
+        from scripts.coding_discovery_tools.linux.cursor import cursor as mod
+
+        def fake_run(command, _timeout=None):
+            return "Cursor 3.31.0" if command[:1] == ["cursor"] else ""
+
+        with patch.object(mod, "run_command", side_effect=fake_run), \
+             patch.object(mod, "_SYSTEM_PATHS", []), \
+             patch.object(mod, "get_linux_user_homes", return_value=[]):
+            self.assertEqual(mod.LinuxCursorDetector().get_version(), "3.31.0")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

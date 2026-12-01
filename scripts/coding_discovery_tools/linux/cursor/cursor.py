@@ -11,10 +11,14 @@ from ...linux_extraction_helpers import get_linux_user_homes
 
 logger = logging.getLogger(__name__)
 
-# Common Cursor install locations on Linux. Since the rebrand the package
-# installs ``grok-build`` as the primary launcher and keeps ``cursor`` only as a
-# compatibility symlink, so both names are searched and neither is relied on
-# alone. The install directory itself did not rename.
+# Since the rebrand the package installs ``grok-build`` as the primary launcher
+# -- it is the name registered with ``update-alternatives`` -- and creates
+# ``cursor`` only as a compatibility symlink. So both names are searched and
+# neither is relied on alone, everywhere a name is used. The install directory
+# itself did not rename. Current name first, so it answers on an older box.
+_BINARY_NAMES = ("cursor", "grok-build")
+
+# Common Cursor install locations on Linux.
 _SYSTEM_PATHS = [
     Path("/usr/bin/cursor"),
     Path("/usr/bin/grok-build"),
@@ -40,15 +44,14 @@ class LinuxCursorDetector(BaseToolDetector):
 
     def detect(self) -> Optional[Dict]:
         # 1. PATH check
-        which_out = (install_from_lookup(run_command(["which", "cursor"], VERSION_TIMEOUT))
-                     or install_from_lookup(run_command(["which", "grok-build"], VERSION_TIMEOUT)))
-        if which_out:
-            install_path = which_out.strip()
-            return {
-                "name": self.tool_name,
-                "version": self.get_version(),
-                "install_path": install_path,
-            }
+        for name in _BINARY_NAMES:
+            which_out = install_from_lookup(run_command(["which", name], VERSION_TIMEOUT))
+            if which_out:
+                return {
+                    "name": self.tool_name,
+                    "version": self.get_version(),
+                    "install_path": which_out.strip(),
+                }
 
         # 2. System-wide paths
         for p in _SYSTEM_PATHS:
@@ -97,11 +100,13 @@ class LinuxCursorDetector(BaseToolDetector):
                 except Exception:
                     continue
 
-        try:
-            out = run_command(["cursor", "--version"], VERSION_TIMEOUT)
-            return extract_version_number(out) if out else None
-        except Exception:
-            pass
+        for name in _BINARY_NAMES:
+            try:
+                out = run_command([name, "--version"], VERSION_TIMEOUT)
+                if out:
+                    return extract_version_number(out)
+            except Exception:
+                continue
         return None
 
     def extract_all_cursor_rules(self) -> List[Dict]:

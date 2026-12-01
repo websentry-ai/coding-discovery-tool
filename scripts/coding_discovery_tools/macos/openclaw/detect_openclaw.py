@@ -97,7 +97,8 @@ class MacOSOpenClawDetector(BaseOpenClawDetector):
     def get_version(self, binary_path: str) -> Optional[str]:
         """Get the version of the binary."""
         # run_command refuses, on a root scan, a binary another account could have planted.
-        return run_command([binary_path, "--version"], 5)
+        # Absolute, because it only checks absolute paths and which() can return a relative one.
+        return run_command([os.path.abspath(binary_path), "--version"], 5)
 
     def _check_binary(self) -> Optional[str]:
         """Check if binary is in PATH."""

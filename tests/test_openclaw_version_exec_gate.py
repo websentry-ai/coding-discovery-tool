@@ -21,9 +21,7 @@ _UTILS = "scripts.coding_discovery_tools.utils"
 @unittest.skipIf(os.name == "nt", "the gate is POSIX-only")
 class TestOpenClawVersionExecGate(unittest.TestCase):
     def setUp(self):
-        # Under HOME, not the system temp dir: /tmp is world-writable and the gate
-        # walks ancestors, so a /tmp fixture is refused even when it should run.
-        self.tmp = tempfile.TemporaryDirectory(dir=Path.home())
+        self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.marker = Path(self.tmp.name) / "ran"
         self.binary = Path(self.tmp.name) / "openclaw"
@@ -39,6 +37,17 @@ class TestOpenClawVersionExecGate(unittest.TestCase):
                     patch(f"{_UTILS}._running_as_root", return_value=True), \
                     patch(f"{_UTILS}._is_safe_exec_path", return_value=False):
                 self.assertIsNone(detector.get_version(str(self.binary)))
+                self.assertFalse(self.marker.exists())
+
+    def test_root_scan_does_not_run_a_planted_binary_given_a_relative_path(self):
+        # which() returns a relative path when PATH has a relative entry.
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.tmp.name)
+        for detector in self._detectors():
+            with self.subTest(type(detector).__name__), \
+                    patch(f"{_UTILS}._running_as_root", return_value=True), \
+                    patch(f"{_UTILS}._is_safe_exec_path", return_value=False):
+                self.assertIsNone(detector.get_version("./openclaw"))
                 self.assertFalse(self.marker.exists())
 
     def test_root_scan_still_reads_a_safe_binary(self):

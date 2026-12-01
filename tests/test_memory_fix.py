@@ -25,7 +25,7 @@ import scripts.coding_discovery_tools.memory_fix_helper as helper
 from scripts.coding_discovery_tools.memory_secret_rules import find_secrets
 from tests.test_queue_drain_budget import _DrivesMain, _SimulatedClock
 
-MARKER = "[credential removed by Unbound]"
+MARKER = "[credential removed by admin via Unbound; do not store credentials here, use placeholders]"
 SECRET_A = "ghp_" + "a1B2c3D4" * 4 + "e5F6"
 SECRET_B = "sk_live_" + "4eC39HqLyjWDarjtT1zdp7dc"
 ME = pwd.getpwuid(os.getuid()).pw_name

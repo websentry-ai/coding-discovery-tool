@@ -39,7 +39,7 @@ Prefix conventions encode the signal source so the fingerprint is self-describin
                                     display name and tags the config scope="claude-connector".
     claude-builtin:<name>        -> from a Claude Code first-party built-in (computer-use,
                                     claude-in-chrome, claude-browser, claude-preview, claude-design,
-                                    ccd-session, ccd-session-mgmt, ide). Runtime-provided, no config;
+                                    ccd-session, ccd-session-mgmt, ccd-turn, ide). Runtime-provided, no config;
                                     every display-name spelling of one server maps to one identity.
 
 `script:` is the only prefix that depends on a client-supplied value
@@ -86,6 +86,7 @@ _CLAUDE_BUILTIN_NAMES = {
     'claude-design': 'claude-design',
     'ccd-session': 'ccd-session',
     'ccd-session-mgmt': 'ccd-session-mgmt',
+    'ccd-turn': 'ccd-turn',
     'ide': 'ide',
 }
 

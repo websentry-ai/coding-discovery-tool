@@ -711,6 +711,14 @@ class TestCacheKey(unittest.TestCase):
             "claude-builtin:claude-in-chrome",
         )
 
+    def test_claude_desktop_turn_server_is_a_builtin(self):
+        for name in ("ccd_turn", "ccd-turn"):
+            with self.subTest(name=name):
+                self.assertEqual(
+                    compute_cache_key(name=name, url=None, command=None, args=None),
+                    "claude-builtin:ccd-turn",
+                )
+
     def test_all_empty_not_cached(self):
         self.assertIsNone(compute_cache_key(name=None, url=None, command=None, args=None))
         self.assertIsNone(compute_cache_key(name="ordinary-name", url="", command="", args=[]))

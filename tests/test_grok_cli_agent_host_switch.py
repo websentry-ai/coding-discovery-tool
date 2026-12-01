@@ -287,6 +287,45 @@ class ASwitchedInstallNeverLeavesTheInventory(unittest.TestCase):
         self.assertEqual(row["version"], "1.0.82")
 
 
+@unittest.skipIf(os.name == "nt", "builds POSIX symlink layouts")
+class ASelfScanAlsoNeverDropsASwitchedInstall(unittest.TestCase):
+    """The same pairing on the path a scan of your own machine takes.
+
+    `GrokCliDetector.detect` searched only the known names, while the Cursor CLI
+    detectors already withheld anything resolving into the Grok home -- so a
+    switched command installed elsewhere was dropped by both.
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self._tmp.name) / "home"
+        self.home.mkdir(parents=True)
+        self.addCleanup(self._tmp.cleanup)
+        host = _executable(self.home / ".grok" / "downloads" / "agent-host-1.0.82-linux-x64")
+        _link(self.home / ".grok" / "bin" / "agent-host", host)
+        self.elsewhere = self.home / "opt" / "bin" / "cursor-agent"
+        self.elsewhere.parent.mkdir(parents=True)
+        self.elsewhere.symlink_to(self.home / ".grok" / "bin" / "agent-host")
+
+    def test_a_switched_command_found_only_on_path_is_still_reported(self):
+        from unittest.mock import patch as _patch
+        from scripts.coding_discovery_tools import grok_cli_detector as det
+
+        def which(name):
+            return str(self.elsewhere) if name == "cursor-agent" else None
+
+        # ``shutil.which`` itself, not a module attribute, so this exercises the
+        # production path on code that does not look it up at all.
+        with _patch("shutil.which", side_effect=which), \
+             _patch.object(det.Path, "home", return_value=self.home):
+            row = det.GrokCliDetector().detect()
+
+        self.assertIsNotNone(row, "the switched install was dropped on a self-scan")
+        self.assertEqual(row["name"], "Grok CLI")
+        self.assertEqual(row["version"], "1.0.82")
+        self.assertEqual(row["install_path"], str(self.elsewhere))
+
+
 class GrokRootsFollowTheEnvironment(unittest.TestCase):
     def test_the_default_roots(self):
         home = Path("/home/someone")

@@ -19,6 +19,7 @@ from typing import Dict, Optional
 from .agent_host_identity import (
     GROK_CLI_TOOL_NAME,
     find_grok_cli_binary_for_user,
+    find_grok_cli_on_path,
     version_from_agent_host_link,
 )
 from .coding_tool_base import BaseToolDetector
@@ -37,7 +38,8 @@ class GrokCliDetector(BaseToolDetector):
 
     def detect(self) -> Optional[Dict]:
         """Detect a Grok CLI install for the user running the scan."""
-        binary = find_grok_cli_binary_for_user(Path.home())
+        home = Path.home()
+        binary = find_grok_cli_binary_for_user(home) or find_grok_cli_on_path(home)
         if not binary:
             return None
         version = version_from_agent_host_link(binary) or self.get_version(binary)

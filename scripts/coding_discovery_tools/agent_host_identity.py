@@ -28,6 +28,7 @@ Stdlib only: this module runs on customer machines.
 
 import os
 import re
+import shutil
 from pathlib import Path
 from typing import List, Mapping, Optional
 
@@ -166,6 +167,24 @@ def find_grok_cli_binary_for_user(
                 return str(candidate)
         except (PermissionError, OSError):
             continue
+    return None
+
+
+def find_grok_cli_on_path(
+    user_home,
+    environ: Optional[Mapping[str, str]] = None,
+) -> Optional[str]:
+    """A switched command reachable on ``PATH``, wherever it was installed.
+
+    The switch keeps the path the Cursor CLI already occupied, which need not be
+    one of the names :func:`grok_cli_candidates` knows. Whatever is withheld as
+    not-Cursor has to be reported here, or a switched device leaves the
+    inventory instead of changing which product it reports.
+    """
+    for name in SWITCHABLE_COMMANDS:
+        found = shutil.which(name)
+        if found and agent_command_product(found, user_home, environ) == PRODUCT_GROK:
+            return found
     return None
 
 

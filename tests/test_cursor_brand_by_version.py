@@ -127,10 +127,10 @@ class ALinuxBoxReportsTheBrandToo(unittest.TestCase):
     def _detect_with_version(self, version_line):
         """Drive the real ``detect`` on a box carrying the launcher only on PATH.
 
-        The probe resolves the name itself before running it, so that resolution
-        is stubbed too and the on-disk candidates are emptied. Left real, the
-        result would depend on whether the host running the suite happens to
-        have Cursor installed.
+        The probe resolves the name itself before running it, and which resolver
+        it uses depends on privilege, so both are stubbed along with the
+        privilege check and the on-disk candidates. Left real, the result would
+        depend on whether the host running the suite has Cursor installed.
         """
         mod = self._module()
 
@@ -141,9 +141,11 @@ class ALinuxBoxReportsTheBrandToo(unittest.TestCase):
                 return version_line
             return ""
 
+        resolve = lambda name: f"/usr/bin/{name}"  # noqa: E731
         with mock.patch.object(mod, "run_command", side_effect=fake_run_command), \
-             mock.patch.object(mod, "_which_no_cwd",
-                               side_effect=lambda name: f"/usr/bin/{name}"), \
+             mock.patch.object(mod, "_running_as_root", return_value=True), \
+             mock.patch.object(mod, "_which_no_cwd", side_effect=resolve), \
+             mock.patch.object(mod.shutil, "which", side_effect=resolve), \
              mock.patch.object(mod, "_SYSTEM_PATHS", []), \
              mock.patch.object(mod, "get_linux_user_homes", return_value=[]):
             return mod.LinuxCursorDetector().detect()

@@ -41,8 +41,10 @@ class DetectorsAcceptBothBundles(unittest.TestCase):
         self.assertEqual(MacOSCursorDetector.DEFAULT_APP_PATH.name, "Cursor.app")
         self.assertEqual(MacOSCursorDetector.REBRANDED_APP_PATH.name, "Grok Build.app")
 
-    def test_the_reported_name_follows_the_installed_bundle(self):
-        """An un-updated install keeps working as Cursor, so it reports as Cursor."""
+    def test_the_bundle_name_answers_when_no_version_could_be_read(self):
+        """The fallback, not the main rule: the version normally decides the brand,
+        and the bundle name answers only when the plist could not be read. A
+        failed version probe must not rename anything."""
         from pathlib import Path
         from scripts.coding_discovery_tools.macos.cursor.cursor import MacOSCursorDetector
         d = MacOSCursorDetector()
@@ -169,7 +171,11 @@ class LinuxFindsTheRenamedLauncher(unittest.TestCase):
                 with patch.object(det, "get_version", return_value="3.32.24"):
                     found = det.detect()
         self.assertIsNotNone(found, "the renamed launcher was not searched under a home")
-        self.assertEqual("Cursor", found["name"])
+        # The stubbed version is a 3.32 build, and 3.32 is the release that ships
+        # as Grok Build, so that is the brand reported. No Linux path says which
+        # brand it is -- the package name and install directory are identical
+        # across the rename -- so the version is what decides.
+        self.assertEqual("Grok Build", found["name"])
         self.assertEqual(str(launcher), found["install_path"])
 
     def test_the_linux_row_keeps_the_stable_name(self):

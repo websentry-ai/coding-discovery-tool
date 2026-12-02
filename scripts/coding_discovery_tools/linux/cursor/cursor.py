@@ -6,16 +6,18 @@ from typing import Dict, List, Optional
 
 from ...coding_tool_base import BaseToolDetector
 from ...constants import VERSION_TIMEOUT
+from ...cursor_brand import cursor_brand_for_version
 from ...utils import install_from_lookup, run_command, extract_version_number
 from ...linux_extraction_helpers import get_linux_user_homes
 
 logger = logging.getLogger(__name__)
 
-# Since the rebrand the package installs ``grok-build`` as the primary launcher
-# -- it is the name registered with ``update-alternatives`` -- and creates
-# ``cursor`` only as a compatibility symlink. So both names are searched and
-# neither is relied on alone, everywhere a name is used. The install directory
-# itself did not rename. Current name first, so it answers on an older box.
+# Since the rebrand the package creates ``grok-build`` unconditionally and
+# ``cursor`` only inside a conditional, so both names are searched and neither is
+# relied on alone. Neither name identifies the brand: the package is still called
+# ``cursor`` and still installs to ``/usr/share/cursor`` either side of the
+# rename, which is why the version decides what gets reported. The legacy name
+# leads because it is the one present in every version.
 _BINARY_NAMES = ("cursor", "grok-build")
 
 # Common Cursor install locations on Linux.
@@ -56,25 +58,30 @@ class LinuxCursorDetector(BaseToolDetector):
     def tool_name(self) -> str:
         return "Cursor"
 
+    def _found(self, install_path: str) -> Dict:
+        """One install, with the brand its version says it is.
+
+        The version probe runs once per detection rather than once per candidate
+        branch: it executes a binary, so repeating it is not free.
+        """
+        version = self.get_version()
+        return {
+            "name": cursor_brand_for_version(version, default=self.tool_name),
+            "version": version,
+            "install_path": install_path,
+        }
+
     def detect(self) -> Optional[Dict]:
         # 1. PATH check
         for name in _BINARY_NAMES:
             which_out = install_from_lookup(run_command(["which", name], VERSION_TIMEOUT))
             if which_out:
-                return {
-                    "name": self.tool_name,
-                    "version": self.get_version(),
-                    "install_path": which_out.strip(),
-                }
+                return self._found(which_out.strip())
 
         # 2. System-wide paths
         for p in _SYSTEM_PATHS:
             if p.exists() and p.is_file():
-                return {
-                    "name": self.tool_name,
-                    "version": self.get_version(),
-                    "install_path": str(p),
-                }
+                return self._found(str(p))
 
         # 3. Per-user binary paths.
         # NOTE: do NOT fall back to ``~/.cursor`` existence — that config dir
@@ -85,11 +92,7 @@ class LinuxCursorDetector(BaseToolDetector):
             for rel in _USER_RELATIVE_PATHS:
                 p = user_home / rel
                 if p.exists() and p.is_file():
-                    return {
-                        "name": self.tool_name,
-                        "version": self.get_version(),
-                        "install_path": str(p),
-                    }
+                    return self._found(str(p))
 
         return None
 

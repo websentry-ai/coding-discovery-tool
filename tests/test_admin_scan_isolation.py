@@ -152,10 +152,10 @@ EXEMPT = {
     "Replit": "not faked yet",
     "Pi Coding Agent": "not faked yet",
     "Grok Bot": "not faked yet",
-    # A switched device keeps its configuration in ``~/.cursor``, so what this tool
-    # reads is already planted by the Cursor CLI fixture; a second fixture would
-    # write the same paths twice.
-    "Grok CLI": "shares the Cursor CLI fixture's files",
+    # What this tool reads today is Cursor's own config, via its compat settings, so
+    # a fixture would write the paths the Cursor CLI fixture already plants. Its
+    # native ~/.grok config has no extractor yet; add a fixture with one.
+    "Grok CLI": "reads the Cursor CLI's files via compat",
     "Muse": "presence only",
     "Muse Code": "not faked yet",
     "OpenClaw": "presence only",

@@ -256,9 +256,12 @@ _METRIC_NAME_ILLEGAL = re.compile(r"[^a-zA-Z0-9_.\-]")
 
 # Artifact extraction routes on the reported name. The editor ships as Devin
 # Desktop since the rebrand, but its rules, skills and MCP still key on the
-# original name, so route the new one to it. The Grok CLI is the same case one
-# level down: switching repoints the binaries and leaves the configuration in
-# ``~/.cursor``, which is where the Cursor CLI extractors already read.
+# original name, so route the new one to it. The Grok CLI is routed to the Cursor
+# CLI for a different reason: it reads Cursor's own rules, skills, agents,
+# mcp.json and hooks.json itself, via ``[compat.cursor]``, whose cells all
+# default on. So those files are live under it and the Cursor CLI extractors
+# already read them. Its native ``~/.grok`` config is a separate surface that
+# nothing reads yet.
 _ROUTING_ALIASES = {
     "devin desktop": "windsurf",
     "grok build": "cursor",

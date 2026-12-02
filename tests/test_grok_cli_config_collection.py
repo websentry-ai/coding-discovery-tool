@@ -6,11 +6,17 @@ reported name, so without a routing alias that name matches no branch and the
 device arrives with no rules, no MCP servers and no settings -- detected, but
 empty, which is worse than the mislabel it replaced.
 
-Confirmed on a real switched Mac: the switch repoints the binaries and leaves
-the configuration where it was, in ``~/.cursor``. The Cursor CLI extractors
-already read exactly those paths (``~/.cursor/cli-config.json`` and
-``~/.cursor/mcp.json``), so the fix is to route the new name to them, as the
-editor's rebrand already routes ``Grok Build`` to ``cursor``.
+The Cursor CLI's extractors are the right destination because the Grok CLI reads
+Cursor's own configuration itself. Its ``[compat.cursor]`` cells -- rules,
+skills, agents, ``mcp.json``, ``hooks.json`` -- all default on, per the vendor's
+own config reference, so those files are live under it and the Cursor CLI
+extractors already read them. That is the same move the editor's rebrand makes
+in routing ``Grok Build`` to ``cursor``.
+
+This closes the borrowed half only. The Grok CLI also has a native root,
+``~/.grok`` (``config.toml``, ``skills/``, ``plugins/``, ``hooks/``,
+``trusted_folders.toml``), which nothing reads yet and which is absent entirely
+on a device where no setting has been changed, since the defaults are built in.
 """
 import sys
 import unittest

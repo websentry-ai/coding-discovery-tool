@@ -1,6 +1,7 @@
 """Cursor IDE detection for Linux."""
 
 import logging
+import shutil
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -8,7 +9,7 @@ from ...coding_tool_base import BaseToolDetector
 from ...constants import VERSION_TIMEOUT
 from ...cursor_brand import cursor_brand_for_version
 from ...utils import (install_from_lookup, run_command, extract_version_number,
-                      _which_no_cwd)
+                      _running_as_root, _which_no_cwd)
 from ...linux_extraction_helpers import get_linux_user_homes
 
 logger = logging.getLogger(__name__)
@@ -118,14 +119,15 @@ class LinuxCursorDetector(BaseToolDetector):
                 except Exception:
                     continue
 
-        # Resolve the name before running it. A bare argv[0] is passed through
-        # unchecked -- the exec guard only vets absolute paths -- so a privileged
-        # scan would run whatever PATH pointed at. Resolving keeps the version a
-        # root scan needs to tell the brands apart, while refusing a launcher
-        # planted in the cwd or a shared-writable directory.
+        # A bare argv[0] is passed through unchecked -- the exec guard only vets
+        # absolute paths -- so a root scan resolves the name first. Unprivileged
+        # there is nothing to escalate, and the guard would refuse a
+        # group-writable ancestor (/nix/store's normal layout), costing the
+        # version and reporting a 3.32 box as Cursor.
+        resolve = _which_no_cwd if _running_as_root() else shutil.which
         for name in _BINARY_NAMES:
             try:
-                resolved = _which_no_cwd(name)
+                resolved = resolve(name)
                 if not resolved:
                     continue
                 out = run_command([resolved, "--version"], VERSION_TIMEOUT)

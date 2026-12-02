@@ -299,17 +299,11 @@ def extract_codex_global_mcp_config_with_admin_support(
     )
 
 
-# ──────────────────────────────────────────────────────────────────────────────
-# Grok CLI
-# ──────────────────────────────────────────────────────────────────────────────
-#
-# The CLI reads two config roots at once. This is its own, in the same TOML
+# The Grok CLI reads two config roots at once. This is its own, in the same TOML
 # shape as Codex, so the parser above is reused rather than copied; Cursor's
-# files are the other root, collected by the Cursor CLI extractors.
-#
-# The file is absent whenever no default was ever overridden, which the vendor's
-# reference documents as the normal state, so nothing here treats that as a
-# failure.
+# files are the other root, collected by the Cursor CLI extractors. The file is
+# absent whenever no default was ever overridden, which the vendor's reference
+# documents as the normal state, so nothing here treats that as a failure.
 
 GROK_DIR_NAME = ".grok"
 GROK_CONFIG_FILENAME = "config.toml"
@@ -333,8 +327,11 @@ def read_grok_toml_mcp_config(
     """
     try:
         fd = open_contained(config_path, boundary_real)
-    except NotContainedError:
-        logger.warning(f"Refusing {GROK_CLI_TOOL_NAME} config {config_path}: outside {boundary_real}")
+    except NotContainedError as e:
+        # The error says which rule refused it -- resolving outside the boundary,
+        # a link, or an owner other than the boundary's. "Outside" alone sent the
+        # last reader looking for the wrong cause.
+        logger.warning(f"Refusing {GROK_CLI_TOOL_NAME} config: {e}")
         return None
     except FileNotFoundError:
         return None  # the usual case: no default was ever overridden

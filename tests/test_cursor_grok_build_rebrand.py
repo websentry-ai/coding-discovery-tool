@@ -266,16 +266,47 @@ class LinuxReadsTheVersionFromEitherLauncher(unittest.TestCase):
     launcher reported the install with the version "Unknown".
     """
 
-    def _version_via_path(self, which, runner):
-        """``get_version`` with nothing on disk, so only the PATH fallback runs."""
+    def _version_via_path(self, which, runner, as_root=True):
+        """``get_version`` with nothing on disk, so only the PATH fallback runs.
+
+        Privileged by default, because that is the level the exec guard is for.
+        """
         from unittest.mock import patch
         from scripts.coding_discovery_tools.linux.cursor import cursor as mod
 
         with patch.object(mod, "run_command", side_effect=runner), \
+             patch.object(mod, "_running_as_root", return_value=as_root), \
              patch.object(mod, "_which_no_cwd", side_effect=which), \
+             patch.object(mod.shutil, "which", side_effect=which), \
              patch.object(mod, "_SYSTEM_PATHS", []), \
              patch.object(mod, "get_linux_user_homes", return_value=[]):
             return mod.LinuxCursorDetector().get_version()
+
+    def test_an_unprivileged_scan_reads_a_version_the_guard_would_refuse(self):
+        """The guard stops a root scan being made to run a planted binary.
+        Unprivileged the scan already runs as the owner of the PATH it reads, so
+        there is nothing to escalate, and applying it anyway only loses the
+        version: it refuses a group-writable ancestor, the normal layout of a
+        shared store such as /nix/store, and with no version a 3.32 box reports
+        as Cursor again.
+        """
+        from unittest.mock import patch
+        from scripts.coding_discovery_tools.linux.cursor import cursor as mod
+
+        def runner(command, _timeout=None):
+            return "Grok Build 3.32.24"
+
+        def probe(as_root):
+            with patch.object(mod, "run_command", side_effect=runner), \
+                 patch.object(mod, "_running_as_root", return_value=as_root), \
+                 patch.object(mod, "_which_no_cwd", return_value=None), \
+                 patch.object(mod.shutil, "which", return_value="/nix/store/x/bin/grok-build"), \
+                 patch.object(mod, "_SYSTEM_PATHS", []), \
+                 patch.object(mod, "get_linux_user_homes", return_value=[]):
+                return mod.LinuxCursorDetector().get_version()
+
+        self.assertEqual("3.32.24", probe(as_root=False))
+        self.assertIsNone(probe(as_root=True))
 
     def test_a_box_with_only_the_renamed_launcher_reports_its_version(self):
         """Nothing on disk and only ``grok-build`` on PATH: the real fallback runs."""

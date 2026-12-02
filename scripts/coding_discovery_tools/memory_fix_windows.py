@@ -27,8 +27,8 @@ _DELETE_NOW = 0x1 | 0x2
 _MISSING_STATUSES = (0xC0000034, 0xC000003A)
 _SHARING_VIOLATION, _NAME_COLLISION = 0xC0000043, 0xC0000035
 _ACCESS_SYSTEM_SECURITY = 0x01000000
-# Owner, DACL and SACL; setting another owner needs SeRestorePrivilege, reading and setting a SACL SeSecurityPrivilege.
-_SE_FILE_OBJECT, _SECURITY_TO_KEEP = 1, 0x1 | 0x4 | 0x8
+# Owner, group, DACL and SACL; a new owner needs SeRestorePrivilege, reading and setting a SACL SeSecurityPrivilege.
+_SE_FILE_OBJECT, _SECURITY_TO_KEEP = 1, 0x1 | 0x2 | 0x4 | 0x8
 _PRIVILEGES = ("SeRestorePrivilege", "SeSecurityPrivilege")
 _TOKEN_ADJUST_PRIVILEGES, _TOKEN_QUERY, _PRIVILEGE_ENABLED = 0x20, 0x8, 0x2
 _ERROR_NOT_ALL_ASSIGNED = 1300
@@ -248,7 +248,7 @@ def _sid_text(sid: Optional[int]) -> str:
 
 
 def _keep_security(folder: int, name: str, temp: int) -> None:
-    """Gives the new file the original's owner, permissions and audit entries; refused for a privileged owner."""
+    """Gives the new file the original's owner, group, permissions and audit entries; refused for a privileged owner."""
     api = _api()
     # A second handle that reads security only; the held original keeps anything else from taking the name.
     source = _open(folder, name, _READ_CONTROL | _ACCESS_SYSTEM_SECURITY | _SYNCHRONIZE, _SHARE_ALL, _FILE_OPEN,

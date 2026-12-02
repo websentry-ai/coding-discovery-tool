@@ -45,15 +45,29 @@ def _span(text: str, part: str) -> list:
 
 
 def _security(path: Path) -> tuple:
-    """(owner, permission entries) in SDDL, read by name; the descriptor's control flags are left out."""
+    """(owner and group, permission entries) in SDDL, read by name; the descriptor's control flags are left out."""
     advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
     descriptor, text = ctypes.c_void_p(), wintypes.LPWSTR()
-    error = advapi32.GetNamedSecurityInfoW(str(path), 1, 0x1 | 0x4, None, None, None, None, ctypes.byref(descriptor))
+    error = advapi32.GetNamedSecurityInfoW(str(path), 1, 0x1 | 0x2 | 0x4, None, None, None, None,
+                                           ctypes.byref(descriptor))
     if error or not advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW(
-            descriptor, 1, 0x1 | 0x4, ctypes.byref(text), None):
+            descriptor, 1, 0x1 | 0x2 | 0x4, ctypes.byref(text), None):
         raise ctypes.WinError(error or ctypes.get_last_error())
     owner, permissions = text.value.split("D:", 1)
     return owner, re.findall(r"\([^)]*\)", permissions)
+
+
+def _set_group(path: Path, sid_text: str) -> None:
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    sid = ctypes.c_void_p()
+    if not advapi32.ConvertStringSidToSidW(sid_text, ctypes.byref(sid)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        error = advapi32.SetNamedSecurityInfoW(str(path), 1, 0x2, None, sid, None, None)
+        if error:
+            raise ctypes.WinError(error)
+    finally:
+        ctypes.windll.kernel32.LocalFree(sid)
 
 
 def _audit_entries(path: Path, sddl: str = None) -> list:
@@ -142,17 +156,18 @@ class WindowsFixEditsTheFile(_Folder):
         self.assertEqual(path.read_text(encoding="utf-8"), "t " + MARKER)
         self.assert_only("keys-\U0001F511.md")
 
-    def test_the_owner_and_permissions_are_kept_even_when_set_by_hand(self):
+    def test_the_owner_group_and_permissions_are_kept_even_when_set_by_hand(self):
         text = "t " + SECRET
         path = self.write("m.md", text.encode())
         subprocess.run(["icacls", str(path), "/setowner", "*" + USERS_SID], capture_output=True, check=True)
         subprocess.run(["icacls", str(path), "/grant", "*" + USERS_SID + ":(R)"], capture_output=True, check=True)
+        _set_group(path, USERS_SID)
         before = _security(path)
 
         self.assertEqual(self.fix(path, text.encode(), [_span(text, SECRET)]), {"outcome": "fixed"})
 
         self.assertEqual(_security(path), before)
-        self.assertEqual(before[0], "O:BU")
+        self.assertEqual(before[0], "O:BUG:BU")
         self.assertIn("(A;;FR;;;BU)", before[1])
 
     def test_audit_entries_are_kept(self):

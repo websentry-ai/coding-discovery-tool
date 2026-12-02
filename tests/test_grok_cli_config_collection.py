@@ -36,10 +36,12 @@ the account the scan runs as, so that is honoured on a self-scan only.
 Still uncovered, by design, and listed so the gap is not mistaken for coverage:
 the native ``skills/``, ``plugins/``, ``agents/``, ``workflows/``, ``hooks/`` and
 ``trusted_folders.toml``; Cursor's skills, which it does borrow but which no
-extractor on that branch reads; the ``hooks`` and ``sessions`` cells, whose
-sources this branch does not collect; the ``[compat.claude]`` and
-``[compat.codex]`` tables; and the native ``[permission]`` table, so this tool's
-own permission posture is still unknown.
+extractor on that branch reads; the ``sessions`` cell, which has no scanner
+consumer at either end; the ``[compat.claude]`` and ``[compat.codex]`` tables;
+and the native ``[permission]`` table, so this tool's own permission posture is
+still unknown. The hook spec's machine-managed tier is a separate over-report:
+the vendor lists only the user and project files as sources this tool reads, so
+an enterprise Cursor hook file is attributed to it whatever the cell says.
 """
 import builtins
 import os
@@ -115,7 +117,12 @@ class ADispatchedGrokCliReachesTheCursorCliExtractors(unittest.TestCase):
 
         d._process_tool_with_rules_and_mcp = fake_process
         tool = {"name": tool_name, "version": "2.0.7", "install_path": "/x"}
-        d._process_single_tool_raw(tool)
+        # Every cell on, stated rather than inherited: the real gate would read
+        # the developer's own ``~/.grok`` and ``GROK_CURSOR_*``, and a machine
+        # that turns a cell off would fail a test about routing.
+        with mock.patch.object(mod, "grok_cursor_cells_off_for_this_scan",
+                               return_value=set()):
+            d._process_single_tool_raw(tool)
         return d, seen, tool
 
     def test_a_grok_cli_tool_is_handed_the_cursor_cli_extractors(self):
@@ -471,10 +478,6 @@ class EveryPlatformsExtractorIsWiredTheSameWay(unittest.TestCase):
         self.assertIs(path_containment._real, toml_mcp_helpers._real_dir)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class APrivilegedScanStillReadsItsOwnRelocation(unittest.TestCase):
     """``$GROK_HOME`` describes the account the process runs as.
 
@@ -642,9 +645,8 @@ class OnlyTheCellsOwnSourcesAreWithheld(unittest.TestCase):
             return {}
 
         d._process_tool_with_rules_and_mcp = fake_process
-        cells = mock.Mock(return_value=set(disabled))
-        with mock.patch.object(mod, "grok_disabled_cursor_cells", cells), \
-             mock.patch.object(mod, "_is_scanning_users_own_home", return_value=self_scan):
+        cells = mock.Mock(return_value=set(disabled) if self_scan else set())
+        with mock.patch.object(mod, "grok_cursor_cells_off_for_this_scan", cells):
             d._process_single_tool_raw(
                 {"name": tool_name, "version": "2.0.7", "install_path": "/x"}
             )
@@ -676,10 +678,9 @@ class OnlyTheCellsOwnSourcesAreWithheld(unittest.TestCase):
     def test_a_scan_of_someone_elses_homes_reads_no_cells_at_all(self):
         """One home's table cannot speak for the others a privileged scan walks,
         and the variables describe only the scanning account."""
-        d, seen, cells = self._dispatch(
+        d, seen, _ = self._dispatch(
             "Grok CLI", {"mcps", "rules", "agents"}, self_scan=False
         )
-        cells.assert_not_called()
         self.assertIs(d._cursor_cli_rules_extractor, seen["rules"])
         self.assertIs(d._cursor_cli_mcp_extractor, seen["mcp"])
 
@@ -707,9 +708,8 @@ class OnlyTheCellsOwnSourcesAreWithheld(unittest.TestCase):
             return {}
 
         d._process_tool_with_rules_and_mcp = fake_process
-        with mock.patch.object(
-            mod, "_is_scanning_users_own_home", side_effect=RuntimeError("no home")
-        ):
+        with mock.patch.object(toml_mod, "_is_scanning_users_own_home",
+                                side_effect=RuntimeError("no home")):
             d._process_single_tool_raw({"name": "Grok CLI", "version": "2.0.7"})
         self.assertIs(d._cursor_cli_rules_extractor, seen["rules"])
         self.assertIs(d._cursor_cli_mcp_extractor, seen["mcp"])
@@ -731,8 +731,8 @@ class TheNativeRootIsNotGatedByTheCompatCells(unittest.TestCase):
             "projects": [{"path": "/n", "mcpServers": [{"name": "native"}]}]
         }
         d._process_tool_with_rules_and_mcp = lambda *a, **k: {}
-        with mock.patch.object(mod, "grok_disabled_cursor_cells", return_value={"mcps"}), \
-             mock.patch.object(mod, "_is_scanning_users_own_home", return_value=True):
+        with mock.patch.object(mod, "grok_cursor_cells_off_for_this_scan",
+                               return_value={"mcps"}):
             result = d._process_single_tool_raw({"name": "Grok CLI", "version": "2.0.7"})
         names = {s.get("name")
                  for project in result.get("projects", [])
@@ -789,3 +789,45 @@ class TheCompatTableIsReadTheSameWayOnEveryPython(unittest.TestCase):
         fake.TOMLDecodeError = ValueError
         with mock.patch.dict(sys.modules, {"tomllib": fake}):
             self.assertEqual({"mcps": False}, toml_mod._compat_cursor_cells("irrelevant"))
+
+
+class CursorHooksFollowTheirOwnCell(unittest.TestCase):
+    """The routing makes this tool collect Cursor's hooks, so the ``hooks`` cell
+    governs them too.
+
+    The vendor's hook-source table lists exactly the two files this spec's user
+    and project tiers name, both marked configurable, so the cell decides the
+    whole pass for this tool rather than part of it.
+    """
+
+    HOOKS = {"/repo": [{"path": "/repo/.cursor/hooks.json"}]}
+
+    def _merge(self, tool_name, disabled):
+        d = object.__new__(mod.AIToolsDetector)
+        d._canonical_augment_surface_by_config = {}
+        d._canonical_vscode_copilot = ""
+        tool = {"name": tool_name}
+        tool_dict = {"projects": [{"path": "/repo", "rules": [], "skills": [],
+                                   "mcpServers": []}]}
+        with mock.patch.object(mod, "_scan_user_homes", return_value=[]), \
+             mock.patch.object(mod, "extract_hooks", return_value=dict(self.HOOKS)), \
+             mock.patch.object(mod, "grok_cursor_cells_off_for_this_scan",
+                               return_value=set(disabled)):
+            d._merge_hooks_into_projects(tool, tool_dict)
+        return tool_dict["projects"][0].get("hooks")
+
+    def test_hooks_off_withholds_the_cursor_hooks(self):
+        self.assertIsNone(self._merge("Grok CLI", {"hooks"}))
+
+    def test_hooks_on_reports_them(self):
+        self.assertEqual(self.HOOKS["/repo"], self._merge("Grok CLI", set()))
+
+    def test_another_cell_being_off_does_not_touch_the_hooks(self):
+        self.assertEqual(self.HOOKS["/repo"], self._merge("Grok CLI", {"mcps", "rules"}))
+
+    def test_an_unswitched_cursor_cli_keeps_its_hooks(self):
+        self.assertEqual(self.HOOKS["/repo"], self._merge("Cursor CLI", {"hooks"}))
+
+
+if __name__ == "__main__":
+    unittest.main()

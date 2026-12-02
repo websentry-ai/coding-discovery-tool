@@ -130,7 +130,7 @@ try:
     from .skill_folder_helpers import attach_skill_folders
     from .plugin_extraction_helpers import extract_claude_code_plugins, extract_cursor_plugins, build_plugin_install_path_lookup, extract_plugin_skills
     from .agent_host_identity import GROK_CLI_TOOL_NAME
-    from .toml_mcp_helpers import grok_disabled_cursor_cells
+    from .toml_mcp_helpers import grok_cursor_cells_off_for_this_scan
     from .path_containment import owned_boundary
     from .s3_uploader import compute_payload_hash
     from .shared_contents import has_repeated_texts
@@ -227,7 +227,7 @@ except ImportError:
     from scripts.coding_discovery_tools.skill_folder_helpers import attach_skill_folders
     from scripts.coding_discovery_tools.plugin_extraction_helpers import extract_claude_code_plugins, extract_cursor_plugins, build_plugin_install_path_lookup, extract_plugin_skills
     from scripts.coding_discovery_tools.agent_host_identity import GROK_CLI_TOOL_NAME
-    from scripts.coding_discovery_tools.toml_mcp_helpers import grok_disabled_cursor_cells
+    from scripts.coding_discovery_tools.toml_mcp_helpers import grok_cursor_cells_off_for_this_scan
     from scripts.coding_discovery_tools.path_containment import owned_boundary
     from scripts.coding_discovery_tools.s3_uploader import compute_payload_hash
     from scripts.coding_discovery_tools.shared_contents import has_repeated_texts
@@ -1554,15 +1554,7 @@ class AIToolsDetector:
         ``rules`` directories and the ``agents`` named files -- so it goes only
         when both are off, rather than hiding files the CLI still loads.
         """
-        try:
-            home = Path.home()
-            if not _is_scanning_users_own_home(home):
-                return rules_extractor, mcp_extractor
-            disabled = grok_disabled_cursor_cells(home)
-        except Exception as e:
-            # Failing open: a source we cannot prove is off stays reported.
-            logger.debug(f"Could not read {GROK_CLI_TOOL_NAME} compat cells: {e}")
-            return rules_extractor, mcp_extractor
+        disabled = grok_cursor_cells_off_for_this_scan()
         if "mcps" in disabled:
             logger.info("  [compat.cursor] mcps is off: skipping Cursor MCP servers")
             mcp_extractor = None
@@ -2413,6 +2405,12 @@ class AIToolsDetector:
         # otherwise match no spec and report no hooks at all.
         if hook_files_for(routing) is None:
             return  # this product reads no hook files; skip the home scan
+        # The Grok CLI reads Cursor's hooks through ``[compat.cursor] hooks``, and
+        # the vendor lists exactly the two files this spec's user and project
+        # tiers name, so the cell governs the whole pass for this tool.
+        if _is_grok_cli(tool) and "hooks" in grok_cursor_cells_off_for_this_scan():
+            logger.info("  [compat.cursor] hooks is off: skipping Cursor hooks")
+            return
         homes = _scan_user_homes()
         hooks_by_project = extract_hooks(routing, homes, project_paths)
         plist_hooks = [hook for record in tool.get("_settings") or []

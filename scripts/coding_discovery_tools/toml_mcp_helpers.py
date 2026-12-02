@@ -21,6 +21,7 @@ from .mcp_extraction_helpers import (
 )
 from .constants import MAX_CONFIG_FILE_SIZE
 from .path_containment import NotContainedError, open_contained
+from .utils import _is_scanning_users_own_home
 # The boundary must carry the same normalisation open_contained compares
 # against, or on a case-insensitive filesystem nothing ever matches.
 from .path_containment import _real as _real_dir
@@ -456,6 +457,7 @@ GROK_CURSOR_COMPAT_ENV = {
     "rules": "GROK_CURSOR_RULES_ENABLED",
     "agents": "GROK_CURSOR_AGENTS_ENABLED",
     "mcps": "GROK_CURSOR_MCPS_ENABLED",
+    "hooks": "GROK_CURSOR_HOOKS_ENABLED",
 }
 
 _COMPAT_CURSOR_SECTION_PATTERN = re.compile(
@@ -515,6 +517,26 @@ def grok_disabled_cursor_cells(
         elif cells.get(cell) is False:
             disabled.add(cell)
     return disabled
+
+
+def grok_cursor_cells_off_for_this_scan() -> Set[str]:
+    """The ``[compat.cursor]`` cells this scan can prove are off -- none unless
+    it is the scanning user's own unprivileged scan.
+
+    The cells resolve from this process's environment before the config file, so
+    they describe the account the scan runs as and no other: a privileged scan
+    walks homes whose settings it cannot see, and judging them by the scanner's
+    own table would describe the wrong user.
+    """
+    try:
+        home = Path.home()
+        if not _is_scanning_users_own_home(home):
+            return set()
+        return grok_disabled_cursor_cells(home)
+    except Exception as e:
+        # Failing open: a source we cannot prove is off stays reported.
+        logger.debug(f"Could not read {GROK_CLI_TOOL_NAME} compat cells: {e}")
+        return set()
 
 
 def walk_for_grok_toml_mcp_configs(

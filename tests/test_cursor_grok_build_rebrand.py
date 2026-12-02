@@ -5,6 +5,7 @@ it, ``~/.cursor`` and the ``cursor-agent`` CLI are unchanged, so this is one
 editor under a new label rather than a second tool. Nobody is forced to update,
 so every check has to accept either name.
 """
+import os
 import sys
 import tempfile
 import unittest
@@ -265,45 +266,54 @@ class LinuxReadsTheVersionFromEitherLauncher(unittest.TestCase):
     launcher reported the install with the version "Unknown".
     """
 
-    def test_a_box_with_only_the_renamed_launcher_reports_its_version(self):
-        """Nothing on disk and only ``grok-build`` on PATH: the real fallback runs."""
+    def _version_via_path(self, which, runner):
+        """``get_version`` with nothing on disk, so only the PATH fallback runs."""
         from unittest.mock import patch
         from scripts.coding_discovery_tools.linux.cursor import cursor as mod
 
-        def fake_run(command, _timeout=None):
-            if command[:1] == ["cursor"]:
-                return ""
-            if command[:1] == ["grok-build"]:
-                return "Grok Build 3.32.24"
-            return ""
-
-        with patch.object(mod, "run_command", side_effect=fake_run), \
-             patch.object(mod, "_is_scanning_users_own_home", return_value=True), \
+        with patch.object(mod, "run_command", side_effect=runner), \
+             patch.object(mod, "_which_no_cwd", side_effect=which), \
              patch.object(mod, "_SYSTEM_PATHS", []), \
              patch.object(mod, "get_linux_user_homes", return_value=[]):
-            self.assertEqual(mod.LinuxCursorDetector().get_version(), "3.32.24")
+            return mod.LinuxCursorDetector().get_version()
 
-    def test_the_path_fallback_is_not_run_by_a_privileged_scan(self):
-        """A bare name resolves through PATH, which the invoking user controls.
+    def test_a_box_with_only_the_renamed_launcher_reports_its_version(self):
+        """Nothing on disk and only ``grok-build`` on PATH: the real fallback runs."""
+        def runner(command, _timeout=None):
+            return "Grok Build 3.32.24" if command[0].endswith("grok-build") else ""
 
-        ``safe_exec_argv`` only inspects absolute paths, so nothing downstream
-        refuses a planted launcher reached this way -- the gate has to be here.
+        version = self._version_via_path(
+            lambda name: f"/usr/bin/{name}" if name == "grok-build" else None, runner)
+        self.assertEqual("3.32.24", version)
+
+    def test_the_path_fallback_resolves_the_name_before_running_it(self):
+        """A bare argv[0] is handed through unchecked -- ``safe_exec_argv`` only
+        vets absolute paths -- so the probe has to resolve the name itself and let
+        the guard see the real executable.
         """
-        from unittest.mock import patch
-        from scripts.coding_discovery_tools.linux.cursor import cursor as mod
-
         calls = []
 
-        def spy(command, _timeout=None):
+        def runner(command, _timeout=None):
             calls.append(command)
             return "Grok Build 3.32.24"
 
-        with patch.object(mod, "run_command", side_effect=spy), \
-             patch.object(mod, "_is_scanning_users_own_home", return_value=False), \
-             patch.object(mod, "_SYSTEM_PATHS", []), \
-             patch.object(mod, "get_linux_user_homes", return_value=[]):
-            self.assertIsNone(mod.LinuxCursorDetector().get_version())
-        self.assertEqual([], calls, f"executed through PATH as a privileged scan: {calls}")
+        self.assertEqual("3.32.24",
+                         self._version_via_path(lambda name: f"/usr/bin/{name}", runner))
+        self.assertTrue(calls)
+        for command in calls:
+            self.assertTrue(os.path.isabs(command[0]),
+                            f"a bare name reached run_command: {command}")
+
+    def test_a_launcher_the_exec_guard_refuses_is_never_run(self):
+        """``_which_no_cwd`` returns None for a cwd or shared-writable plant."""
+        calls = []
+
+        def runner(command, _timeout=None):
+            calls.append(command)
+            return "Grok Build 3.32.24"
+
+        self.assertIsNone(self._version_via_path(lambda _name: None, runner))
+        self.assertEqual([], calls, f"ran a refused launcher: {calls}")
 
     def test_the_renamed_launcher_in_a_home_is_never_executed(self):
         """Detection may find it; a privileged scan must not run it.
@@ -339,16 +349,11 @@ class LinuxReadsTheVersionFromEitherLauncher(unittest.TestCase):
 
     def test_the_old_launcher_still_answers_first(self):
         """Backward compatibility: an un-updated box behaves exactly as before."""
-        from unittest.mock import patch
-        from scripts.coding_discovery_tools.linux.cursor import cursor as mod
+        def runner(command, _timeout=None):
+            return "Cursor 3.31.0" if command[0].endswith("cursor") else ""
 
-        def fake_run(command, _timeout=None):
-            return "Cursor 3.31.0" if command[:1] == ["cursor"] else ""
-
-        with patch.object(mod, "run_command", side_effect=fake_run), \
-             patch.object(mod, "_SYSTEM_PATHS", []), \
-             patch.object(mod, "get_linux_user_homes", return_value=[]):
-            self.assertEqual(mod.LinuxCursorDetector().get_version(), "3.31.0")
+        self.assertEqual("3.31.0",
+                         self._version_via_path(lambda name: f"/usr/bin/{name}", runner))
 
 
 if __name__ == "__main__":

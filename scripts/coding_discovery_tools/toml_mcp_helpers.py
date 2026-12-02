@@ -21,6 +21,9 @@ from .mcp_extraction_helpers import (
 )
 from .constants import MAX_CONFIG_FILE_SIZE
 from .path_containment import NotContainedError, open_contained
+# The boundary must carry the same normalisation open_contained compares
+# against, or on a case-insensitive filesystem nothing ever matches.
+from .path_containment import _real as _real_dir
 from .project_dir_index import dispatch_matches
 
 logger = logging.getLogger(__name__)
@@ -343,11 +346,6 @@ def read_grok_toml_mcp_config(
         logger.warning(f"{GROK_CLI_TOOL_NAME} config {config_path} exceeds the size limit; truncating")
     content = raw[:MAX_CONFIG_FILE_SIZE].decode("utf-8", errors="replace")
     return _toml_mcp_config_from_content(content, config_path, parent_levels)
-
-
-def _real_dir(path: Path) -> str:
-    """A directory's real path, for use as a containment boundary."""
-    return os.path.realpath(str(path))
 
 
 def collect_grok_global_mcp_configs(user_homes: Iterable[Path]) -> List[Dict]:

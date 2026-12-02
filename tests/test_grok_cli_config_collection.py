@@ -329,5 +329,64 @@ class TheCursorPlanIsNotAttributedToTheGrokCli(unittest.TestCase):
             self.assertFalse(mod._cursor_plan_applies({"name": name}), name)
 
 
+class EveryPlatformsExtractorIsWiredTheSameWay(unittest.TestCase):
+    """Only the macOS class was exercised to begin with, which is how a boundary
+    built with the wrong normalisation -- refusing every read, and so making the
+    whole feature a no-op on a case-insensitive filesystem -- stayed green."""
+
+    # What each platform's own home enumeration has to be neutralised with for
+    # the shared collector to be reached off that platform.
+    _NEUTRALISE = {
+        "Darwin": ("is_running_as_root", False),
+        "Linux": ("get_linux_user_homes", []),
+        "Windows": ("scan_windows_user_directories", None),
+    }
+
+    def _extractors(self):
+        from scripts.coding_discovery_tools.coding_tool_factory import (
+            GrokCliMCPConfigExtractorFactory,
+        )
+        return {name: GrokCliMCPConfigExtractorFactory.create(name)
+                for name in self._NEUTRALISE}
+
+    def test_every_supported_os_gets_an_extractor(self):
+        for os_name, extractor in self._extractors().items():
+            self.assertIsNotNone(extractor, os_name)
+
+    def test_an_unsupported_os_gets_none(self):
+        from scripts.coding_discovery_tools.coding_tool_factory import (
+            GrokCliMCPConfigExtractorFactory,
+        )
+        self.assertIsNone(GrokCliMCPConfigExtractorFactory.create("Plan9"))
+
+    def test_every_extractor_collects_globals_through_the_shared_reader(self):
+        """That reader holds the containment and ``$GROK_HOME`` rules, so a
+        platform reaching around it would quietly lose both."""
+        found = [{"path": "/g", "mcpServers": [{"name": "s"}]}]
+        for os_name, extractor in self._extractors().items():
+            module = type(extractor).__module__
+            attr, value = self._NEUTRALISE[os_name]
+            with mock.patch(f"{module}.{attr}", return_value=value), \
+                 mock.patch(f"{module}.collect_grok_global_mcp_configs",
+                            return_value=found) as shared:
+                self.assertEqual(found, extractor._extract_global_configs(), os_name)
+                shared.assert_called_once()
+
+    def test_every_extractor_reports_none_when_nothing_is_found(self):
+        for os_name, extractor in self._extractors().items():
+            with mock.patch.object(extractor, "_extract_global_configs", return_value=[]), \
+                 mock.patch.object(extractor, "_extract_project_level_configs", return_value=[]):
+                self.assertIsNone(extractor.extract_mcp_config(), os_name)
+
+    def test_the_boundary_uses_the_normalisation_the_check_compares_with(self):
+        """``open_contained`` normcases the path it derives and compares it to the
+        boundary with a plain prefix test. A boundary normalised any other way
+        cannot match on a case-insensitive filesystem, so every read is refused
+        and nothing is ever reported -- green everywhere it is not exercised."""
+        from scripts.coding_discovery_tools import path_containment
+        from scripts.coding_discovery_tools import toml_mcp_helpers
+        self.assertIs(path_containment._real, toml_mcp_helpers._real_dir)
+
+
 if __name__ == "__main__":
     unittest.main()

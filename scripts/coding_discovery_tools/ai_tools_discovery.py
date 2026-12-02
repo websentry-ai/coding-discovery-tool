@@ -3777,10 +3777,12 @@ class AIToolsDetector:
                 self.extract_all_cursor_cli_rules
             )
 
-            # ``cli-config.json`` is not one of the cells the Grok CLI borrows,
-            # so attaching it would report a posture from a file it ignores.
-            logger.info(f"  Extracting {tool_name} settings...")
-            if self._cursor_cli_settings_extractor and not _is_grok_cli(tool):
+            if _is_grok_cli(tool):
+                # ``cli-config.json`` is not one of the cells it borrows, so
+                # attaching it would report a posture from a file it ignores.
+                logger.info(f"  Skipping Cursor CLI settings for {tool_name}")
+            elif self._cursor_cli_settings_extractor:
+                logger.info(f"  Extracting {tool_name} settings...")
                 try:
                     settings = self._cursor_cli_settings_extractor.extract_settings()
                     if settings:
@@ -3797,7 +3799,7 @@ class AIToolsDetector:
             # The Grok CLI arrives here by alias, for the Cursor files it reads
             # through ``[compat.cursor]``. Its own config is a second root, so it
             # is merged on top; the Cursor CLI itself has no such root.
-            if (tool.get("name") or "").lower() == GROK_CLI_TOOL_NAME.lower():
+            if _is_grok_cli(tool):
                 self._merge_grok_cli_native_mcp(projects_dict)
 
         # Check if this is a JetBrains IDE (has _ide_folder or _config_path)

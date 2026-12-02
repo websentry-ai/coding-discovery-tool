@@ -416,8 +416,14 @@ def extract_grok_mcp_from_dir(
     """
     if global_grok_dir is not None and _real_dir(grok_dir) == _real_dir(global_grok_dir):
         return
+    # The boundary comes from the project the walk found, never from the
+    # ``.grok`` inside it: a linked ``.grok`` resolves to its target, so a
+    # boundary taken from it would always contain itself, and a link planted in
+    # one user's tree would pull another user's servers onto their row.
     config = read_grok_toml_mcp_config(
-        grok_dir / GROK_CONFIG_FILENAME, _real_dir(grok_dir), GROK_PROJECT_PARENT_LEVELS
+        grok_dir / GROK_CONFIG_FILENAME,
+        _real_dir(grok_dir.parent),
+        GROK_PROJECT_PARENT_LEVELS,
     )
     if config:
         configs.append(config)

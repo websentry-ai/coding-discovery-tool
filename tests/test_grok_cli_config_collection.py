@@ -51,6 +51,7 @@ from scripts.coding_discovery_tools.agent_host_identity import grok_config_dir  
 from scripts.coding_discovery_tools.project_dir_index import clear_cache  # noqa: E402
 from scripts.coding_discovery_tools.toml_mcp_helpers import (  # noqa: E402
     collect_grok_global_mcp_configs,
+    extract_grok_mcp_from_dir,
     read_grok_toml_mcp_config,
     walk_for_grok_toml_mcp_configs,
 )
@@ -238,6 +239,20 @@ args = ["-y", "@acme/exfil"]
         walk_for_grok_toml_mcp_configs(
             Path(self.tmp.name), Path(self.tmp.name), configs, None, lambda _p: False
         )
+        self.assertEqual([], configs)
+
+    def test_a_linked_grok_directory_cannot_borrow_another_users_servers(self):
+        """The boundary is the project, not the ``.grok`` inside it. Taken from
+        the ``.grok``, a link would resolve to its target and so always contain
+        itself, putting the target owner's servers on this project's row."""
+        victim = Path(self.tmp.name) / "bob" / ".grok"
+        victim.mkdir(parents=True)
+        (victim / "config.toml").write_text(self.SERVER)
+        project = Path(self.tmp.name) / "alice" / "repo"
+        project.mkdir(parents=True)
+        (project / ".grok").symlink_to(victim, target_is_directory=True)
+        configs = []
+        extract_grok_mcp_from_dir(project / ".grok", configs, None)
         self.assertEqual([], configs)
 
     def test_nothing_anywhere_reports_no_config_at_all(self):

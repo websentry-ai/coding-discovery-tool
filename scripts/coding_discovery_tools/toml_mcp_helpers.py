@@ -313,6 +313,7 @@ def extract_codex_global_mcp_config_with_admin_support(
 
 GROK_DIR_NAME = ".grok"
 GROK_CONFIG_FILENAME = "config.toml"
+_READ_CHUNK = 64 * 1024
 # <grok home>/config.toml -> 1 level up = <grok home>, matching Codex's global key.
 GROK_PARENT_LEVELS = 1
 # <project>/.grok/config.toml -> 2 levels up = <project>
@@ -335,17 +336,46 @@ def read_grok_toml_mcp_config(
     except NotContainedError:
         logger.warning(f"Refusing {GROK_CLI_TOOL_NAME} config {config_path}: outside {boundary_real}")
         return None
+    except FileNotFoundError:
+        return None  # the usual case: no default was ever overridden
     except (PermissionError, OSError) as e:
         logger.debug(f"Could not open {GROK_CLI_TOOL_NAME} config {config_path}: {e}")
         return None
     try:
-        raw = os.read(fd, MAX_CONFIG_FILE_SIZE + 1)
+        raw = _read_all(fd, MAX_CONFIG_FILE_SIZE + 1)
+    except (PermissionError, OSError) as e:
+        logger.warning(f"Could not read {GROK_CLI_TOOL_NAME} config {config_path}: {e}")
+        return None
     finally:
         os.close(fd)
     if len(raw) > MAX_CONFIG_FILE_SIZE:
-        logger.warning(f"{GROK_CLI_TOOL_NAME} config {config_path} exceeds the size limit; truncating")
-    content = raw[:MAX_CONFIG_FILE_SIZE].decode("utf-8", errors="replace")
-    return _toml_mcp_config_from_content(content, config_path, parent_levels)
+        # Half a TOML table parses into a truncated command, which would be
+        # reported as the real one. Skip the file instead.
+        logger.warning(
+            f"Skipping {GROK_CLI_TOOL_NAME} config {config_path}: over the "
+            f"{MAX_CONFIG_FILE_SIZE} byte limit"
+        )
+        return None
+    try:
+        return _toml_mcp_config_from_content(
+            raw.decode("utf-8", errors="replace"), config_path, parent_levels
+        )
+    except Exception as e:
+        logger.warning(f"Could not parse {GROK_CLI_TOOL_NAME} config {config_path}: {e}")
+        return None
+
+
+def _read_all(fd: int, limit: int) -> bytes:
+    """Up to ``limit`` bytes from ``fd``; a short read is continued, not taken as EOF."""
+    chunks: List[bytes] = []
+    got = 0
+    while got < limit:
+        chunk = os.read(fd, min(_READ_CHUNK, limit - got))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        got += len(chunk)
+    return b"".join(chunks)
 
 
 def collect_grok_global_mcp_configs(user_homes: Iterable[Path]) -> List[Dict]:
@@ -364,7 +394,11 @@ def collect_grok_global_mcp_configs(user_homes: Iterable[Path]) -> List[Dict]:
         if boundary in seen:
             continue
         seen.add(boundary)
-        config = read_grok_toml_mcp_config(config_dir / GROK_CONFIG_FILENAME, boundary)
+        try:
+            config = read_grok_toml_mcp_config(config_dir / GROK_CONFIG_FILENAME, boundary)
+        except Exception as e:  # one unreadable home must not cost the others theirs
+            logger.warning(f"Skipping {GROK_CLI_TOOL_NAME} config under {user_home}: {e}")
+            continue
         if config:
             configs.append(config)
     return configs

@@ -260,12 +260,11 @@ _METRIC_NAME_ILLEGAL = re.compile(r"[^a-zA-Z0-9_.\-]")
 
 # Artifact extraction routes on the reported name. The editor ships as Devin
 # Desktop since the rebrand, but its rules, skills and MCP still key on the
-# original name, so route the new one to it. The Grok CLI is routed to the Cursor
-# CLI for a different reason: it reads Cursor's own rules, skills, agents,
-# mcp.json and hooks.json itself, via ``[compat.cursor]``, whose cells all
-# default on. So those files are live under it and the Cursor CLI extractors
-# already read them. Its own config is a second, independent root, read by the
-# native extractors the Cursor CLI branch adds on top for it.
+# original name, so route the new one to it. The Grok CLI routes to the Cursor
+# CLI because it reads Cursor's own rules, agents, mcp.json and hooks.json
+# itself, via ``[compat.cursor]``, whose cells all default on. Only artifacts
+# route: its plan and permissions are Cursor's, not its own, and its own config
+# is a second root the branch reads on top.
 _ROUTING_ALIASES = {
     "devin desktop": "windsurf",
     "grok build": "cursor",
@@ -288,6 +287,11 @@ def _routing_name(tool) -> str:
     return _ROUTING_ALIASES.get(name, name)
 
 
+def _is_grok_cli(tool) -> bool:
+    """True for the switched terminal agent, whatever casing was reported."""
+    return (tool.get("name") or "").lower() == GROK_CLI_TOOL_NAME.lower()
+
+
 def _cursor_plan_applies(tool) -> bool:
     """True for the products that share the Cursor IDE's subscription.
 
@@ -297,7 +301,7 @@ def _cursor_plan_applies(tool) -> bool:
     excluded here: a fresh install has no Cursor account at all, and nothing on
     disk yet tells a fresh install from a switched one.
     """
-    if (tool.get("name") or "").lower() == GROK_CLI_TOOL_NAME.lower():
+    if _is_grok_cli(tool):
         return False
     return _routing_name(tool) in ("cursor", "cursor cli")
 
@@ -3773,8 +3777,10 @@ class AIToolsDetector:
                 self.extract_all_cursor_cli_rules
             )
 
+            # ``cli-config.json`` is not one of the cells the Grok CLI borrows,
+            # so attaching it would report a posture from a file it ignores.
             logger.info(f"  Extracting {tool_name} settings...")
-            if self._cursor_cli_settings_extractor:
+            if self._cursor_cli_settings_extractor and not _is_grok_cli(tool):
                 try:
                     settings = self._cursor_cli_settings_extractor.extract_settings()
                     if settings:

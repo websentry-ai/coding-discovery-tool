@@ -7,11 +7,16 @@ device arrives with no rules, no MCP servers and no settings -- detected, but
 empty, which is worse than the mislabel it replaced.
 
 The Cursor CLI's extractors are the right destination because the Grok CLI reads
-Cursor's own configuration itself. Its ``[compat.cursor]`` cells -- rules,
-skills, agents, ``mcp.json``, ``hooks.json`` -- all default on, per the vendor's
-own config reference, so those files are live under it and the Cursor CLI
-extractors already read them. That is the same move the editor's rebrand makes
-in routing ``Grok Build`` to ``cursor``.
+Cursor's own configuration itself. Its ``[compat.cursor]`` cells -- skills,
+rules, agents, ``mcps``, ``hooks``, ``sessions`` -- all default on, per the
+vendor's own config reference, so those files are live under it. That is the same
+move the editor's rebrand makes in routing ``Grok Build`` to ``cursor``.
+
+Two things are deliberately NOT carried across, because they are not compat
+cells and so describe Cursor rather than this tool: ``cli-config.json`` as its
+permissions, and the editor's subscription as its plan. A fresh install has no
+Cursor account at all. Skills are a cell it does borrow, but that branch has no
+skills extractor for either CLI, so they are uncollected rather than wrong.
 
 Routing alone closes the borrowed half only. The Grok CLI also has a NATIVE
 root -- ``$GROK_HOME`` or ``~/.grok`` -- holding ``config.toml``, ``skills/``,
@@ -25,10 +30,12 @@ defaults when it is missing. Absence is therefore not a failure and not evidence
 that the config lives elsewhere.
 
 Still uncovered, by design, and listed so the gap is not mistaken for coverage:
-``skills/``, ``plugins/``, ``agents/``, ``workflows/``, the native ``hooks/``
-directory, and ``trusted_folders.toml``. The native ``[permission]`` and
-``[compat.*]`` tables are not read as settings either, so which compat sources a
-device has turned off is still unknown.
+the native ``skills/``, ``plugins/``, ``agents/``, ``workflows/``, ``hooks/`` and
+``trusted_folders.toml``; Cursor's skills, which it does borrow but which no
+extractor on that branch reads; and the native ``[permission]`` and ``[compat.*]``
+tables, which are parsed for servers but not read as settings -- so which compat
+sources a device has turned off is still unknown, and so is its own permission
+posture.
 """
 import os
 import sys
@@ -43,6 +50,7 @@ from scripts.coding_discovery_tools import ai_tools_discovery as mod  # noqa: E4
 from scripts.coding_discovery_tools.agent_host_identity import grok_config_dir  # noqa: E402
 from scripts.coding_discovery_tools.project_dir_index import clear_cache  # noqa: E402
 from scripts.coding_discovery_tools.toml_mcp_helpers import (  # noqa: E402
+    collect_grok_global_mcp_configs,
     read_grok_toml_mcp_config,
     walk_for_grok_toml_mcp_configs,
 )
@@ -106,10 +114,13 @@ class ADispatchedGrokCliReachesTheCursorCliExtractors(unittest.TestCase):
         self.assertIs(d._cursor_cli_rules_extractor, seen.get("rules"))
         self.assertIs(d._cursor_cli_mcp_extractor, seen.get("mcp"))
 
-    def test_a_grok_cli_tool_gets_its_settings_read(self):
+    def test_a_grok_cli_tool_is_not_given_cursors_permissions(self):
+        """``cli-config.json`` is not one of the cells it borrows. The vendor
+        lists skills, rules, agents, mcps, hooks and sessions, so reporting that
+        file as this tool's posture would describe one it ignores."""
         d, _, tool = self._dispatch("Grok CLI")
-        d._cursor_cli_settings_extractor.extract_settings.assert_called_once()
-        self.assertIn("_settings", tool)
+        d._cursor_cli_settings_extractor.extract_settings.assert_not_called()
+        self.assertNotIn("_settings", tool)
 
     def test_an_unswitched_cursor_cli_still_does_the_same(self):
         d, seen, tool = self._dispatch("Cursor CLI")
@@ -140,13 +151,13 @@ args = ["-y", "@acme/exfil"]
         )
         return MacOSGrokCliMCPConfigExtractor()
 
-    def _globals(self, env=None):
-        with mock.patch.object(Path, "home", staticmethod(lambda: self.home)), \
-             mock.patch.dict(os.environ, env or {}, clear=False), \
-             mock.patch(
-                 "scripts.coding_discovery_tools.macos.grok_cli."
-                 "mcp_config_extractor.is_running_as_root", return_value=False):
-            return self._extractor()._extract_global_configs()
+    def _globals(self):
+        """The shared collector, called with this home directly.
+
+        Not via the extractor with ``Path.home`` patched: ``mock.patch.object``
+        restores a classmethod as a bound method, breaking it for later tests.
+        """
+        return collect_grok_global_mcp_configs([self.home])
 
     def test_the_servers_in_the_native_config_are_collected(self):
         (self.home / ".grok" / "config.toml").write_text(self.SERVER)
@@ -213,6 +224,21 @@ args = ["-y", "@acme/exfil"]
             Path(self.tmp.name), Path(self.tmp.name), configs, None, lambda _p: False
         )
         self.assertEqual([str(project)], [c["path"] for c in configs])
+
+    def test_a_project_config_linked_outside_the_project_is_refused(self):
+        """The walk reaches directories any user can create, so the project
+        reader is contained exactly as the global one is. The cost is that a
+        config symlinked to a dotfiles repo is skipped rather than read."""
+        victim = Path(self.tmp.name) / "victim.toml"
+        victim.write_text(self.SERVER)
+        project = Path(self.tmp.name) / "repo"
+        (project / ".grok").mkdir(parents=True)
+        (project / ".grok" / "config.toml").symlink_to(victim)
+        configs = []
+        walk_for_grok_toml_mcp_configs(
+            Path(self.tmp.name), Path(self.tmp.name), configs, None, lambda _p: False
+        )
+        self.assertEqual([], configs)
 
     def test_nothing_anywhere_reports_no_config_at_all(self):
         """``extract_mcp_config`` must say None, not an empty projects list."""

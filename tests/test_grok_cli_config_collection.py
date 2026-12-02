@@ -280,5 +280,36 @@ class TheNativeConfigIsMergedOnTopOfCursors(unittest.TestCase):
         self.assertEqual({"from_cursor"}, self._server_names(result))
 
 
+class TheCursorPlanIsNotAttributedToTheGrokCli(unittest.TestCase):
+    """The plan is read from the Cursor editor's own state database, so it
+    describes only the products that share that subscription."""
+
+    def test_routing_to_the_cursor_cli_does_not_imply_its_plan(self):
+        """The two rules are deliberately different: the artifact route is about
+        files the CLI really reads, the plan is about an account it may not have."""
+        tool = {"name": "Grok CLI"}
+        self.assertEqual("cursor cli", mod._routing_name(tool))
+        self.assertFalse(mod._cursor_plan_applies(tool))
+
+    def test_the_reported_casing_does_not_matter(self):
+        for name in ("Grok CLI", "grok cli", "GROK CLI", "Grok Cli"):
+            self.assertFalse(mod._cursor_plan_applies({"name": name}), name)
+
+    def test_the_editor_keeps_its_plan_under_either_brand(self):
+        self.assertTrue(mod._cursor_plan_applies({"name": "Cursor"}))
+        self.assertTrue(mod._cursor_plan_applies({"name": "Grok Build"}))
+
+    def test_an_unswitched_cursor_cli_keeps_its_plan(self):
+        self.assertTrue(mod._cursor_plan_applies({"name": "Cursor CLI"}))
+
+    def test_a_tool_with_no_name_is_not_given_a_plan(self):
+        self.assertFalse(mod._cursor_plan_applies({}))
+        self.assertFalse(mod._cursor_plan_applies({"name": None}))
+
+    def test_an_unrelated_tool_is_unaffected(self):
+        for name in ("Claude Code", "Devin Desktop", "Codex"):
+            self.assertFalse(mod._cursor_plan_applies({"name": name}), name)
+
+
 if __name__ == "__main__":
     unittest.main()

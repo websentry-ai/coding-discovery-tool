@@ -288,6 +288,20 @@ def _routing_name(tool) -> str:
     return _ROUTING_ALIASES.get(name, name)
 
 
+def _cursor_plan_applies(tool) -> bool:
+    """True for the products that share the Cursor IDE's subscription.
+
+    The plan is read from the editor's own state database, so it describes the
+    editor under either brand and the Cursor CLI, which signs in to the same
+    account. The Grok CLI is routed to the Cursor CLI for its artifacts but is
+    excluded here: a fresh install has no Cursor account at all, and nothing on
+    disk yet tells a fresh install from a switched one.
+    """
+    if (tool.get("name") or "").lower() == GROK_CLI_TOOL_NAME.lower():
+        return False
+    return _routing_name(tool) in ("cursor", "cursor cli")
+
+
 def _metric_safe_name(name: str) -> str:
     """Lowercase a tool name into a valid Sentry metric-key suffix.
 
@@ -4762,7 +4776,7 @@ def main():
 
                         # Detect subscription plan for Cursor / Cursor CLI. Routed, so
                         # a rebranded install still gets its plan.
-                        if _routing_name(tool) in ("cursor", "cursor cli"):
+                        if _cursor_plan_applies(tool):
                             try:
                                 with time_step("detect_subscriptions", "process"):
                                     subscription = get_cursor_subscription_type(user_home)

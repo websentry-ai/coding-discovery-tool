@@ -16,6 +16,9 @@ from scripts.coding_discovery_tools.vscode_extension_helpers import (  # noqa: E
     VSCODE_EDITOR_DISPLAY_NAMES, VSCODE_EDITOR_KEYS, VSCODE_EDITOR_ROW_LABELS,
     vscode_family_editor_dirs,
 )
+from scripts.coding_discovery_tools.ai_tools_discovery import (  # noqa: E402
+    _cursor_plan_applies,
+)
 
 
 class TheRenameDidNotCreateASecondEditor(unittest.TestCase):
@@ -221,13 +224,13 @@ class HooksStillReachTheRenamedEditor(unittest.TestCase):
 
 
 class SubscriptionEnrichmentSurvivesTheRename(unittest.TestCase):
-    """Plan enrichment dispatches on the reported name, so a renamed install
-    reaches it only through the routing alias. An unrouted compare there costs a
-    rebranded Mac its plan while an un-updated one keeps it.
+    """Plan enrichment has to accept the rebranded editor, which reaches it only
+    through the routing alias: an unrouted compare costs a rebranded Mac its plan
+    while an un-updated one keeps it.
 
-    ``main`` cannot be called from a unit test, so the dispatch is read from its
-    source; that the routed name lands in the tuple is covered separately by
-    ``ArtifactExtractionStillRoutes``.
+    The rule now lives in ``_cursor_plan_applies``, so the behaviour is asserted
+    directly. ``main`` is still read as source to stop a raw name compare -- which
+    would not route -- creeping back into it.
     """
 
     def _main_source(self):
@@ -240,12 +243,19 @@ class SubscriptionEnrichmentSurvivesTheRename(unittest.TestCase):
         return "\n".join(src.split("\n")[fn.lineno - 1:fn.end_lineno])
 
     def test_the_plan_dispatch_routes_the_reported_name(self):
-        dispatches = [ln for ln in self._main_source().splitlines()
-                      if '("cursor", "cursor cli")' in ln]
-        self.assertTrue(dispatches, "the Cursor plan dispatch is no longer recognisable")
-        for line in dispatches:
-            self.assertIn("_routing_name", line,
-                          f"a rebranded install loses its plan here: {line.strip()}")
+        """A rebranded editor must keep the plan an un-updated one gets."""
+        for name in ("Cursor", "Grok Build", "Cursor CLI"):
+            self.assertTrue(_cursor_plan_applies({"name": name}),
+                            f"{name} loses its plan")
+
+    def test_the_plan_branch_defers_to_the_shared_rule(self):
+        """No raw name compare may creep back in: it would not route, and it
+        would hand the Cursor plan to a tool that only borrows Cursor's files."""
+        src = self._main_source()
+        self.assertIn("_cursor_plan_applies(tool)", src,
+                      "the Cursor plan dispatch is no longer recognisable")
+        self.assertNotIn('("cursor", "cursor cli")', src,
+                         "the plan branch compares names inline again")
 
 
 class LinuxReadsTheVersionFromEitherLauncher(unittest.TestCase):

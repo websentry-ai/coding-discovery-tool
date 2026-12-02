@@ -10,7 +10,7 @@ import logging
 import os
 import re
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Set, Tuple, Union
 
 from .agent_host_identity import GROK_CLI_TOOL_NAME, grok_config_dir
 from .mcp_extraction_helpers import (
@@ -333,6 +333,26 @@ def read_grok_toml_mcp_config(
     stopping nothing, since writing that directory already allows a plain
     ``.cursor/mcp.json`` the sibling reader takes unchecked.
     """
+    content = _read_grok_config_text(config_path, boundary_real, check_owner)
+    if content is None:
+        return None
+    try:
+        return _toml_mcp_config_from_content(content, config_path, parent_levels)
+    except Exception as e:
+        logger.warning(f"Could not parse {GROK_CLI_TOOL_NAME} config {config_path}: {e}")
+        return None
+
+
+def _read_grok_config_text(
+    config_path: Path,
+    boundary_real: str,
+    check_owner: bool = True
+) -> Optional[str]:
+    """One Grok ``config.toml``, read inside ``boundary_real``, or None.
+
+    Both readers of this file go through here, so the containment rules cannot
+    drift apart between them.
+    """
     try:
         fd = open_contained(config_path, boundary_real, check_owner=check_owner)
     except NotContainedError as e:
@@ -361,13 +381,7 @@ def read_grok_toml_mcp_config(
             f"{MAX_CONFIG_FILE_SIZE} byte limit"
         )
         return None
-    try:
-        return _toml_mcp_config_from_content(
-            raw.decode("utf-8", errors="replace"), config_path, parent_levels
-        )
-    except Exception as e:
-        logger.warning(f"Could not parse {GROK_CLI_TOOL_NAME} config {config_path}: {e}")
-        return None
+    return raw.decode("utf-8", errors="replace")
 
 
 def _read_all(fd: int, limit: int) -> bytes:
@@ -433,6 +447,74 @@ def extract_grok_mcp_from_dir(
     )
     if config:
         configs.append(config)
+
+
+#: The ``[compat.cursor]`` cells deciding whether the Cursor files we collect are
+#: live under this tool, with the variable that outranks the config file for each.
+#: The vendor's resolution order: variable, then ``config.toml``, then on.
+GROK_CURSOR_COMPAT_ENV = {
+    "rules": "GROK_CURSOR_RULES_ENABLED",
+    "agents": "GROK_CURSOR_AGENTS_ENABLED",
+    "mcps": "GROK_CURSOR_MCPS_ENABLED",
+}
+
+_COMPAT_CURSOR_SECTION_PATTERN = re.compile(
+    r'\[compat\.cursor\]\s*\n(.*?)(?=\n\s*\[|\Z)',
+    re.MULTILINE | re.DOTALL
+)
+
+
+def _compat_cursor_cells(content: str) -> Dict[str, Any]:
+    """The ``[compat.cursor]`` table in TOML content, or empty when there is none."""
+    try:
+        import tomllib
+    except ImportError:
+        match = _COMPAT_CURSOR_SECTION_PATTERN.search(content)
+        return _parse_server_section(match.group(1)) if match else {}
+    try:
+        data = tomllib.loads(content)
+    except tomllib.TOMLDecodeError:
+        return {}
+    compat = data.get("compat")
+    cells = compat.get("cursor") if isinstance(compat, dict) else None
+    return cells if isinstance(cells, dict) else {}
+
+
+def grok_disabled_cursor_cells(
+    user_home,
+    environ: Optional[Mapping[str, str]] = None,
+) -> Set[str]:
+    """Which ``[compat.cursor]`` cells this user has switched off.
+
+    Every cell defaults on, so only an explicit ``false`` disables one: an
+    absent, unreadable or malformed config leaves them all on. That direction is
+    deliberate -- reporting a source the CLI ignores overstates a posture, while
+    withholding one it reads hides an artifact that is really in use.
+    """
+    env = os.environ if environ is None else environ
+    cells: Dict[str, Any] = {}
+    try:
+        config_dir = grok_config_dir(user_home, environ)
+        if config_dir is not None:
+            content = _read_grok_config_text(
+                config_dir / GROK_CONFIG_FILENAME, _real_dir(config_dir)
+            )
+            if content:
+                cells = _compat_cursor_cells(content)
+    except Exception as e:
+        logger.debug(f"Could not read {GROK_CLI_TOOL_NAME} compat settings: {e}")
+
+    disabled: Set[str] = set()
+    for cell, variable in GROK_CURSOR_COMPAT_ENV.items():
+        value = (env.get(variable) or "").strip().lower()
+        if value:
+            # A variable that is set outranks the file whatever it says, so an
+            # unrecognised value leaves the cell on rather than falling back.
+            if value == _BOOLEAN_FALSE:
+                disabled.add(cell)
+        elif cells.get(cell) is False:
+            disabled.add(cell)
+    return disabled
 
 
 def walk_for_grok_toml_mcp_configs(

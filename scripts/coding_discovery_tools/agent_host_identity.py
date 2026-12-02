@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import List, Mapping, Optional
 
 from .path_containment import is_within, owned_boundary
-from .utils import _is_scanning_users_own_home
+from .utils import _is_own_passwd_home
 
 #: What a switched or freshly installed Grok CLI reports as.
 GROK_CLI_TOOL_NAME = "Grok CLI"
@@ -103,18 +103,19 @@ def _grok_boundary(user_home, environ: Optional[Mapping[str, str]] = None) -> Op
 def grok_config_dir(user_home, environ: Optional[Mapping[str, str]] = None) -> Optional[Path]:
     """One user's Grok config directory, or None when it is not theirs.
 
-    Two rules, both needed. ``$GROK_HOME`` is read from the scanning process, so
-    it is honoured only on a genuine self-scan -- never for the other homes a
-    privileged scan walks, or every user would be credited with the scanner's
-    relocation. And it must resolve inside that user's own home: a report carries
-    only projects under the home it belongs to, so a directory outside it could
-    not be attributed to them anyway.
+    Two rules, both needed. ``$GROK_HOME`` describes the account this process
+    runs as, so it is honoured for that account's own home and ignored for the
+    other homes a privileged scan walks, which would otherwise all be credited
+    with the scanner's relocation; privilege alone is no reason to ignore it,
+    which only costs a privileged scan its own config. And it must resolve inside
+    that user's own home, because a report carries only projects under the home
+    it belongs to.
 
     Returned as the path a reader would recognise, not resolved, because that is
     what the report keys projects by. Resolve it for a containment boundary.
     """
     if environ is None:
-        environ = os.environ if _is_scanning_users_own_home(Path(user_home)) else {}
+        environ = os.environ if _is_own_passwd_home(Path(user_home)) else {}
     config_dir = grok_home(user_home, environ)
     return config_dir if owned_boundary(user_home, config_dir) else None
 

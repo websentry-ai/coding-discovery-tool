@@ -130,6 +130,7 @@ try:
     from .skill_folder_helpers import attach_skill_folders
     from .plugin_extraction_helpers import extract_claude_code_plugins, extract_cursor_plugins, build_plugin_install_path_lookup, extract_plugin_skills
     from .agent_host_identity import GROK_CLI_TOOL_NAME
+    from .toml_mcp_helpers import grok_disabled_cursor_cells
     from .path_containment import owned_boundary
     from .s3_uploader import compute_payload_hash
     from .shared_contents import has_repeated_texts
@@ -226,6 +227,7 @@ except ImportError:
     from scripts.coding_discovery_tools.skill_folder_helpers import attach_skill_folders
     from scripts.coding_discovery_tools.plugin_extraction_helpers import extract_claude_code_plugins, extract_cursor_plugins, build_plugin_install_path_lookup, extract_plugin_skills
     from scripts.coding_discovery_tools.agent_host_identity import GROK_CLI_TOOL_NAME
+    from scripts.coding_discovery_tools.toml_mcp_helpers import grok_disabled_cursor_cells
     from scripts.coding_discovery_tools.path_containment import owned_boundary
     from scripts.coding_discovery_tools.s3_uploader import compute_payload_hash
     from scripts.coding_discovery_tools.shared_contents import has_repeated_texts
@@ -1538,6 +1540,36 @@ class AIToolsDetector:
             )
 
         return projects_dict
+
+    def _live_cursor_compat_sources(self, rules_extractor, mcp_extractor):
+        """The Cursor sources still live under this device's ``[compat.cursor]``.
+
+        A cell set to ``false`` stops the CLI reading that source, so collecting
+        it anyway reports an artifact the tool ignores. The cells are read on a
+        self-scan only: they resolve from this process's environment first, and
+        one home's table cannot speak for the other homes a privileged scan walks.
+
+        ``mcps`` governs exactly the two files the MCP extractor reads. The rules
+        pass is coarser than the cells -- one undivided walk collects both the
+        ``rules`` directories and the ``agents`` named files -- so it goes only
+        when both are off, rather than hiding files the CLI still loads.
+        """
+        try:
+            home = Path.home()
+            if not _is_scanning_users_own_home(home):
+                return rules_extractor, mcp_extractor
+            disabled = grok_disabled_cursor_cells(home)
+        except Exception as e:
+            # Failing open: a source we cannot prove is off stays reported.
+            logger.debug(f"Could not read {GROK_CLI_TOOL_NAME} compat cells: {e}")
+            return rules_extractor, mcp_extractor
+        if "mcps" in disabled:
+            logger.info("  [compat.cursor] mcps is off: skipping Cursor MCP servers")
+            mcp_extractor = None
+        if "rules" in disabled and "agents" in disabled:
+            logger.info("  [compat.cursor] rules and agents are off: skipping Cursor rules")
+            rules_extractor = None
+        return rules_extractor, mcp_extractor
 
     def _merge_grok_cli_native_mcp(self, projects_dict: Dict[str, Dict]) -> None:
         """Add the Grok CLI's own MCP servers to a report built from Cursor's files.
@@ -3770,10 +3802,16 @@ class AIToolsDetector:
                 )
 
         elif tool_name.lower() == "cursor cli":
+            rules_extractor = self._cursor_cli_rules_extractor
+            mcp_extractor = self._cursor_cli_mcp_extractor
+            if _is_grok_cli(tool):
+                rules_extractor, mcp_extractor = self._live_cursor_compat_sources(
+                    rules_extractor, mcp_extractor
+                )
             projects_dict = self._process_tool_with_rules_and_mcp(
                 tool,
-                self._cursor_cli_rules_extractor,
-                self._cursor_cli_mcp_extractor,
+                rules_extractor,
+                mcp_extractor,
                 self.extract_all_cursor_cli_rules
             )
 

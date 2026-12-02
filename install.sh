@@ -51,7 +51,13 @@ resolve_branch() {
 }
 BRANCH="$(resolve_branch "$@")"
 
-TEMP_DIR=$(mktemp -d 2>/dev/null || mktemp -d -t 'coding-discovery-tool')
+# A macOS root run hands memory Fix It to a helper that runs this code as each scanned user,
+# and root's own temp folder is root-only. Readable, not writable: only root can change it.
+TEMP_DIR=""
+if [ "$(id -u)" = "0" ] && [ "$(uname -s)" = "Darwin" ]; then
+    TEMP_DIR=$(mktemp -d /tmp/coding-discovery-tool.XXXXXX 2>/dev/null) && chmod 755 "$TEMP_DIR" || TEMP_DIR=""
+fi
+[ -n "$TEMP_DIR" ] || TEMP_DIR=$(mktemp -d 2>/dev/null || mktemp -d -t 'coding-discovery-tool')
 
 # ==============================================================================
 # OUTPUT COLORS

@@ -253,6 +253,8 @@ main() {
     # folder is still root-only, so nothing is writable once it opens. A failure costs only Fix It.
     [ -z "$SHARED_CODE" ] || { chmod -R go-w "$TEMP_DIR" && chmod -R a+rX "$TEMP_DIR"; } \
         || print_warning "Could not open the scanner code for reading; memory Fix It is unavailable this run"
+    # Python would otherwise add __pycache__ folders under root's umask to the now-open tree.
+    [ -z "$SHARED_CODE" ] || export PYTHONDONTWRITEBYTECODE=1
 
     # Change to repository root directory
     cd "$TEMP_DIR"

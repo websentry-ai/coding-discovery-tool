@@ -51,7 +51,14 @@ resolve_branch() {
 }
 BRANCH="$(resolve_branch "$@")"
 
-TEMP_DIR=$(mktemp -d 2>/dev/null || mktemp -d -t 'coding-discovery-tool')
+# A macOS root run hands memory Fix It to a helper that runs this code as each scanned user,
+# and root's own temp folder is root-only. main() opens the code for reading once downloaded.
+TEMP_DIR=""
+SHARED_CODE=""
+if [ "$(id -u)" = "0" ] && [ "$(uname -s)" = "Darwin" ]; then
+    TEMP_DIR=$(mktemp -d /tmp/coding-discovery-tool.XXXXXX 2>/dev/null) && SHARED_CODE=1
+fi
+[ -n "$TEMP_DIR" ] || TEMP_DIR=$(mktemp -d 2>/dev/null || mktemp -d -t 'coding-discovery-tool')
 
 # ==============================================================================
 # OUTPUT COLORS
@@ -242,6 +249,12 @@ main() {
     # Check dependencies (silently)
     check_python
     download_repo
+    # Readable by every user and writable only by root, whatever root's umask. Write is dropped while the
+    # folder is still root-only, so nothing is writable once it opens. A failure costs only Fix It.
+    [ -z "$SHARED_CODE" ] || { chmod -R go-w "$TEMP_DIR" && chmod -R a+rX "$TEMP_DIR"; } \
+        || print_warning "Could not open the scanner code for reading; memory Fix It is unavailable this run"
+    # Python would otherwise add __pycache__ folders under root's umask to the now-open tree.
+    [ -z "$SHARED_CODE" ] || export PYTHONDONTWRITEBYTECODE=1
 
     # Change to repository root directory
     cd "$TEMP_DIR"

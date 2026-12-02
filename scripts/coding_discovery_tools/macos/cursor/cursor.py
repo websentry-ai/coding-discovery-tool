@@ -19,12 +19,24 @@ logger = logging.getLogger(__name__)
 class MacOSCursorDetector(BaseToolDetector):
     """Cursor IDE detector for macOS systems."""
 
+    # Cursor ships as Grok Build.app since the rebrand; older installs keep the
+    # original bundle, so both names are accepted. The rebranded bundle is the one
+    # a current build runs from, so it answers first and a leftover is the fallback.
     DEFAULT_APP_PATH = Path("/Applications/Cursor.app")
+    REBRANDED_APP_PATH = Path("/Applications/Grok Build.app")
 
     @property
     def tool_name(self) -> str:
-        """Return the name of the tool being detected."""
+        """The stable identifier: registration, dispatch and fixtures key on it."""
         return "Cursor"
+
+    def reported_name(self, app_path) -> str:
+        """The brand the installed bundle actually ships under.
+
+        An un-updated install keeps working as Cursor, so it is reported as
+        Cursor; only the renamed bundle is Grok Build.
+        """
+        return "Grok Build" if app_path.name == self.REBRANDED_APP_PATH.name else "Cursor"
 
     def detect(self) -> Optional[Dict]:
         """
@@ -38,15 +50,19 @@ class MacOSCursorDetector(BaseToolDetector):
             return None
 
         return {
-            "name": self.tool_name,
+            "name": self.reported_name(app_path),
             "version": self.get_version(app_path),
             "install_path": str(app_path)
         }
 
     def _resolve_app_path(self) -> Optional[Path]:
-        """The installed bundle: machine-wide, else the scanned user's own."""
+        """The installed bundle, rebranded name first, then machine-wide before the
+        scanned user's own. An in-place update can leave the old bundle behind, so
+        brand outranks scope here: a leftover must not answer for a live install."""
         user_home = getattr(self, 'user_home', None)
-        for candidate in macos_app_candidates(self.DEFAULT_APP_PATH, user_home):
+        candidates = (macos_app_candidates(self.REBRANDED_APP_PATH, user_home)
+                      + macos_app_candidates(self.DEFAULT_APP_PATH, user_home))
+        for candidate in candidates:
             try:
                 if candidate.exists():
                     return candidate

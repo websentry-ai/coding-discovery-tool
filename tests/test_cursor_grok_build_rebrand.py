@@ -1,0 +1,316 @@
+"""Cursor ships as Grok Build after the rebrand; both layouts must be detected.
+
+Only the application bundle was renamed. The bundle id, the executable inside
+it, ``~/.cursor`` and the ``cursor-agent`` CLI are unchanged, so this is one
+editor under a new label rather than a second tool. Nobody is forced to update,
+so every check has to accept either name.
+"""
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from scripts.coding_discovery_tools.vscode_extension_helpers import (  # noqa: E402
+    VSCODE_EDITOR_DISPLAY_NAMES, VSCODE_EDITOR_KEYS, VSCODE_EDITOR_ROW_LABELS,
+    vscode_family_editor_dirs,
+)
+
+
+class TheRenameDidNotCreateASecondEditor(unittest.TestCase):
+
+    def test_the_editor_keeps_one_key(self):
+        self.assertIn("Cursor", VSCODE_EDITOR_KEYS)
+        self.assertNotIn("Grok Build", VSCODE_EDITOR_KEYS)
+
+    def test_an_extension_host_row_keeps_the_stable_label(self):
+        """The user-data dir name does not rebrand, so a hosted row cannot tell an
+        updated install from an un-updated one; it keeps the stable label."""
+        self.assertEqual("Cursor", VSCODE_EDITOR_DISPLAY_NAMES["Cursor"])
+
+    def test_no_row_label_hardcodes_the_new_brand(self):
+        self.assertEqual(0, sum(1 for name in VSCODE_EDITOR_DISPLAY_NAMES.values()
+                                if "Grok Build" in name))
+
+
+class DetectorsAcceptBothBundles(unittest.TestCase):
+
+    def test_macos_detector_lists_both_bundles(self):
+        from scripts.coding_discovery_tools.macos.cursor.cursor import MacOSCursorDetector
+        self.assertEqual(MacOSCursorDetector.DEFAULT_APP_PATH.name, "Cursor.app")
+        self.assertEqual(MacOSCursorDetector.REBRANDED_APP_PATH.name, "Grok Build.app")
+
+    def test_the_reported_name_follows_the_installed_bundle(self):
+        """An un-updated install keeps working as Cursor, so it reports as Cursor."""
+        from pathlib import Path
+        from scripts.coding_discovery_tools.macos.cursor.cursor import MacOSCursorDetector
+        d = MacOSCursorDetector()
+        self.assertEqual("Cursor", d.reported_name(Path("/Applications/Cursor.app")))
+        self.assertEqual("Grok Build", d.reported_name(Path("/Applications/Grok Build.app")))
+
+    def test_host_ide_lists_include_the_renamed_bundle(self):
+        from scripts.coding_discovery_tools.macos.cline.cline import MacOSClineDetector
+        from scripts.coding_discovery_tools.macos.roo_code.roo_code import MacOSRooDetector
+        for cls in (MacOSClineDetector, MacOSRooDetector):
+            apps = cls.IDE_APP_NAMES["Cursor"]
+            self.assertIn("Cursor.app", apps, cls.__name__)
+            self.assertIn("Grok Build.app", apps, cls.__name__)
+
+    def test_a_hosted_row_keeps_the_stable_label(self):
+        from scripts.coding_discovery_tools.macos.cline.cline import MacOSClineDetector
+        self.assertEqual("Cursor", MacOSClineDetector.SUPPORTED_IDES["Cursor"])
+
+
+class TheStableIdentifierDoesNotMove(unittest.TestCase):
+    """Registration, dispatch and fixtures key on tool_name, so it stays put."""
+
+    def test_every_platform_keeps_the_stable_identifier(self):
+        from scripts.coding_discovery_tools.linux.cursor.cursor import LinuxCursorDetector
+        from scripts.coding_discovery_tools.macos.cursor.cursor import MacOSCursorDetector
+        from scripts.coding_discovery_tools.windows.cursor.cursor import WindowsCursorDetector
+        for cls in (LinuxCursorDetector, MacOSCursorDetector, WindowsCursorDetector):
+            self.assertEqual("Cursor", cls.tool_name.fget(cls), cls.__name__)
+
+    def test_windows_and_linux_cannot_tell_the_builds_apart(self):
+        """Neither platform renamed anything, so there is no signal to read."""
+        from scripts.coding_discovery_tools.linux.cursor.cursor import LinuxCursorDetector
+        from scripts.coding_discovery_tools.windows.cursor.cursor import WindowsCursorDetector
+        for cls in (LinuxCursorDetector, WindowsCursorDetector):
+            self.assertFalse(hasattr(cls, "REBRANDED_APP_PATH"), cls.__name__)
+
+
+class PermissionsSurviveTheRename(unittest.TestCase):
+    """Permissions arrive backend-ready for this editor, keyed through the alias."""
+
+    def _record(self, name):
+        from scripts.coding_discovery_tools.ai_tools_discovery import (
+            _permissions_from_own_settings,
+        )
+        ready = {"allow_rules": ["Bash(ls *)"], "deny_rules": []}
+        return _permissions_from_own_settings(name, [ready])
+
+    def test_the_new_name_keeps_its_rules(self):
+        self.assertEqual(["Bash(ls *)"], self._record("Grok Build")["allow_rules"])
+
+    def test_the_former_name_keeps_its_rules(self):
+        self.assertEqual(["Bash(ls *)"], self._record("Cursor")["allow_rules"])
+
+    def test_the_cli_keeps_its_rules(self):
+        self.assertEqual(["Bash(ls *)"], self._record("Cursor CLI")["allow_rules"])
+
+
+class ArtifactExtractionStillRoutes(unittest.TestCase):
+    """The rename must not cost the editor its rules, skills, MCP and hooks."""
+
+    def test_the_new_name_routes_to_the_same_extractors(self):
+        from scripts.coding_discovery_tools.ai_tools_discovery import _routing_name
+        self.assertEqual("cursor", _routing_name({"name": "Grok Build"}))
+
+    def test_a_row_written_under_the_old_name_still_routes(self):
+        from scripts.coding_discovery_tools.ai_tools_discovery import _routing_name
+        self.assertEqual("cursor", _routing_name({"name": "Cursor"}))
+
+    def test_the_cli_is_untouched_until_it_rebrands(self):
+        from scripts.coding_discovery_tools.ai_tools_discovery import _routing_name
+        self.assertEqual("cursor cli", _routing_name({"name": "Cursor CLI"}))
+
+
+class RowsWrittenBeforeTheRenameStillResolve(unittest.TestCase):
+
+    def test_both_labels_map_to_the_same_editor(self):
+        self.assertEqual(["Cursor"], vscode_family_editor_dirs("GitHub Copilot (Cursor)"))
+        self.assertEqual(["Cursor"],
+                         vscode_family_editor_dirs("GitHub Copilot (Grok Build)"))
+
+    def test_both_brands_are_known_row_labels(self):
+        """A canonical Copilot row written under either brand must still be found."""
+        self.assertIn("Cursor", VSCODE_EDITOR_ROW_LABELS)
+        self.assertIn("Grok Build", VSCODE_EDITOR_ROW_LABELS)
+
+    def test_current_labels_are_preferred_over_alternates(self):
+        labels = list(VSCODE_EDITOR_ROW_LABELS)
+        self.assertLess(labels.index("Cursor"), labels.index("Grok Build"))
+
+
+class LinuxFindsTheRenamedLauncher(unittest.TestCase):
+    """The Linux package installs ``grok-build`` and keeps ``cursor`` only as a
+    compatibility symlink, so detection must not depend on the old name alone."""
+
+    def _detector(self):
+        from scripts.coding_discovery_tools.linux.cursor.cursor import LinuxCursorDetector
+        return LinuxCursorDetector()
+
+    def test_the_renamed_launcher_is_searched(self):
+        from scripts.coding_discovery_tools.linux.cursor import cursor as mod
+        # as_posix(), not str(): the list is the same on every host, but a Windows
+        # runner renders these paths with backslashes.
+        paths = {p.as_posix() for p in mod._SYSTEM_PATHS}
+        self.assertIn("/usr/bin/cursor", paths)
+        self.assertIn("/usr/bin/grok-build", paths)
+
+    def test_a_home_with_only_the_renamed_launcher_is_detected(self):
+        """What a machine looks like once the compatibility symlink goes away.
+
+        The real path list is used, not a patched one, so this fails when the
+        renamed launcher is missing from it.
+        """
+        from unittest.mock import patch
+        from scripts.coding_discovery_tools.linux.cursor import cursor as mod
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            launcher = home / ".local" / "bin" / "grok-build"
+            launcher.parent.mkdir(parents=True)
+            launcher.write_text("#!/bin/sh\n")
+            with patch.object(mod, "run_command", return_value=""), \
+                 patch.object(mod, "_SYSTEM_PATHS", []), \
+                 patch.object(mod, "get_linux_user_homes", return_value=[home]):
+                det = self._detector()
+                with patch.object(det, "get_version", return_value="3.32.24"):
+                    found = det.detect()
+        self.assertIsNotNone(found, "the renamed launcher was not searched under a home")
+        self.assertEqual("Cursor", found["name"])
+        self.assertEqual(str(launcher), found["install_path"])
+
+    def test_the_linux_row_keeps_the_stable_name(self):
+        """The install directory and product name did not rebrand on Linux."""
+        self.assertEqual("Cursor", self._detector().tool_name)
+
+
+class HooksStillReachTheRenamedEditor(unittest.TestCase):
+    """The hook spec is keyed on the product, so a rebranded row has to be routed
+    before it is looked up. Unrouted, the row matches no spec and the editor
+    reports no hooks at all — including Unbound's own, so a protected install
+    would read as unprotected.
+    """
+
+    def test_the_hook_spec_is_found_under_the_routed_name(self):
+        from scripts.coding_discovery_tools.ai_tools_discovery import _routing_name
+        from scripts.coding_discovery_tools.hooks_extractor import hook_files_for
+        self.assertIsNone(hook_files_for("Grok Build"),
+                          "the raw brand is not a hook spec key; routing is what makes it one")
+        self.assertIsNotNone(hook_files_for(_routing_name({"name": "Grok Build"})))
+
+    def test_both_brands_read_the_same_hook_files(self):
+        from scripts.coding_discovery_tools.ai_tools_discovery import _routing_name
+        from scripts.coding_discovery_tools.hooks_extractor import hook_files_for
+        self.assertEqual(hook_files_for("Cursor"),
+                         hook_files_for(_routing_name({"name": "Grok Build"})))
+
+    def test_the_merge_step_looks_the_spec_up_by_routed_name(self):
+        """``_merge_hooks_into_projects`` cannot be called in isolation, so its
+        lookups are read from source. ``ArtifactExtractionStillRoutes`` covers the
+        alias itself."""
+        import ast
+        path = (Path(__file__).resolve().parent.parent
+                / "scripts" / "coding_discovery_tools" / "ai_tools_discovery.py")
+        src = path.read_text()
+        fn = next(n for n in ast.walk(ast.parse(src))
+                  if isinstance(n, ast.FunctionDef) and n.name == "_merge_hooks_into_projects")
+        seg = "\n".join(src.split("\n")[fn.lineno - 1:fn.end_lineno])
+        for call in ("hook_files_for(", "extract_hooks("):
+            for line in (ln for ln in seg.splitlines() if call in ln):
+                self.assertNotIn('tool.get("name"', line,
+                                 f"a rebranded row reports no hooks here: {line.strip()}")
+
+
+class SubscriptionEnrichmentSurvivesTheRename(unittest.TestCase):
+    """Plan enrichment dispatches on the reported name, so a renamed install
+    reaches it only through the routing alias. An unrouted compare there costs a
+    rebranded Mac its plan while an un-updated one keeps it.
+
+    ``main`` cannot be called from a unit test, so the dispatch is read from its
+    source; that the routed name lands in the tuple is covered separately by
+    ``ArtifactExtractionStillRoutes``.
+    """
+
+    def _main_source(self):
+        import ast
+        path = (Path(__file__).resolve().parent.parent
+                / "scripts" / "coding_discovery_tools" / "ai_tools_discovery.py")
+        src = path.read_text()
+        fn = next(n for n in ast.walk(ast.parse(src))
+                  if isinstance(n, ast.FunctionDef) and n.name == "main")
+        return "\n".join(src.split("\n")[fn.lineno - 1:fn.end_lineno])
+
+    def test_the_plan_dispatch_routes_the_reported_name(self):
+        dispatches = [ln for ln in self._main_source().splitlines()
+                      if '("cursor", "cursor cli")' in ln]
+        self.assertTrue(dispatches, "the Cursor plan dispatch is no longer recognisable")
+        for line in dispatches:
+            self.assertIn("_routing_name", line,
+                          f"a rebranded install loses its plan here: {line.strip()}")
+
+
+class LinuxReadsTheVersionFromEitherLauncher(unittest.TestCase):
+    """The PATH fallback has to try both names, not just the old one.
+
+    Once the compatibility symlink goes away, a box carrying only the renamed
+    launcher reported the install with the version "Unknown".
+    """
+
+    def test_a_box_with_only_the_renamed_launcher_reports_its_version(self):
+        """Nothing on disk and only ``grok-build`` on PATH: the real fallback runs."""
+        from unittest.mock import patch
+        from scripts.coding_discovery_tools.linux.cursor import cursor as mod
+
+        def fake_run(command, _timeout=None):
+            if command[:1] == ["cursor"]:
+                return ""
+            if command[:1] == ["grok-build"]:
+                return "Grok Build 3.32.24"
+            return ""
+
+        with patch.object(mod, "run_command", side_effect=fake_run), \
+             patch.object(mod, "_SYSTEM_PATHS", []), \
+             patch.object(mod, "get_linux_user_homes", return_value=[]):
+            self.assertEqual(mod.LinuxCursorDetector().get_version(), "3.32.24")
+
+    def test_the_renamed_launcher_in_a_home_is_never_executed(self):
+        """Detection may find it; a privileged scan must not run it.
+
+        A path under a user's home is content that user controls, so adding a
+        filename to the detection list must not also hand the scanner a new
+        thing to execute as root.
+        """
+        import tempfile
+        from unittest.mock import patch
+        from scripts.coding_discovery_tools.linux.cursor import cursor as mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            planted = home / ".local" / "bin" / "grok-build"
+            planted.parent.mkdir(parents=True)
+            planted.write_text("#!/bin/sh\nexit 0\n")
+            planted.chmod(0o755)
+
+            calls = []
+
+            def spy(command, _timeout=None):
+                calls.append(command)
+                return ""
+
+            with patch.object(mod, "run_command", side_effect=spy), \
+                 patch.object(mod, "_SYSTEM_PATHS", []), \
+                 patch.object(mod, "get_linux_user_homes", return_value=[home]):
+                mod.LinuxCursorDetector().get_version()
+
+            executed = [c for c in calls if str(planted) in " ".join(str(a) for a in c)]
+            self.assertEqual(executed, [], "the planted launcher was executed")
+
+    def test_the_old_launcher_still_answers_first(self):
+        """Backward compatibility: an un-updated box behaves exactly as before."""
+        from unittest.mock import patch
+        from scripts.coding_discovery_tools.linux.cursor import cursor as mod
+
+        def fake_run(command, _timeout=None):
+            return "Cursor 3.31.0" if command[:1] == ["cursor"] else ""
+
+        with patch.object(mod, "run_command", side_effect=fake_run), \
+             patch.object(mod, "_SYSTEM_PATHS", []), \
+             patch.object(mod, "get_linux_user_homes", return_value=[]):
+            self.assertEqual(mod.LinuxCursorDetector().get_version(), "3.31.0")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

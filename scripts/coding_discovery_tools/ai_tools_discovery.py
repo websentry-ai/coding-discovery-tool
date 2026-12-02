@@ -125,7 +125,7 @@ try:
     from .user_tool_detector import detect_tool_for_user, find_claude_binary_for_user
     from .install_path_version import (
         is_self_updating, is_unknown_version, newest_version, runtime_version, version_from_install_path)
-    from .vscode_extension_helpers import VSCODE_EDITOR_DISPLAY_NAMES
+    from .vscode_extension_helpers import VSCODE_EDITOR_DISPLAY_NAMES, VSCODE_EDITOR_ROW_LABELS
     from .skill_folder_helpers import attach_skill_folders
     from .plugin_extraction_helpers import extract_claude_code_plugins, extract_cursor_plugins, build_plugin_install_path_lookup, extract_plugin_skills
     from .path_containment import owned_boundary
@@ -219,7 +219,7 @@ except ImportError:
     from scripts.coding_discovery_tools.user_tool_detector import detect_tool_for_user, find_claude_binary_for_user
     from scripts.coding_discovery_tools.install_path_version import (
         is_self_updating, is_unknown_version, newest_version, runtime_version, version_from_install_path)
-    from scripts.coding_discovery_tools.vscode_extension_helpers import VSCODE_EDITOR_DISPLAY_NAMES
+    from scripts.coding_discovery_tools.vscode_extension_helpers import VSCODE_EDITOR_DISPLAY_NAMES, VSCODE_EDITOR_ROW_LABELS
     from scripts.coding_discovery_tools.skill_folder_helpers import attach_skill_folders
     from scripts.coding_discovery_tools.plugin_extraction_helpers import extract_claude_code_plugins, extract_cursor_plugins, build_plugin_install_path_lookup, extract_plugin_skills
     from scripts.coding_discovery_tools.path_containment import owned_boundary
@@ -257,7 +257,7 @@ _METRIC_NAME_ILLEGAL = re.compile(r"[^a-zA-Z0-9_.\-]")
 # Artifact extraction routes on the reported name. The editor ships as Devin
 # Desktop since the rebrand, but its rules, skills and MCP still key on the
 # original name, so route the new one to it.
-_ROUTING_ALIASES = {"devin desktop": "windsurf"}
+_ROUTING_ALIASES = {"devin desktop": "windsurf", "grok build": "cursor"}
 
 
 def _assign_detector_group(detector, tool_info) -> None:
@@ -402,7 +402,7 @@ def _permissions_from_own_settings(tool_name: Optional[str], own_settings: List[
     if not own_settings:
         return None
     try:
-        if (tool_name or "").lower() in ("cursor", "cursor cli"):
+        if _routing_name({"name": tool_name}) in ("cursor", "cursor cli"):
             return own_settings[0]  # already backend-ready, highest precedence first
         return transform_settings_to_backend_format(own_settings)
     except Exception as e:
@@ -2313,10 +2313,12 @@ class AIToolsDetector:
             path = Path(record.get("settings_path", "")) if isinstance(record, dict) else Path()
             if path.parent.name == ".claude" and path.name in ("settings.json", "settings.local.json"):
                 project_paths.add(str(path.parent.parent))
-        if hook_files_for(tool.get("name", "")) is None:
+        # Routed: the hook spec is keyed on the product, and a rebranded row would
+        # otherwise match no spec and report no hooks at all.
+        if hook_files_for(routing) is None:
             return  # this product reads no hook files; skip the home scan
         homes = _scan_user_homes()
-        hooks_by_project = extract_hooks(tool.get("name", ""), homes, project_paths)
+        hooks_by_project = extract_hooks(routing, homes, project_paths)
         plist_hooks = [hook for record in tool.get("_settings") or []
                        if isinstance(record, dict) and record.get("scope") == "managed_plist"
                        for hook in hooks_from_settings((record.get("raw_settings") or {}).get("hooks"),
@@ -2802,7 +2804,7 @@ class AIToolsDetector:
         enriched (the IDE branch in process_single_tool reads this). None when
         neither is present."""
         detected_lower = {t.get("name", "").lower() for t in tools}
-        for editor in (name.lower() for name in VSCODE_EDITOR_DISPLAY_NAMES.values()):
+        for editor in (name.lower() for name in VSCODE_EDITOR_ROW_LABELS):
             for label in (f"github copilot chat ({editor})", f"github copilot ({editor})"):
                 if label in detected_lower:
                     self._canonical_vscode_copilot = label
@@ -4706,8 +4708,9 @@ def main():
                             except (PermissionError, OSError) as e:
                                 logger.warning(f"    Could not detect plan for {user_name}: {e}")
 
-                        # Detect subscription plan for Cursor / Cursor CLI
-                        if tool_name.lower() in ("cursor", "cursor cli"):
+                        # Detect subscription plan for Cursor / Cursor CLI. Routed, so
+                        # a rebranded install still gets its plan.
+                        if _routing_name(tool) in ("cursor", "cursor cli"):
                             try:
                                 with time_step("detect_subscriptions", "process"):
                                     subscription = get_cursor_subscription_type(user_home)

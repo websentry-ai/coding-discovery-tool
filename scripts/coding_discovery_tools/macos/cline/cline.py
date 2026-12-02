@@ -52,7 +52,7 @@ class MacOSClineDetector(BaseToolDetector):
     # Application names for each IDE
     IDE_APP_NAMES = {
         "Code": ["Code.app", "Visual Studio Code.app"],
-        "Cursor": ["Cursor.app"],
+        "Cursor": ["Cursor.app", "Grok Build.app"],
         "Windsurf": ["Windsurf.app", "Devin.app"],
         "Antigravity": ["Antigravity.app"],
     }

@@ -433,7 +433,9 @@ def isolation_problems(machine: FakeMachine, admin: dict, user_scans: dict) -> l
 # Each tool here must report permissions for every user with data, in both scan modes.
 PERMISSION_TOOLS = ("Claude Code", "Cursor", "Cursor CLI")
 # Fixture tool -> the report names its data may arrive under.
-REPORT_NAMES = {"GitHub Copilot": ("GitHub Copilot", "GitHub Copilot Chat (VS Code)")}
+REPORT_NAMES = {"GitHub Copilot": ("GitHub Copilot", "GitHub Copilot Chat (VS Code)"),
+                # The editor reports the brand its installed bundle ships under.
+                "Cursor": ("Cursor", "Grok Build")}
 
 
 class _AdminScanChecks:

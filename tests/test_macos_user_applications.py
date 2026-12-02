@@ -66,6 +66,7 @@ class TestCursorUserApplications(_UserApplicationsCase):
     def _detect(self):
         with patch(f"{_MH}.MACHINE_APPS_DIR", self.machine_apps), \
              patch.object(self.detector, "DEFAULT_APP_PATH", self.machine_apps / "Cursor.app"), \
+             patch.object(self.detector, "REBRANDED_APP_PATH", self.machine_apps / "Grok Build.app"), \
              patch.object(self.mod, "run_command", return_value="1.7.0"):
             return self.detector.detect()
 
@@ -83,6 +84,22 @@ class TestCursorUserApplications(_UserApplicationsCase):
 
     def test_absent_everywhere_still_none(self):
         self.assertIsNone(self._detect())
+
+    def test_rebranded_bundle_detected(self):
+        """An updated machine ships Grok Build.app and no Cursor.app."""
+        app = self._bundle(self.machine_apps, "Grok Build.app")
+        self.assertEqual(str(app), self._detect()["install_path"])
+
+    def test_the_rebranded_bundle_wins_when_both_exist(self):
+        """A migrated machine reports the bundle the installed build runs from."""
+        self._bundle(self.machine_apps, "Cursor.app")
+        live = self._bundle(self.machine_apps, "Grok Build.app")
+        self.assertEqual(str(live), self._detect()["install_path"])
+
+    def test_legacy_bundle_still_detected(self):
+        """Nobody is forced to update, so the old bundle must keep working."""
+        app = self._bundle(self.machine_apps, "Cursor.app")
+        self.assertEqual(str(app), self._detect()["install_path"])
 
     def test_bundle_resolved_once_so_version_matches_path(self):
         """detect() hands its resolved bundle to get_version()."""
@@ -104,6 +121,7 @@ class TestWindsurfUserApplications(_UserApplicationsCase):
     def _detect(self):
         with patch(f"{_MH}.MACHINE_APPS_DIR", self.machine_apps), \
              patch.object(self.detector, "DEFAULT_APP_PATH", self.machine_apps / "Windsurf.app"), \
+             patch.object(self.detector, "REBRANDED_APP_PATH", self.machine_apps / "Devin.app"), \
              patch.object(self.mod, "run_command", return_value="1.2.3"):
             return self.detector.detect()
 

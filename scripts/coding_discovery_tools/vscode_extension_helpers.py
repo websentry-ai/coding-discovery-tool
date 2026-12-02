@@ -50,13 +50,18 @@ VSCODE_EDITOR_DISPLAY_NAMES = {
     "Antigravity": "Antigravity",
 }
 
-# Names an editor used to ship under. A row written before the rename still reads
-# "(Windsurf)", and it has to resolve to the same editor as one written after it.
-_FORMER_DISPLAY_NAMES = {"Windsurf": "Windsurf"}
+# Other brands a row for the same editor can carry: a name it used to ship under,
+# or the one a rebranded install shows. A row reading "(Windsurf)" or "(Grok
+# Build)" has to resolve to the same editor as one written with the current label.
+_ALTERNATE_DISPLAY_NAMES = {"Windsurf": "Windsurf", "Cursor": "Grok Build"}
+
+# Labels a Copilot row can carry: the current label first so a live name wins.
+VSCODE_EDITOR_ROW_LABELS = tuple(dict.fromkeys(
+    list(VSCODE_EDITOR_DISPLAY_NAMES.values()) + list(_ALTERNATE_DISPLAY_NAMES.values())))
 
 _EDITOR_KEY_BY_DISPLAY = {
     display.lower(): key
-    for mapping in (VSCODE_EDITOR_DISPLAY_NAMES, _FORMER_DISPLAY_NAMES)
+    for mapping in (VSCODE_EDITOR_DISPLAY_NAMES, _ALTERNATE_DISPLAY_NAMES)
     for key, display in mapping.items()
 }
 _ROW_EDITOR_SUFFIX = re.compile(r"\(([^)]+)\)\s*$")

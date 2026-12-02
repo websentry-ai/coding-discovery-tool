@@ -249,8 +249,9 @@ main() {
     # Check dependencies (silently)
     check_python
     download_repo
-    # Readable by every user and writable only by root, whatever root's umask. A failure costs only Fix It.
-    [ -z "$SHARED_CODE" ] || chmod -R a+rX,go-w "$TEMP_DIR" \
+    # Readable by every user and writable only by root, whatever root's umask. Write is dropped while the
+    # folder is still root-only, so nothing is writable once it opens. A failure costs only Fix It.
+    [ -z "$SHARED_CODE" ] || { chmod -R go-w "$TEMP_DIR" && chmod -R a+rX "$TEMP_DIR"; } \
         || print_warning "Could not open the scanner code for reading; memory Fix It is unavailable this run"
 
     # Change to repository root directory

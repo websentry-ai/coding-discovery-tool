@@ -7,7 +7,6 @@ independent source the CLI reads through ``[compat.cursor]``; the Cursor CLI
 extractor collects that one.
 """
 
-import logging
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -27,7 +26,6 @@ from ...toml_mcp_helpers import (
     walk_for_grok_toml_mcp_configs,
 )
 
-logger = logging.getLogger(__name__)
 
 
 class MacOSGrokCliMCPConfigExtractor(BaseMCPConfigExtractor):

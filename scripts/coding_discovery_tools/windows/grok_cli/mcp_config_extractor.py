@@ -5,7 +5,6 @@ native one is read here. The native root is ``%USERPROFILE%\.grok`` unless
 ``$GROK_HOME`` moves it.
 """
 
-import logging
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -25,7 +24,6 @@ from ...windows_extraction_helpers import (
     should_skip_path,
 )
 
-logger = logging.getLogger(__name__)
 
 
 class WindowsGrokCliMCPConfigExtractor(BaseMCPConfigExtractor):

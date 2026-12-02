@@ -7,7 +7,8 @@ from typing import Dict, List, Optional
 from ...coding_tool_base import BaseToolDetector
 from ...constants import VERSION_TIMEOUT
 from ...cursor_brand import cursor_brand_for_version
-from ...utils import install_from_lookup, run_command, extract_version_number
+from ...utils import (install_from_lookup, run_command, extract_version_number,
+                      _is_scanning_users_own_home)
 from ...linux_extraction_helpers import get_linux_user_homes
 
 logger = logging.getLogger(__name__)
@@ -117,13 +118,18 @@ class LinuxCursorDetector(BaseToolDetector):
                 except Exception:
                     continue
 
-        for name in _BINARY_NAMES:
-            try:
-                out = run_command([name, "--version"], VERSION_TIMEOUT)
-                if out:
-                    return extract_version_number(out)
-            except Exception:
-                continue
+        # A bare name resolves through PATH, which the invoking user controls,
+        # and the exec guard only inspects absolute paths -- so a privileged scan
+        # would run whatever it found there. Self-scans only, the same gate the
+        # other detector PATH fallbacks use.
+        if _is_scanning_users_own_home(getattr(self, "user_home", None) or Path.home()):
+            for name in _BINARY_NAMES:
+                try:
+                    out = run_command([name, "--version"], VERSION_TIMEOUT)
+                    if out:
+                        return extract_version_number(out)
+                except Exception:
+                    continue
         return None
 
     def extract_all_cursor_rules(self) -> List[Dict]:

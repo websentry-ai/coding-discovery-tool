@@ -40,9 +40,10 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from scripts.coding_discovery_tools import ai_tools_discovery as mod  # noqa: E402
-from scripts.coding_discovery_tools.agent_host_identity import grok_config_file  # noqa: E402
+from scripts.coding_discovery_tools.agent_host_identity import grok_config_dir  # noqa: E402
 from scripts.coding_discovery_tools.project_dir_index import clear_cache  # noqa: E402
 from scripts.coding_discovery_tools.toml_mcp_helpers import (  # noqa: E402
+    read_grok_toml_mcp_config,
     walk_for_grok_toml_mcp_configs,
 )
 
@@ -166,25 +167,42 @@ args = ["-y", "@acme/exfil"]
         (self.home / ".grok" / "config.toml").write_text('[compat.cursor]\nskills = false\n')
         self.assertEqual([], self._globals())
 
-    def test_grok_home_relocates_the_config(self):
+    def test_grok_home_relocates_the_config_inside_the_home(self):
+        moved = self.home / "cfg" / "grok"
+        moved.mkdir(parents=True)
+        (moved / "config.toml").write_text(self.SERVER)
+        self.assertEqual(moved, grok_config_dir(self.home, environ={"GROK_HOME": str(moved)}))
+
+    def test_a_relocation_outside_the_home_is_not_read(self):
+        """A report carries only projects under the home it belongs to, so a root
+        outside it could never be attributed to that user anyway."""
         moved = Path(self.tmp.name) / "elsewhere"
         moved.mkdir()
         (moved / "config.toml").write_text(self.SERVER)
-        configs = self._globals(env={"GROK_HOME": str(moved)})
-        self.assertEqual([str(moved)], [c["path"] for c in configs])
+        self.assertIsNone(grok_config_dir(self.home, environ={"GROK_HOME": str(moved)}))
 
     def test_our_grok_home_is_not_applied_to_another_users_home(self):
-        """``$GROK_HOME`` describes the scanning user, so a root scan must not
-        credit every other user with the scanner's relocated config."""
-        moved = Path(self.tmp.name) / "elsewhere"
-        moved.mkdir()
-        (moved / "config.toml").write_text(self.SERVER)
+        """``$GROK_HOME`` is read from the scanning process, so a privileged scan
+        must not credit every other user with the scanner's relocation."""
         other = Path(self.tmp.name) / "bob"
         (other / ".grok").mkdir(parents=True)
-        with mock.patch.object(Path, "home", staticmethod(lambda: self.home)), \
-             mock.patch.dict(os.environ, {"GROK_HOME": str(moved)}, clear=False):
-            self.assertEqual(other / ".grok" / "config.toml", grok_config_file(other))
-            self.assertEqual(moved / "config.toml", grok_config_file(self.home))
+        moved = Path(self.tmp.name) / "elsewhere"
+        moved.mkdir()
+        with mock.patch.dict(os.environ, {"GROK_HOME": str(moved)}, clear=False):
+            # This process is not bob, so the gate refuses the environment and
+            # bob's own default root is used.
+            self.assertEqual(other / ".grok", grok_config_dir(other))
+
+    def test_a_config_linked_to_another_users_file_is_refused(self):
+        """Checked and opened in one step, so a planted link cannot put another
+        account's servers on this user's row."""
+        victim = Path(self.tmp.name) / "victim.toml"
+        victim.write_text(self.SERVER)
+        link = self.home / ".grok" / "config.toml"
+        link.symlink_to(victim)
+        root = str((self.home / ".grok").resolve())
+        self.assertIsNone(read_grok_toml_mcp_config(link, root))
+        self.assertEqual([], self._globals())
 
     def test_a_project_level_config_is_collected(self):
         project = Path(self.tmp.name) / "repo"

@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import List, Mapping, Optional
 
 from .path_containment import is_within, owned_boundary
+from .utils import _is_scanning_users_own_home
 
 #: What a switched or freshly installed Grok CLI reports as.
 GROK_CLI_TOOL_NAME = "Grok CLI"
@@ -99,23 +100,23 @@ def _grok_boundary(user_home, environ: Optional[Mapping[str, str]] = None) -> Op
     return owned_boundary(user_home, home)
 
 
-def grok_config_file(user_home, environ: Optional[Mapping[str, str]] = None) -> Optional[Path]:
-    """``<grok home>/config.toml`` for one user, or None when that home is not theirs.
+def grok_config_dir(user_home, environ: Optional[Mapping[str, str]] = None) -> Optional[Path]:
+    """One user's Grok config directory, or None when it is not theirs.
 
-    ``$GROK_HOME`` relocates the config root, but it is read from the scanning
-    process, so it describes only the user running the scan. For any other home
-    -- the ones a root or MDM scan walks -- it is ignored and the default
-    ``<home>/.grok`` is used, or every user would be credited with the
-    scanner's relocated config.
+    Two rules, both needed. ``$GROK_HOME`` is read from the scanning process, so
+    it is honoured only on a genuine self-scan -- never for the other homes a
+    privileged scan walks, or every user would be credited with the scanner's
+    relocation. And it must resolve inside that user's own home: a report carries
+    only projects under the home it belongs to, so a directory outside it could
+    not be attributed to them anyway.
 
-    The file itself is often absent, which is normal rather than an error: the
-    CLI writes it only once a default is overridden.
+    Returned as the path a reader would recognise, not resolved, because that is
+    what the report keys projects by. Resolve it for a containment boundary.
     """
-    env = os.environ if environ is None else environ
-    effective = env if Path(user_home) == Path.home() else {}
-    if _grok_boundary(user_home, effective) is None:
-        return None
-    return grok_home(user_home, effective) / "config.toml"
+    if environ is None:
+        environ = os.environ if _is_scanning_users_own_home(Path(user_home)) else {}
+    config_dir = grok_home(user_home, environ)
+    return config_dir if owned_boundary(user_home, config_dir) else None
 
 
 def agent_command_product(

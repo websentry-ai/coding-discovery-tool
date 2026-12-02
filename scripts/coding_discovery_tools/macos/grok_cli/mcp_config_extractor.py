@@ -11,7 +11,7 @@ import logging
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from ...agent_host_identity import grok_config_file
+from ...agent_host_identity import grok_config_dir
 from ...coding_tool_base import BaseMCPConfigExtractor
 from ...macos_extraction_helpers import (
     extract_project_level_mcp_configs_with_fallback,
@@ -52,11 +52,11 @@ class MacOSGrokCliMCPConfigExtractor(BaseMCPConfigExtractor):
 
         # Only this user's global dir is excluded by the walk; another user's is
         # pruned already, because the walk skips every home-level hidden dir.
-        own_config = grok_config_file(Path.home())
+        own_dir = grok_config_dir(Path.home())
         return extract_project_level_mcp_configs_with_fallback(
             Path("/"),
             GROK_DIR_NAME,
-            own_config.parent if own_config else None,
+            own_dir,
             extract_grok_mcp_from_dir,
             walk_for_grok_toml_mcp_configs,
             should_skip,

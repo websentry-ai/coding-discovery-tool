@@ -7,17 +7,20 @@ in the same ``[mcp_servers.*]`` shape, so one parser serves both.
 """
 
 import logging
+import os
 import re
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
 
-from .agent_host_identity import GROK_CLI_TOOL_NAME, grok_config_file
+from .agent_host_identity import GROK_CLI_TOOL_NAME, grok_config_dir
 from .mcp_extraction_helpers import (
     _MCP_PROJECT_SKIP_ID,
     _accumulate_per_user_with_fallback,
     is_home_dotdir_descendant,
     transform_mcp_servers_to_array,
 )
+from .constants import MAX_CONFIG_FILE_SIZE
+from .path_containment import NotContainedError, open_contained
 from .project_dir_index import dispatch_matches
 
 logger = logging.getLogger(__name__)
@@ -196,6 +199,24 @@ def _calculate_config_path(config_path: Path, parent_levels: int) -> Path:
     return result_path
 
 
+def _toml_mcp_config_from_content(
+    content: str,
+    config_path: Path,
+    parent_levels: int
+) -> Optional[Dict[str, Union[str, List[Dict[str, Any]]]]]:
+    """The MCP servers in already-read TOML content, keyed by the path above it."""
+    mcp_servers_obj = parse_toml_mcp_servers(content)
+    if not mcp_servers_obj:
+        return None
+    mcp_servers_array = transform_mcp_servers_to_array(mcp_servers_obj)
+    if not mcp_servers_array:
+        return None
+    return {
+        "path": str(_calculate_config_path(config_path, parent_levels)),
+        "mcpServers": mcp_servers_array,
+    }
+
+
 def read_codex_toml_mcp_config(
     config_path: Path,
     tool_name: str = TOOL_NAME,
@@ -214,21 +235,7 @@ def read_codex_toml_mcp_config(
     """
     try:
         content = config_path.read_text(encoding='utf-8', errors='replace')
-        mcp_servers_obj = parse_toml_mcp_servers(content)
-
-        if not mcp_servers_obj:
-            return None
-
-        mcp_servers_array = transform_mcp_servers_to_array(mcp_servers_obj)
-
-        if not mcp_servers_array:
-            return None
-
-        global_config_path = _calculate_config_path(config_path, parent_levels)
-        return {
-            "path": str(global_config_path),
-            "mcpServers": mcp_servers_array
-        }
+        return _toml_mcp_config_from_content(content, config_path, parent_levels)
     except PermissionError as e:
         logger.warning(
             f"Permission denied reading global {tool_name} MCP config {config_path}: {e}"
@@ -311,12 +318,36 @@ GROK_PROJECT_PARENT_LEVELS = 2
 
 def read_grok_toml_mcp_config(
     config_path: Path,
+    boundary_real: str,
     parent_levels: int = GROK_PARENT_LEVELS
 ) -> Optional[Dict[str, Union[str, List[Dict[str, Any]]]]]:
-    """Read one Grok CLI ``config.toml`` and return its MCP servers, or None."""
-    return read_codex_toml_mcp_config(
-        config_path, tool_name=GROK_CLI_TOOL_NAME, parent_levels=parent_levels
-    )
+    """The MCP servers in one Grok CLI ``config.toml``, or None.
+
+    Checked and opened in one step, and read from that descriptor, so a
+    ``config.toml`` replaced by a link to another user's file is refused rather
+    than reported against whoever planted it.
+    """
+    try:
+        fd = open_contained(config_path, boundary_real)
+    except NotContainedError:
+        logger.warning(f"Refusing {GROK_CLI_TOOL_NAME} config {config_path}: outside {boundary_real}")
+        return None
+    except (PermissionError, OSError) as e:
+        logger.debug(f"Could not open {GROK_CLI_TOOL_NAME} config {config_path}: {e}")
+        return None
+    try:
+        raw = os.read(fd, MAX_CONFIG_FILE_SIZE + 1)
+    finally:
+        os.close(fd)
+    if len(raw) > MAX_CONFIG_FILE_SIZE:
+        logger.warning(f"{GROK_CLI_TOOL_NAME} config {config_path} exceeds the size limit; truncating")
+    content = raw[:MAX_CONFIG_FILE_SIZE].decode("utf-8", errors="replace")
+    return _toml_mcp_config_from_content(content, config_path, parent_levels)
+
+
+def _real_dir(path: Path) -> str:
+    """A directory's real path, for use as a containment boundary."""
+    return os.path.realpath(str(path))
 
 
 def collect_grok_global_mcp_configs(user_homes: Iterable[Path]) -> List[Dict]:
@@ -328,17 +359,14 @@ def collect_grok_global_mcp_configs(user_homes: Iterable[Path]) -> List[Dict]:
     configs: List[Dict] = []
     seen = set()
     for user_home in user_homes:
-        config_path = grok_config_file(user_home)
-        if config_path is None or str(config_path) in seen:
+        config_dir = grok_config_dir(user_home)
+        if config_dir is None:
             continue
-        seen.add(str(config_path))
-        try:
-            if not config_path.is_file():
-                continue
-            config = read_grok_toml_mcp_config(config_path)
-        except (PermissionError, OSError) as e:
-            logger.debug(f"Skipping Grok CLI config in {user_home}: {e}")
+        boundary = _real_dir(config_dir)
+        if boundary in seen:
             continue
+        seen.add(boundary)
+        config = read_grok_toml_mcp_config(config_dir / GROK_CONFIG_FILENAME, boundary)
         if config:
             configs.append(config)
     return configs
@@ -354,13 +382,13 @@ def extract_grok_mcp_from_dir(
     ``global_grok_dir`` is the user's own Grok home, skipped here because the
     global pass already read it.
     """
-    if global_grok_dir is not None and grok_dir == global_grok_dir:
+    if global_grok_dir is not None and _real_dir(grok_dir) == _real_dir(global_grok_dir):
         return
-    config_toml = grok_dir / GROK_CONFIG_FILENAME
-    if config_toml.is_file():
-        config = read_grok_toml_mcp_config(config_toml, GROK_PROJECT_PARENT_LEVELS)
-        if config:
-            configs.append(config)
+    config = read_grok_toml_mcp_config(
+        grok_dir / GROK_CONFIG_FILENAME, _real_dir(grok_dir), GROK_PROJECT_PARENT_LEVELS
+    )
+    if config:
+        configs.append(config)
 
 
 def walk_for_grok_toml_mcp_configs(

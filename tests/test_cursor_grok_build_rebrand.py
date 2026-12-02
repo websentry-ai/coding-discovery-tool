@@ -278,9 +278,32 @@ class LinuxReadsTheVersionFromEitherLauncher(unittest.TestCase):
             return ""
 
         with patch.object(mod, "run_command", side_effect=fake_run), \
+             patch.object(mod, "_is_scanning_users_own_home", return_value=True), \
              patch.object(mod, "_SYSTEM_PATHS", []), \
              patch.object(mod, "get_linux_user_homes", return_value=[]):
             self.assertEqual(mod.LinuxCursorDetector().get_version(), "3.32.24")
+
+    def test_the_path_fallback_is_not_run_by_a_privileged_scan(self):
+        """A bare name resolves through PATH, which the invoking user controls.
+
+        ``safe_exec_argv`` only inspects absolute paths, so nothing downstream
+        refuses a planted launcher reached this way -- the gate has to be here.
+        """
+        from unittest.mock import patch
+        from scripts.coding_discovery_tools.linux.cursor import cursor as mod
+
+        calls = []
+
+        def spy(command, _timeout=None):
+            calls.append(command)
+            return "Grok Build 3.32.24"
+
+        with patch.object(mod, "run_command", side_effect=spy), \
+             patch.object(mod, "_is_scanning_users_own_home", return_value=False), \
+             patch.object(mod, "_SYSTEM_PATHS", []), \
+             patch.object(mod, "get_linux_user_homes", return_value=[]):
+            self.assertIsNone(mod.LinuxCursorDetector().get_version())
+        self.assertEqual([], calls, f"executed through PATH as a privileged scan: {calls}")
 
     def test_the_renamed_launcher_in_a_home_is_never_executed(self):
         """Detection may find it; a privileged scan must not run it.

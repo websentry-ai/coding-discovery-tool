@@ -8,7 +8,7 @@ import logging
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from ...agent_host_identity import grok_config_file
+from ...agent_host_identity import grok_config_dir
 from ...coding_tool_base import BaseMCPConfigExtractor
 from ...linux_extraction_helpers import (
     get_linux_user_homes,
@@ -42,11 +42,11 @@ class LinuxGrokCliMCPConfigExtractor(BaseMCPConfigExtractor):
             return should_skip_path(item) or should_skip_system_path(item)
 
         for user_home in self._user_homes():
-            own_config = grok_config_file(user_home)
+            own_dir = grok_config_dir(user_home)
             try:
                 walk_for_grok_toml_mcp_configs(
                     user_home, user_home, configs,
-                    own_config.parent if own_config else None,
+                    own_dir,
                     should_skip, current_depth=0,
                 )
             except (PermissionError, OSError) as e:

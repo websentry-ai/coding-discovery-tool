@@ -112,6 +112,7 @@ try:
         JunieRulesExtractorFactory,
         CursorCliSettingsExtractorFactory,
         CursorCliMCPConfigExtractorFactory,
+        GrokCliMCPConfigExtractorFactory,
         CursorCliRulesExtractorFactory,
         CursorSkillsExtractorFactory,
         ClineSkillsExtractorFactory,
@@ -128,6 +129,7 @@ try:
     from .vscode_extension_helpers import VSCODE_EDITOR_DISPLAY_NAMES, VSCODE_EDITOR_ROW_LABELS
     from .skill_folder_helpers import attach_skill_folders
     from .plugin_extraction_helpers import extract_claude_code_plugins, extract_cursor_plugins, build_plugin_install_path_lookup, extract_plugin_skills
+    from .agent_host_identity import GROK_CLI_TOOL_NAME
     from .path_containment import owned_boundary
     from .s3_uploader import compute_payload_hash
     from .shared_contents import has_repeated_texts
@@ -206,6 +208,7 @@ except ImportError:
         JunieRulesExtractorFactory,
         CursorCliSettingsExtractorFactory,
         CursorCliMCPConfigExtractorFactory,
+        GrokCliMCPConfigExtractorFactory,
         CursorCliRulesExtractorFactory,
         CursorSkillsExtractorFactory,
         ClineSkillsExtractorFactory,
@@ -222,6 +225,7 @@ except ImportError:
     from scripts.coding_discovery_tools.vscode_extension_helpers import VSCODE_EDITOR_DISPLAY_NAMES, VSCODE_EDITOR_ROW_LABELS
     from scripts.coding_discovery_tools.skill_folder_helpers import attach_skill_folders
     from scripts.coding_discovery_tools.plugin_extraction_helpers import extract_claude_code_plugins, extract_cursor_plugins, build_plugin_install_path_lookup, extract_plugin_skills
+    from scripts.coding_discovery_tools.agent_host_identity import GROK_CLI_TOOL_NAME
     from scripts.coding_discovery_tools.path_containment import owned_boundary
     from scripts.coding_discovery_tools.s3_uploader import compute_payload_hash
     from scripts.coding_discovery_tools.shared_contents import has_repeated_texts
@@ -260,8 +264,8 @@ _METRIC_NAME_ILLEGAL = re.compile(r"[^a-zA-Z0-9_.\-]")
 # CLI for a different reason: it reads Cursor's own rules, skills, agents,
 # mcp.json and hooks.json itself, via ``[compat.cursor]``, whose cells all
 # default on. So those files are live under it and the Cursor CLI extractors
-# already read them. Its native ``~/.grok`` config is a separate surface that
-# nothing reads yet.
+# already read them. Its own config is a second, independent root, read by the
+# native extractors the Cursor CLI branch adds on top for it.
 _ROUTING_ALIASES = {
     "devin desktop": "windsurf",
     "grok build": "cursor",
@@ -871,6 +875,10 @@ class AIToolsDetector:
             self._cursor_cli_rules_extractor = CursorCliRulesExtractorFactory.create(self.system)
             self._cursor_cli_settings_extractor = CursorCliSettingsExtractorFactory.create(self.system)
             self._cursor_cli_mcp_extractor = CursorCliMCPConfigExtractorFactory.create(self.system)
+
+            # The Grok CLI's own config, which the Cursor CLI extractors above do
+            # not cover. Both run for it: it reads both roots at once.
+            self._grok_cli_mcp_extractor = GrokCliMCPConfigExtractorFactory.create(self.system)
         except ValueError as e:
             logger.error(f"Failed to initialize detectors: {e}")
             raise
@@ -1512,6 +1520,35 @@ class AIToolsDetector:
             )
 
         return projects_dict
+
+    def _merge_grok_cli_native_mcp(self, projects_dict: Dict[str, Dict]) -> None:
+        """Add the Grok CLI's own MCP servers to a report built from Cursor's files.
+
+        The CLI reads both config roots at once, so this adds to the compat half
+        rather than replacing it. A device that never changed a default has no
+        native config at all, which is the common case and not a failure.
+        """
+        if not self._grok_cli_mcp_extractor:
+            logger.warning(f"  ⚠ {GROK_CLI_TOOL_NAME} MCP extractor not available for this OS")
+            return
+
+        logger.info(f"  Extracting {GROK_CLI_TOOL_NAME} MCP configs from its own config...")
+        try:
+            native = self._grok_cli_mcp_extractor.extract_mcp_config()
+        except Exception as e:
+            logger.error(f"Error extracting {GROK_CLI_TOOL_NAME} MCP configs: {e}", exc_info=True)
+            report_to_sentry(
+                e, {"phase": "extract", "tool_name": GROK_CLI_TOOL_NAME}, level="warning"
+            )
+            return
+
+        if not native or not native.get("projects"):
+            logger.info(f"  ℹ No {GROK_CLI_TOOL_NAME} MCP configs in its own config")
+            return
+
+        logger.info(f"  ✓ Found {len(native['projects'])} own-config MCP project(s)")
+        self._merge_mcp_configs_into_projects(native["projects"], projects_dict)
+        log_mcp_details(projects_dict, GROK_CLI_TOOL_NAME)
 
     def _merge_desktop_surface_claudeai_connectors(self, projects_dict: Dict[str, Dict]) -> None:
         """Add the claude.ai connector project to a desktop-app surface's report."""
@@ -3736,6 +3773,12 @@ class AIToolsDetector:
                     logger.error(f"Error extracting {tool_name} settings: {e}", exc_info=True)
             else:
                 logger.warning(f"  ⚠ {tool_name} settings extractor not available for this OS")
+
+            # The Grok CLI arrives here by alias, for the Cursor files it reads
+            # through ``[compat.cursor]``. Its own config is a second root, so it
+            # is merged on top; the Cursor CLI itself has no such root.
+            if (tool.get("name") or "").lower() == GROK_CLI_TOOL_NAME.lower():
+                self._merge_grok_cli_native_mcp(projects_dict)
 
         # Check if this is a JetBrains IDE (has _ide_folder or _config_path)
         elif "_ide_folder" in tool or "_config_path" in tool:

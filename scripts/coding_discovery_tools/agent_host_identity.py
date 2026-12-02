@@ -99,6 +99,25 @@ def _grok_boundary(user_home, environ: Optional[Mapping[str, str]] = None) -> Op
     return owned_boundary(user_home, home)
 
 
+def grok_config_file(user_home, environ: Optional[Mapping[str, str]] = None) -> Optional[Path]:
+    """``<grok home>/config.toml`` for one user, or None when that home is not theirs.
+
+    ``$GROK_HOME`` relocates the config root, but it is read from the scanning
+    process, so it describes only the user running the scan. For any other home
+    -- the ones a root or MDM scan walks -- it is ignored and the default
+    ``<home>/.grok`` is used, or every user would be credited with the
+    scanner's relocated config.
+
+    The file itself is often absent, which is normal rather than an error: the
+    CLI writes it only once a default is overridden.
+    """
+    env = os.environ if environ is None else environ
+    effective = env if Path(user_home) == Path.home() else {}
+    if _grok_boundary(user_home, effective) is None:
+        return None
+    return grok_home(user_home, effective) / "config.toml"
+
+
 def agent_command_product(
     binary,
     user_home,

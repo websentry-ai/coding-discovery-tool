@@ -1452,6 +1452,39 @@ class CodexRulesExtractorFactory:
             return None
 
 
+class GrokCliMCPConfigExtractorFactory:
+    """Factory for creating OS-specific Grok CLI MCP config extractors."""
+
+    @staticmethod
+    def create(os_name: Optional[str] = None) -> Optional[BaseMCPConfigExtractor]:
+        """
+        Create appropriate Grok CLI MCP config extractor for the OS.
+
+        This reads the CLI's NATIVE config only. The Cursor files it also reads,
+        through ``[compat.cursor]``, come from the Cursor CLI extractors.
+
+        Args:
+            os_name: Operating system name (defaults to current OS)
+
+        Returns:
+            BaseMCPConfigExtractor instance or None if OS is not supported
+        """
+        if os_name is None:
+            os_name = platform.system()
+
+        if os_name == "Darwin":
+            from .macos.grok_cli.mcp_config_extractor import MacOSGrokCliMCPConfigExtractor
+            return MacOSGrokCliMCPConfigExtractor()
+        elif os_name == "Windows":
+            from .windows.grok_cli.mcp_config_extractor import WindowsGrokCliMCPConfigExtractor
+            return WindowsGrokCliMCPConfigExtractor()
+        elif os_name == "Linux":
+            from .linux import LinuxGrokCliMCPConfigExtractor
+            return LinuxGrokCliMCPConfigExtractor()
+        else:
+            return None
+
+
 class CodexMCPConfigExtractorFactory:
     """Factory for creating OS-specific Codex MCP config extractors."""
 

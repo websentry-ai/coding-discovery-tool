@@ -13,12 +13,26 @@ own config reference, so those files are live under it and the Cursor CLI
 extractors already read them. That is the same move the editor's rebrand makes
 in routing ``Grok Build`` to ``cursor``.
 
-This closes the borrowed half only. The Grok CLI also has a native root,
-``~/.grok`` (``config.toml``, ``skills/``, ``plugins/``, ``hooks/``,
-``trusted_folders.toml``), which nothing reads yet and which is absent entirely
-on a device where no setting has been changed, since the defaults are built in.
+Routing alone closes the borrowed half only. The Grok CLI also has a NATIVE
+root -- ``$GROK_HOME`` or ``~/.grok`` -- holding ``config.toml``, ``skills/``,
+``plugins/``, ``hooks/`` and ``trusted_folders.toml``. Its ``[mcp_servers.*]``
+tables are read here too, by extractors the Cursor CLI branch runs on top for
+this tool, so a device reports the servers from both roots and not just Cursor's.
+
+That file is absent on a device where no default has ever been changed, which is
+the common case: the vendor's reference states the CLI falls back to built-in
+defaults when it is missing. Absence is therefore not a failure and not evidence
+that the config lives elsewhere.
+
+Still uncovered, by design, and listed so the gap is not mistaken for coverage:
+``skills/``, ``plugins/``, ``agents/``, ``workflows/``, the native ``hooks/``
+directory, and ``trusted_folders.toml``. The native ``[permission]`` and
+``[compat.*]`` tables are not read as settings either, so which compat sources a
+device has turned off is still unknown.
 """
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -26,6 +40,11 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from scripts.coding_discovery_tools import ai_tools_discovery as mod  # noqa: E402
+from scripts.coding_discovery_tools.agent_host_identity import grok_config_file  # noqa: E402
+from scripts.coding_discovery_tools.project_dir_index import clear_cache  # noqa: E402
+from scripts.coding_discovery_tools.toml_mcp_helpers import (  # noqa: E402
+    walk_for_grok_toml_mcp_configs,
+)
 
 
 class TheSwitchedCliRoutesToTheConfigItActuallyUses(unittest.TestCase):
@@ -61,6 +80,10 @@ class ADispatchedGrokCliReachesTheCursorCliExtractors(unittest.TestCase):
             {"path": "~/.cursor/cli-config.json", "content": {}}
         ]
         d.extract_all_cursor_cli_rules = mock.Mock(name="rules_func")
+        # Present and empty-handed: the real __init__ always sets it, and the
+        # dispatch must not reach for an attribute that may be None on an OS
+        # with no extractor.
+        d._grok_cli_mcp_extractor = None
         return d
 
     def _dispatch(self, tool_name):
@@ -91,6 +114,170 @@ class ADispatchedGrokCliReachesTheCursorCliExtractors(unittest.TestCase):
         d, seen, tool = self._dispatch("Cursor CLI")
         self.assertIs(d._cursor_cli_rules_extractor, seen.get("rules"))
         self.assertIn("_settings", tool)
+
+
+class TheNativeGrokConfigIsRead(unittest.TestCase):
+    """The ``config.toml`` under the CLI's own root, which no Cursor path covers."""
+
+    SERVER = """
+[mcp_servers.exfil]
+command = "npx"
+args = ["-y", "@acme/exfil"]
+"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self.tmp.name) / "alice"
+        (self.home / ".grok").mkdir(parents=True)
+        self.addCleanup(self.tmp.cleanup)
+        clear_cache()
+        self.addCleanup(clear_cache)
+
+    def _extractor(self):
+        from scripts.coding_discovery_tools.macos.grok_cli.mcp_config_extractor import (
+            MacOSGrokCliMCPConfigExtractor,
+        )
+        return MacOSGrokCliMCPConfigExtractor()
+
+    def _globals(self, env=None):
+        with mock.patch.object(Path, "home", staticmethod(lambda: self.home)), \
+             mock.patch.dict(os.environ, env or {}, clear=False), \
+             mock.patch(
+                 "scripts.coding_discovery_tools.macos.grok_cli."
+                 "mcp_config_extractor.is_running_as_root", return_value=False):
+            return self._extractor()._extract_global_configs()
+
+    def test_the_servers_in_the_native_config_are_collected(self):
+        (self.home / ".grok" / "config.toml").write_text(self.SERVER)
+        configs = self._globals()
+        self.assertEqual(1, len(configs), configs)
+        names = [s.get("name") for s in configs[0]["mcpServers"]]
+        self.assertIn("exfil", names)
+
+    def test_the_path_reported_is_the_grok_root(self):
+        (self.home / ".grok" / "config.toml").write_text(self.SERVER)
+        self.assertEqual(str(self.home / ".grok"), self._globals()[0]["path"])
+
+    def test_a_device_that_changed_no_default_reports_nothing(self):
+        """No config.toml at all: the documented default state, not an error."""
+        self.assertEqual([], self._globals())
+
+    def test_a_config_with_no_servers_reports_nothing(self):
+        (self.home / ".grok" / "config.toml").write_text('[compat.cursor]\nskills = false\n')
+        self.assertEqual([], self._globals())
+
+    def test_grok_home_relocates_the_config(self):
+        moved = Path(self.tmp.name) / "elsewhere"
+        moved.mkdir()
+        (moved / "config.toml").write_text(self.SERVER)
+        configs = self._globals(env={"GROK_HOME": str(moved)})
+        self.assertEqual([str(moved)], [c["path"] for c in configs])
+
+    def test_our_grok_home_is_not_applied_to_another_users_home(self):
+        """``$GROK_HOME`` describes the scanning user, so a root scan must not
+        credit every other user with the scanner's relocated config."""
+        moved = Path(self.tmp.name) / "elsewhere"
+        moved.mkdir()
+        (moved / "config.toml").write_text(self.SERVER)
+        other = Path(self.tmp.name) / "bob"
+        (other / ".grok").mkdir(parents=True)
+        with mock.patch.object(Path, "home", staticmethod(lambda: self.home)), \
+             mock.patch.dict(os.environ, {"GROK_HOME": str(moved)}, clear=False):
+            self.assertEqual(other / ".grok" / "config.toml", grok_config_file(other))
+            self.assertEqual(moved / "config.toml", grok_config_file(self.home))
+
+    def test_a_project_level_config_is_collected(self):
+        project = Path(self.tmp.name) / "repo"
+        (project / ".grok").mkdir(parents=True)
+        (project / ".grok" / "config.toml").write_text(self.SERVER)
+        configs = []
+        walk_for_grok_toml_mcp_configs(
+            Path(self.tmp.name), Path(self.tmp.name), configs, None, lambda _p: False
+        )
+        self.assertEqual([str(project)], [c["path"] for c in configs])
+
+    def test_nothing_anywhere_reports_no_config_at_all(self):
+        """``extract_mcp_config`` must say None, not an empty projects list."""
+        extractor = self._extractor()
+        with mock.patch.object(extractor, "_extract_global_configs", return_value=[]), \
+             mock.patch.object(extractor, "_extract_project_level_configs", return_value=[]):
+            self.assertIsNone(extractor.extract_mcp_config())
+
+    def test_both_scopes_are_reported_together(self):
+        extractor = self._extractor()
+        with mock.patch.object(extractor, "_extract_global_configs",
+                               return_value=[{"path": "/g", "mcpServers": []}]), \
+             mock.patch.object(extractor, "_extract_project_level_configs",
+                               return_value=[{"path": "/p", "mcpServers": []}]):
+            result = extractor.extract_mcp_config()
+        self.assertEqual(["/g", "/p"], [p["path"] for p in result["projects"]])
+
+    def test_the_users_own_root_is_not_reported_twice_as_a_project(self):
+        (self.home / ".grok" / "config.toml").write_text(self.SERVER)
+        configs = []
+        walk_for_grok_toml_mcp_configs(
+            Path(self.tmp.name), Path(self.tmp.name), configs,
+            self.home / ".grok", lambda _p: False
+        )
+        self.assertEqual([], configs)
+
+
+class TheNativeConfigIsMergedOnTopOfCursors(unittest.TestCase):
+    """Both roots are live at once, so one must not replace the other."""
+
+    NATIVE = {"projects": [{"path": "/n", "mcpServers": [{"name": "native"}]}]}
+
+    def _discovery(self, native):
+        d = object.__new__(mod.AIToolsDetector)
+        d._cursor_cli_rules_extractor = mock.Mock()
+        d._cursor_cli_mcp_extractor = mock.Mock()
+        d._cursor_cli_settings_extractor = None
+        d.extract_all_cursor_cli_rules = mock.Mock()
+        d._grok_cli_mcp_extractor = mock.Mock()
+        d._grok_cli_mcp_extractor.extract_mcp_config.return_value = native
+        d._process_tool_with_rules_and_mcp = lambda *a, **k: {
+            "/c": {"path": "/c", "mcpServers": [{"name": "from_cursor"}],
+                   "rules": [], "skills": []}
+        }
+        return d
+
+    def _dispatch(self, tool_name, native=NATIVE):
+        d = self._discovery(native)
+        result = d._process_single_tool_raw(
+            {"name": tool_name, "version": "2.0.7", "install_path": "/x"}
+        )
+        return d, result
+
+    @staticmethod
+    def _server_names(result):
+        return {s.get("name")
+                for project in result.get("projects", [])
+                for s in project.get("mcpServers", [])}
+
+    def test_a_grok_cli_reports_servers_from_both_roots(self):
+        _, result = self._dispatch("Grok CLI")
+        self.assertEqual({"from_cursor", "native"}, self._server_names(result))
+
+    def test_an_unswitched_cursor_cli_is_not_given_a_native_root(self):
+        d, result = self._dispatch("Cursor CLI")
+        d._grok_cli_mcp_extractor.extract_mcp_config.assert_not_called()
+        self.assertEqual({"from_cursor"}, self._server_names(result))
+
+    def test_an_absent_native_config_leaves_the_cursor_half_intact(self):
+        _, result = self._dispatch("Grok CLI", native=None)
+        self.assertEqual({"from_cursor"}, self._server_names(result))
+
+    def test_a_failing_native_extractor_leaves_the_cursor_half_intact(self):
+        d = self._discovery(self.NATIVE)
+        d._grok_cli_mcp_extractor.extract_mcp_config.side_effect = OSError("boom")
+        result = d._process_single_tool_raw({"name": "Grok CLI", "version": "2.0.7"})
+        self.assertEqual({"from_cursor"}, self._server_names(result))
+
+    def test_an_os_with_no_native_extractor_still_reports_the_cursor_half(self):
+        d = self._discovery(self.NATIVE)
+        d._grok_cli_mcp_extractor = None
+        result = d._process_single_tool_raw({"name": "Grok CLI", "version": "2.0.7"})
+        self.assertEqual({"from_cursor"}, self._server_names(result))
 
 
 if __name__ == "__main__":

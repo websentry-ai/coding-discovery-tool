@@ -1,18 +1,24 @@
 """
 Shared TOML MCP config parsing helpers.
 
-Used by both macOS and Windows Codex extractors to avoid duplication.
+Used by the Codex extractors on every platform, and by the Grok CLI ones: both
+tools keep their MCP servers in a ``config.toml`` under a hidden home directory,
+in the same ``[mcp_servers.*]`` shape, so one parser serves both.
 """
 
 import logging
 import re
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
 
+from .agent_host_identity import GROK_CLI_TOOL_NAME, grok_config_file
 from .mcp_extraction_helpers import (
+    _MCP_PROJECT_SKIP_ID,
     _accumulate_per_user_with_fallback,
+    is_home_dotdir_descendant,
     transform_mcp_servers_to_array,
 )
+from .project_dir_index import dispatch_matches
 
 logger = logging.getLogger(__name__)
 
@@ -280,4 +286,105 @@ def extract_codex_global_mcp_config_with_admin_support(
         read_codex_toml_mcp_config,
         tool_name,
         parent_levels,
+    )
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Grok CLI
+# ──────────────────────────────────────────────────────────────────────────────
+#
+# The CLI reads two config roots at once. This is its own, in the same TOML
+# shape as Codex, so the parser above is reused rather than copied; Cursor's
+# files are the other root, collected by the Cursor CLI extractors.
+#
+# The file is absent whenever no default was ever overridden, which the vendor's
+# reference documents as the normal state, so nothing here treats that as a
+# failure.
+
+GROK_DIR_NAME = ".grok"
+GROK_CONFIG_FILENAME = "config.toml"
+# <grok home>/config.toml -> 1 level up = <grok home>, matching Codex's global key.
+GROK_PARENT_LEVELS = 1
+# <project>/.grok/config.toml -> 2 levels up = <project>
+GROK_PROJECT_PARENT_LEVELS = 2
+
+
+def read_grok_toml_mcp_config(
+    config_path: Path,
+    parent_levels: int = GROK_PARENT_LEVELS
+) -> Optional[Dict[str, Union[str, List[Dict[str, Any]]]]]:
+    """Read one Grok CLI ``config.toml`` and return its MCP servers, or None."""
+    return read_codex_toml_mcp_config(
+        config_path, tool_name=GROK_CLI_TOOL_NAME, parent_levels=parent_levels
+    )
+
+
+def collect_grok_global_mcp_configs(user_homes: Iterable[Path]) -> List[Dict]:
+    """Each given user's own ``config.toml``, de-duplicated by path.
+
+    A root scan reads every home and its own: root runs the tool like any other
+    user, and nothing else would report its config.
+    """
+    configs: List[Dict] = []
+    seen = set()
+    for user_home in user_homes:
+        config_path = grok_config_file(user_home)
+        if config_path is None or str(config_path) in seen:
+            continue
+        seen.add(str(config_path))
+        try:
+            if not config_path.is_file():
+                continue
+            config = read_grok_toml_mcp_config(config_path)
+        except (PermissionError, OSError) as e:
+            logger.debug(f"Skipping Grok CLI config in {user_home}: {e}")
+            continue
+        if config:
+            configs.append(config)
+    return configs
+
+
+def extract_grok_mcp_from_dir(
+    grok_dir: Path,
+    configs: List[Dict],
+    global_grok_dir: Optional[Path] = None
+) -> None:
+    """Append the MCP servers in one ``.grok`` directory's ``config.toml``.
+
+    ``global_grok_dir`` is the user's own Grok home, skipped here because the
+    global pass already read it.
+    """
+    if global_grok_dir is not None and grok_dir == global_grok_dir:
+        return
+    config_toml = grok_dir / GROK_CONFIG_FILENAME
+    if config_toml.is_file():
+        config = read_grok_toml_mcp_config(config_toml, GROK_PROJECT_PARENT_LEVELS)
+        if config:
+            configs.append(config)
+
+
+def walk_for_grok_toml_mcp_configs(
+    root_path: Path,
+    current_dir: Path,
+    configs: List[Dict],
+    global_grok_dir: Optional[Path],
+    should_skip_func: Callable[[Path], bool],
+    current_depth: int = 0,
+) -> None:
+    """Walk a subtree for ``<project>/.grok/config.toml`` via the shared index.
+
+    The prune and the skip id are deliberately the same ones every other
+    project-level MCP walk uses, so this tool is served the index those walks
+    already built instead of adding another pass over the disk.
+
+    ``current_depth`` is unused and exists for call-site compatibility with the
+    shared project-level helpers, which pass it positionally.
+    """
+    def prune(item: Path) -> bool:
+        return should_skip_func(item) or is_home_dotdir_descendant(item)
+
+    dispatch_matches(
+        root_path, current_dir, prune, _MCP_PROJECT_SKIP_ID,
+        lambda name: name.lower() == GROK_DIR_NAME,
+        lambda grok_dir: extract_grok_mcp_from_dir(grok_dir, configs, global_grok_dir),
     )

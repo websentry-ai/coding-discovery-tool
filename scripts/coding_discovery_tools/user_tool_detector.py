@@ -13,6 +13,12 @@ import re
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from .agent_host_identity import (
+    PRODUCT_GROK,
+    agent_command_product,
+    find_grok_cli_binary_for_user,
+    version_from_agent_host_link,
+)
 from .claude_cowork_skills_helpers import COWORK_SESSIONS_DIR
 from .coding_tool_base import BaseToolDetector
 from .constants import MAX_CONFIG_FILE_SIZE, VERSION_TIMEOUT
@@ -41,6 +47,13 @@ from .vscode_extension_helpers import (
 )
 
 logger = logging.getLogger(__name__)
+
+#: Every detector here is handed a home to scan, which under a root/MDM scan is
+#: someone else's. ``os.environ`` then describes the scanner, so a variable like
+#: ``GROK_HOME`` would re-target one user's verdict with another user's setting;
+#: paths for a scanned home stay home-relative. Same rule as
+#: ``cursor_cli_install_roots`` and ``LOCALAPPDATA``.
+_NO_ENV: Dict[str, str] = {}
 
 # Junie CLI version directories look like "1.4.2" / "v2025.1".
 _JUNIE_VERSION_DIR = re.compile(r"^v?\d+(?:\.\d+)*$")
@@ -94,6 +107,10 @@ def detect_tool_for_user(detector: BaseToolDetector, user_home: Path) -> Optiona
     # Cursor CLI detection
     elif tool_name == "cursor cli":
         return _detect_cursor_cli(detector, user_home)
+
+    # Grok CLI detection -- the Cursor CLI's next channel, under its own root
+    elif tool_name == "grok cli":
+        return _detect_grok_cli(detector, user_home)
 
     # Claude Cowork detection
     elif tool_name == "claude cowork":
@@ -433,8 +450,18 @@ def _detect_cursor_cli(detector: BaseToolDetector, user_home: Path) -> Optional[
     Gates on the binary, not ``~/.cursor/cli-config.json`` — the Cursor IDE also
     writes ``~/.cursor`` and it survives a CLI uninstall, so gating on it produced
     false positives.
+
+    Finding the binary is not enough to name the product. ``cursor-agent update
+    --channel grok`` repoints ``cursor-agent`` and ``agent`` at the Grok CLI's
+    agent host and keeps both names, so a switched install answers every probe
+    below; reported as a Cursor CLI, it would carry a version read out of the
+    other product. Where the binary really lives is what decides.
     """
     cursor_agent_bin = find_cursor_agent_binary_for_user(user_home)
+    environ = None if _is_scanning_users_own_home(user_home) else _NO_ENV
+    if cursor_agent_bin and agent_command_product(cursor_agent_bin, user_home, environ) == PRODUCT_GROK:
+        logger.debug(f"{cursor_agent_bin} runs the Grok CLI, not the Cursor CLI")
+        return None
     if cursor_agent_bin:
         return {
             "name": detector.tool_name,
@@ -446,6 +473,52 @@ def _detect_cursor_cli(detector: BaseToolDetector, user_home: Path) -> Optional[
         }
 
     return None
+
+
+def _detect_grok_cli(detector: BaseToolDetector, user_home: Path) -> Optional[Dict]:
+    """Detect the Grok CLI for a user, however it got there.
+
+    Two install shapes reach the same agent host: a Cursor CLI that ran
+    ``update --channel grok``, and a fresh ``x.ai/cli/install.sh``. Candidates
+    are confirmed by where they point rather than by name, so an unswitched
+    Cursor CLI sharing those names is not picked up here.
+
+    Scanning your own home and scanning someone else's are different problems,
+    so they get different rules -- the same split the Claude Code path here makes.
+    On your own home the environment is yours, and running the binary is running
+    your own file. Handed another user's home by a privileged scan, neither holds:
+    ``$GROK_HOME`` then names the scanner's root rather than the scanned user's,
+    and executing what that user put in their home would run it with the
+    scanner's privileges, which ``safe_exec_argv`` cannot refuse on Windows for
+    want of a cheap ownership check there.
+
+    So a cross-user scan reads the version from the agent host's filename and
+    stops. Only a fresh ``install.sh`` shape has no version in its name, and
+    there it reports an unknown version rather than being run.
+    """
+    own_home = _is_scanning_users_own_home(user_home)
+    environ = None if own_home else _NO_ENV
+    binary = find_grok_cli_binary_for_user(user_home, environ)
+    if not binary:
+        # The switch repoints whatever path the Cursor CLI already occupied, and
+        # that need not be one of the names above -- an npm, bun or shim install
+        # keeps its own. ``_detect_cursor_cli`` stops reporting such a path once
+        # it resolves into the Grok home, so without this the device would leave
+        # the inventory altogether rather than change which product it reports.
+        # Whatever is suppressed there is reported here, so the two stay paired.
+        switched = find_cursor_agent_binary_for_user(user_home)
+        if switched and agent_command_product(switched, user_home, environ) == PRODUCT_GROK:
+            binary = switched
+    if not binary:
+        return None
+    version = version_from_agent_host_link(binary)
+    if not version and own_home:
+        version = detector.get_version(binary)
+    return {
+        "name": detector.tool_name,
+        "version": version or "Unknown",
+        "install_path": binary,
+    }
 
 
 def _cowork_app_install(detector: BaseToolDetector, user_home: Path) -> Tuple[bool, Optional[Path]]:

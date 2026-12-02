@@ -422,6 +422,31 @@ class ToolDetectorFactory:
             return None
 
     @staticmethod
+    def create_grok_cli_detector(os_name: Optional[str] = None) -> Optional[BaseToolDetector]:
+        """
+        Create the Grok CLI detector.
+
+        One class covers every supported OS: both install shapes are described
+        by paths under the user's home, so there is nothing to vary per
+        platform. ``os_name`` is still honoured so an unsupported OS gets None,
+        as it does for every other tool here.
+
+        Args:
+            os_name: Operating system name (defaults to current OS)
+
+        Returns:
+            BaseToolDetector instance or None if OS is not supported
+        """
+        if os_name is None:
+            os_name = platform.system()
+
+        if os_name in ("Darwin", "Windows", "Linux"):
+            from .grok_cli_detector import GrokCliDetector
+            return GrokCliDetector()
+        else:
+            return None
+
+    @staticmethod
     def create_codex_detector(os_name: Optional[str] = None) -> Optional[BaseToolDetector]:
         """
         Create appropriate Codex detector for the OS.
@@ -793,6 +818,9 @@ class ToolDetectorFactory:
             ("kilo-code", ToolDetectorFactory.create_kilocode_detector),
             ("gemini-cli", ToolDetectorFactory.create_gemini_cli_detector),
             ("cursor", ToolDetectorFactory.create_cursor_cli_detector),
+            # Same group id as the Cursor CLI: the Grok CLI is that tool one
+            # channel on, reached by `cursor-agent update --channel grok`.
+            ("cursor", ToolDetectorFactory.create_grok_cli_detector),
             ("codex", ToolDetectorFactory.create_codex_detector),
             ("replit", ToolDetectorFactory.create_replit_detector),
             ("opencode", ToolDetectorFactory.create_opencode_detector),

@@ -10,6 +10,7 @@ import logging
 from pathlib import Path
 from typing import Optional, Dict
 
+from ...agent_host_identity import PRODUCT_GROK, agent_command_product
 from ...coding_tool_base import BaseToolDetector
 from ...constants import VERSION_TIMEOUT
 from ...utils import install_from_lookup, run_command, extract_version_number
@@ -40,6 +41,12 @@ class MacOSCursorCliDetector(BaseToolDetector):
         """
         install_path = self._check_cursor_command()
         if not install_path:
+            return None
+
+        # ``cursor-agent update --channel grok`` repoints this very name at the
+        # Grok CLI's agent host, so the name alone cannot tell the two apart.
+        if agent_command_product(install_path, Path.home()) == PRODUCT_GROK:
+            logger.debug(f"{install_path} runs the Grok CLI, not the Cursor CLI")
             return None
 
         version = self.get_version()

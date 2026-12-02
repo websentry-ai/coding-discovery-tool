@@ -1,9 +1,8 @@
-"""Fix It for memory files: after a completed root scan on macOS, removes credentials the backend has confirmed."""
+"""Fix It for memory files: after a completed macOS root or Windows SYSTEM scan, removes confirmed credentials."""
 import hashlib
 import json
 import logging
 import os
-import posixpath
 import subprocess
 import sys
 import time
@@ -119,8 +118,12 @@ def _home_owner(home: Optional[str]) -> Optional[Tuple[int, int]]:
 
 
 def supports_fixes(users: List[str]) -> bool:
-    """True when this is a macOS root run and the helper answers as a scanned user."""
+    """True on a macOS root run whose helper answers as a scanned user, or a Windows SYSTEM run that can keep owners."""
     try:
+        if sys.platform == "win32":
+            from . import memory_fix_windows
+            from .windows_extraction_helpers import _running_as_local_system
+            return _running_as_local_system() and memory_fix_windows.available()
         if sys.platform != "darwin" or _euid() != 0:
             return False
         owner = next((owner for owner in map(_owner, users) if owner and owner[0] != 0), None)
@@ -133,13 +136,13 @@ def supports_fixes(users: List[str]) -> bool:
 
 def held_files(home_user: str, home: Path, memories: Optional[Dict]) -> List[Dict]:
     """The user-scope memory files under home/.claude that this run reported, as the report named them."""
-    claude_dir = posixpath.normpath(str(home / ".claude")) + "/"
+    claude_dir = os.path.normcase(os.path.normpath(str(home / ".claude"))) + os.sep
     held = []
     for folder in (memories or {}).get("folders") or []:
         root = folder.get("path")
         if folder.get("scope") != "user" or not isinstance(root, str):
             continue
-        if not (posixpath.normpath(root) + "/").startswith(claude_dir):
+        if not (os.path.normcase(os.path.normpath(root)) + os.sep).startswith(claude_dir):
             continue
         for item in [folder.get("index")] + list(folder.get("flagged") or []):
             if isinstance(item, dict) and isinstance(item.get("file_path"), str) and not item.get("truncated"):
@@ -225,6 +228,24 @@ def _spans(answer: Dict) -> Optional[List[List[int]]]:
     return pairs if valid and len(pairs) == len(spans) else None
 
 
+def _outcome(entry: Dict, spans: List[List[int]], outside: bool) -> Optional[Dict]:
+    """The fix's outcome: the helper makes it as the home's owner on macOS, this SYSTEM process makes it on Windows."""
+    refused = {"outcome": "failed", "reason": "refused"}
+    if sys.platform == "win32":
+        from . import memory_fix_windows
+        if not entry.get("home_user"):
+            return None
+        return refused if outside else memory_fix_windows.fix_file(
+            entry["file_path"], entry["memory_root"], entry["sha256"], spans)
+    owner = _home_owner(entry.get("home")) if entry.get("home_user") else None
+    if owner is None:
+        return None
+    if owner[0] == 0 or outside:
+        return refused
+    return run_helper({"op": "fix", "file_path": entry["file_path"], "memory_root": entry["memory_root"],
+                       "sha256": entry["sha256"], "spans": spans}, *owner)
+
+
 def _apply(entry: Dict, answer: Dict, deadline: Optional[float]) -> Optional[Dict]:
     """The result to post for one ready fix, or None when there is nothing to report yet."""
     fix_id, token, spans = answer.get("id"), answer.get("token"), _spans(answer)
@@ -234,16 +255,10 @@ def _apply(entry: Dict, answer: Dict, deadline: Optional[float]) -> Optional[Dic
     # Started only with time left to report it, so an edit is never made and then left unreported.
     if clip_to_deadline(needed, deadline) != needed:
         return None
-    owner = _home_owner(entry.get("home")) if entry.get("home_user") else None
-    if owner is None:
-        return None
     # The backend may only point at text this agent's own rules flagged, so it can never blank anything else.
     outside = any(not any(low <= start and end <= high for low, high in entry.get("flagged") or [])
                   for start, end in spans)
-    if owner[0] == 0 or outside:
-        return {"id": fix_id, "outcome": "failed", "reason": "refused", "token": token}
-    reply = run_helper({"op": "fix", "file_path": entry["file_path"], "memory_root": entry["memory_root"],
-                        "sha256": entry["sha256"], "spans": spans}, *owner)
+    reply = _outcome(entry, spans, outside)
     outcome = (reply or {}).get("outcome")
     if outcome == "fixed":
         return {"id": fix_id, "outcome": "fixed", "token": token}

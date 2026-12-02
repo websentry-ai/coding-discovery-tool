@@ -12,7 +12,7 @@ import threading
 import unittest
 
 if os.name == "nt":
-    raise unittest.SkipTest("Fix It runs on macOS only; its helper needs POSIX file calls")
+    raise unittest.SkipTest("The macOS helper needs POSIX file calls; test_memory_fix_windows covers Windows")
 
 import pwd  # noqa: E402
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer

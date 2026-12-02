@@ -152,6 +152,9 @@ EXEMPT = {
     "Replit": "not faked yet",
     "Pi Coding Agent": "not faked yet",
     "Grok Bot": "not faked yet",
+    # Detected but nothing read yet: the ~/.grok extractors are not written, so a
+    # fixture here would plant files no extractor reaches. Drop this line with them.
+    "Grok CLI": "presence only",
     "Muse": "presence only",
     "Muse Code": "not faked yet",
     "OpenClaw": "presence only",
@@ -433,7 +436,9 @@ def isolation_problems(machine: FakeMachine, admin: dict, user_scans: dict) -> l
 # Each tool here must report permissions for every user with data, in both scan modes.
 PERMISSION_TOOLS = ("Claude Code", "Cursor", "Cursor CLI")
 # Fixture tool -> the report names its data may arrive under.
-REPORT_NAMES = {"GitHub Copilot": ("GitHub Copilot", "GitHub Copilot Chat (VS Code)")}
+REPORT_NAMES = {"GitHub Copilot": ("GitHub Copilot", "GitHub Copilot Chat (VS Code)"),
+                # The editor reports the brand its installed bundle ships under.
+                "Cursor": ("Cursor", "Grok Build")}
 
 
 class _AdminScanChecks:

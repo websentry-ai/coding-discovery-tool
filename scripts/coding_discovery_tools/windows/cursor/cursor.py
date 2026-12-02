@@ -9,6 +9,7 @@ from typing import Optional, Dict, List
 
 from ...coding_tool_base import BaseToolDetector
 from ...constants import COMMAND_TIMEOUT, VERSION_TIMEOUT
+from ...cursor_brand import cursor_brand_for_version
 from ...utils import run_command
 from .cursor_rules_extractor import WindowsCursorRulesExtractor
 
@@ -46,9 +47,15 @@ class WindowsCursorDetector(BaseToolDetector):
                 continue
 
             if has_exe or has_resources:
+                # Nothing in a Windows path tells the brands apart: the rebrand
+                # moved only the installer filename and the Explorer context-menu
+                # label, leaving the install directory and ``Cursor.exe`` alone.
+                # So the version is the only signal here, and an install found by
+                # its resources alone has none -- that keeps the legacy name.
+                version = self._get_version_for_path(cursor_exe) if has_exe else None
                 return {
-                    "name": self.tool_name,
-                    "version": self._get_version_for_path(cursor_exe) if has_exe else None,
+                    "name": cursor_brand_for_version(version, default=self.tool_name),
+                    "version": version,
                     "install_path": str(cursor_path)
                 }
 

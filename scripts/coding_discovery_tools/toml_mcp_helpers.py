@@ -317,16 +317,24 @@ GROK_PROJECT_PARENT_LEVELS = 2
 def read_grok_toml_mcp_config(
     config_path: Path,
     boundary_real: str,
-    parent_levels: int = GROK_PARENT_LEVELS
+    parent_levels: int = GROK_PARENT_LEVELS,
+    check_owner: bool = True
 ) -> Optional[Dict[str, Union[str, List[Dict[str, Any]]]]]:
     """The MCP servers in one Grok CLI ``config.toml``, or None.
 
     Checked and opened in one step, and read from that descriptor, so a
     ``config.toml`` replaced by a link to another user's file is refused rather
     than reported against whoever planted it.
+
+    ``check_owner`` requires the file's owner to match the boundary's. That holds
+    for a home-rooted boundary, where a foreign owner is a real signal. It does
+    not hold against a project directory: a repo deployed under root carries its
+    user's config legitimately, and requiring a match would drop it while
+    stopping nothing, since writing that directory already allows a plain
+    ``.cursor/mcp.json`` the sibling reader takes unchecked.
     """
     try:
-        fd = open_contained(config_path, boundary_real)
+        fd = open_contained(config_path, boundary_real, check_owner=check_owner)
     except NotContainedError as e:
         # The error says which rule refused it -- resolving outside the boundary,
         # a link, or an owner other than the boundary's. "Outside" alone sent the
@@ -421,6 +429,7 @@ def extract_grok_mcp_from_dir(
         grok_dir / GROK_CONFIG_FILENAME,
         _real_dir(grok_dir.parent),
         GROK_PROJECT_PARENT_LEVELS,
+        check_owner=False,
     )
     if config:
         configs.append(config)

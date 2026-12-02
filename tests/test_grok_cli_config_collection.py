@@ -255,6 +255,27 @@ args = ["-y", "@acme/exfil"]
         extract_grok_mcp_from_dir(project / ".grok", configs, None)
         self.assertEqual([], configs)
 
+    def test_a_project_deployed_under_another_owner_is_still_read(self):
+        """The owner check belongs to a home-rooted boundary, not a project one.
+        A repo deployed under root carries its user's config legitimately, and
+        requiring a match would drop it while stopping nothing: writing that
+        directory already allows a ``.cursor/mcp.json`` nobody contains."""
+        from scripts.coding_discovery_tools import path_containment as pc
+        project = Path(self.tmp.name) / "opt-app"
+        (project / ".grok").mkdir(parents=True)
+        (project / ".grok" / "config.toml").write_text(self.SERVER)
+        configs = []
+        with mock.patch.object(pc, "_owner_uid", return_value=999999):
+            extract_grok_mcp_from_dir(project / ".grok", configs, None)
+        self.assertEqual([str(project)], [c["path"] for c in configs])
+
+    def test_a_global_config_owned_by_someone_else_is_still_refused(self):
+        """Home-rooted, a foreign owner is a real signal, so the check stays."""
+        from scripts.coding_discovery_tools import path_containment as pc
+        (self.home / ".grok" / "config.toml").write_text(self.SERVER)
+        with mock.patch.object(pc, "_owner_uid", return_value=999999):
+            self.assertEqual([], self._globals())
+
     def test_nothing_anywhere_reports_no_config_at_all(self):
         """``extract_mcp_config`` must say None, not an empty projects list."""
         extractor = self._extractor()

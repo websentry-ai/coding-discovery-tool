@@ -52,10 +52,11 @@ resolve_branch() {
 BRANCH="$(resolve_branch "$@")"
 
 # A macOS root run hands memory Fix It to a helper that runs this code as each scanned user,
-# and root's own temp folder is root-only. Readable, not writable: only root can change it.
+# and root's own temp folder is root-only. main() opens the code for reading once downloaded.
 TEMP_DIR=""
+SHARED_CODE=""
 if [ "$(id -u)" = "0" ] && [ "$(uname -s)" = "Darwin" ]; then
-    TEMP_DIR=$(mktemp -d /tmp/coding-discovery-tool.XXXXXX 2>/dev/null) && chmod 755 "$TEMP_DIR" || TEMP_DIR=""
+    TEMP_DIR=$(mktemp -d /tmp/coding-discovery-tool.XXXXXX 2>/dev/null) && SHARED_CODE=1
 fi
 [ -n "$TEMP_DIR" ] || TEMP_DIR=$(mktemp -d 2>/dev/null || mktemp -d -t 'coding-discovery-tool')
 
@@ -248,6 +249,8 @@ main() {
     # Check dependencies (silently)
     check_python
     download_repo
+    # Readable by every user whatever root's umask, never writable: only root can change it.
+    [ -z "$SHARED_CODE" ] || chmod -R a+rX "$TEMP_DIR"
 
     # Change to repository root directory
     cd "$TEMP_DIR"

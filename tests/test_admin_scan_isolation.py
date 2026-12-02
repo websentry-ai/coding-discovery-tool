@@ -152,9 +152,10 @@ EXEMPT = {
     "Replit": "not faked yet",
     "Pi Coding Agent": "not faked yet",
     "Grok Bot": "not faked yet",
-    # Detected but nothing read yet: the ~/.grok extractors are not written, so a
-    # fixture here would plant files no extractor reaches. Drop this line with them.
-    "Grok CLI": "presence only",
+    # A switched device keeps its configuration in ``~/.cursor``, so what this tool
+    # reads is already planted by the Cursor CLI fixture; a second fixture would
+    # write the same paths twice.
+    "Grok CLI": "shares the Cursor CLI fixture's files",
     "Muse": "presence only",
     "Muse Code": "not faked yet",
     "OpenClaw": "presence only",

@@ -256,8 +256,14 @@ _METRIC_NAME_ILLEGAL = re.compile(r"[^a-zA-Z0-9_.\-]")
 
 # Artifact extraction routes on the reported name. The editor ships as Devin
 # Desktop since the rebrand, but its rules, skills and MCP still key on the
-# original name, so route the new one to it.
-_ROUTING_ALIASES = {"devin desktop": "windsurf", "grok build": "cursor"}
+# original name, so route the new one to it. The Grok CLI is the same case one
+# level down: switching repoints the binaries and leaves the configuration in
+# ``~/.cursor``, which is where the Cursor CLI extractors already read.
+_ROUTING_ALIASES = {
+    "devin desktop": "windsurf",
+    "grok build": "cursor",
+    "grok cli": "cursor cli",
+}
 
 
 def _assign_detector_group(detector, tool_info) -> None:

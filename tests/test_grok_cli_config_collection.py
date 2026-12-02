@@ -269,6 +269,19 @@ args = ["-y", "@acme/exfil"]
             extract_grok_mcp_from_dir(project / ".grok", configs, None)
         self.assertEqual([str(project)], [c["path"] for c in configs])
 
+    def test_a_hard_linked_project_config_is_refused_without_the_owner_check(self):
+        """Turning the owner check off at the project boundary must not reopen
+        the link route: a second hard link could be another user's file, and
+        that rule is enforced on its own, ahead of the owner comparison."""
+        victim = Path(self.tmp.name) / "someone_elses.toml"
+        victim.write_text(self.SERVER)
+        project = Path(self.tmp.name) / "repo2"
+        (project / ".grok").mkdir(parents=True)
+        os.link(victim, project / ".grok" / "config.toml")
+        configs = []
+        extract_grok_mcp_from_dir(project / ".grok", configs, None)
+        self.assertEqual([], configs)
+
     def test_a_global_config_owned_by_someone_else_is_still_refused(self):
         """Home-rooted, a foreign owner is a real signal, so the check stays."""
         from scripts.coding_discovery_tools import path_containment as pc

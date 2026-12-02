@@ -9,6 +9,7 @@ from typing import Optional, Dict, List
 
 from ...coding_tool_base import BaseToolDetector
 from ...constants import VERSION_TIMEOUT
+from ...cursor_brand import CURSOR_NAME, GROK_BUILD_NAME, cursor_brand_for_version
 from ...macos_extraction_helpers import macos_app_candidates
 from ...utils import run_command
 from .cursor_rules_extractor import MacOSCursorRulesExtractor
@@ -30,18 +31,26 @@ class MacOSCursorDetector(BaseToolDetector):
         """The stable identifier: registration, dispatch and fixtures key on it."""
         return "Cursor"
 
-    def reported_name(self, app_path) -> str:
+    def reported_name(self, app_path, version: Optional[str] = None) -> str:
         """The brand the installed bundle actually ships under.
 
-        An un-updated install keeps working as Cursor, so it is reported as
-        Cursor; only the renamed bundle is Grok Build.
+        The version decides, because a bundle name can disagree with the build
+        inside it: an in-place update can leave a copy under the old name
+        holding current content, and a managed deployment may install anywhere.
+        The bundle name answers only when no version could be read, so a failed
+        probe cannot rename the tool.
         """
-        return "Grok Build" if app_path.name == self.REBRANDED_APP_PATH.name else "Cursor"
+        return cursor_brand_for_version(
+            version,
+            default=(GROK_BUILD_NAME
+                     if app_path.name == self.REBRANDED_APP_PATH.name
+                     else CURSOR_NAME),
+        )
 
     def detect(self) -> Optional[Dict]:
         """
         Detect Cursor installation on macOS.
-        
+
         Returns:
             Dict with tool info or None if not found
         """
@@ -49,9 +58,10 @@ class MacOSCursorDetector(BaseToolDetector):
         if app_path is None:
             return None
 
+        version = self.get_version(app_path)
         return {
-            "name": self.reported_name(app_path),
-            "version": self.get_version(app_path),
+            "name": self.reported_name(app_path, version),
+            "version": version,
             "install_path": str(app_path)
         }
 

@@ -2215,6 +2215,35 @@ def _stderr_code(stderr: Optional[str]) -> Optional[str]:
     return "other"
 
 
+_AUTH_STATE_VALUE = re.compile(r"[A-Za-z0-9_-]{1,32}")
+
+
+def _auth_status_json(stdout: Optional[str]) -> Optional[dict]:
+    """The auth-status JSON object, or None when stdout is not one."""
+    try:
+        parsed = json.loads((stdout or "").strip())
+    except (ValueError, RecursionError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _record_auth_state(parsed: dict, error_info: dict) -> None:
+    """Copy the non-secret sign-in fields (loggedIn, authMethod, apiProvider) into the diagnostics."""
+    if isinstance(parsed.get("loggedIn"), bool):
+        error_info["logged_in"] = parsed["loggedIn"]
+    provider = parsed.get("apiProvider")
+    if isinstance(provider, str) and _AUTH_STATE_VALUE.fullmatch(provider):
+        error_info["api_provider"] = provider
+
+
+def plan_failure_is_actionable(diagnostics: List[Dict]) -> bool:
+    """Whether a missing Claude Code plan is a detection failure, not a user the CLI reports as signed out."""
+    data = [d.get("data") or {} for d in diagnostics]
+    if any(d.get("logged_in") is False for d in data):
+        return False
+    return any(d.get("ok") is True or d.get("gate_refused") for d in data)
+
+
 def _run_auth_status(
     cmd: list,
     username: str,
@@ -2250,6 +2279,9 @@ def _run_auth_status(
             env=env,
         )
 
+        parsed = _auth_status_json(result.stdout)
+        if parsed is not None:
+            _record_auth_state(parsed, error_info)
         if result.returncode != 0:
             error_info["rc"] = result.returncode
             error_info["stderr_code"] = _stderr_code(getattr(result, "stderr", None))
@@ -2258,9 +2290,13 @@ def _run_auth_status(
                 f"{username}: rc={result.returncode}, "
                 f"stderr={result.stderr.strip()}"
             )
+            # A signed-out CLI exits 1 but still answers; that is an answer, not a failure.
+            if parsed is not None and parsed.get("loggedIn") is False:
+                return (True, None, parsed.get("authMethod"), None)
             return (False, None, None, None)
 
-        parsed = json.loads(result.stdout.strip())
+        if parsed is None:
+            raise json.JSONDecodeError("auth status output is not a JSON object", result.stdout or "", 0)
         auth_method = parsed.get("authMethod")
         api_key_source = parsed.get("apiKeySource")
         plan = parsed.get("subscriptionType")

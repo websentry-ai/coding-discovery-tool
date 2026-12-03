@@ -1155,3 +1155,91 @@ class TestPlanDiagnosticsCarryFailureDetail(unittest.TestCase):
         self.assertEqual(plan, "max")
         self.assertEqual(self._by_category(diagnostics)["keychain"], {"plan": "max"})
         self.assertNotIn("secret-token", json.dumps(diagnostics))
+
+
+_SIGNED_OUT = json.dumps({
+    "loggedIn": False, "authMethod": "none", "apiProvider": "firstParty",
+    "configDirectory": "/Users/alice/.claude",
+})
+
+
+@unittest.skipIf(os.name == "nt", "the root exec gate is a no-op on Windows")
+class TestSignedOutUserIsNotADetectionFailure(unittest.TestCase):
+    """A signed-out CLI exits 1 with a JSON answer; that is no plan, not a failed detection."""
+
+    def setUp(self):
+        for target, kwargs in (
+            ("_safe_helper", {"side_effect": lambda name: name}),
+            ("_is_daemon_container", {"return_value": False}),
+            ("_get_real_home", {"return_value": "/Users/alice"}),
+            ("_get_compatible_shell", {"return_value": "/bin/zsh"}),
+            ("_get_uid_for_user", {"return_value": 501}),
+            ("_is_root", {"return_value": True}),
+            ("_running_as_root", {"return_value": True}),
+            ("_is_safe_exec_path", {"return_value": False}),
+        ):
+            p = patch(f"{_MOD}.{target}", **kwargs)
+            p.start()
+            self.addCleanup(p.stop)
+        system = patch(f"{_MOD}.platform.system", return_value="Darwin")
+        system.start()
+        self.addCleanup(system.stop)
+
+    @staticmethod
+    def _result(stdout="", returncode=0, stderr=""):
+        mock = MagicMock(spec=subprocess.CompletedProcess)
+        mock.stdout = stdout
+        mock.returncode = returncode
+        mock.stderr = stderr
+        return mock
+
+    def _detect(self, *results):
+        diagnostics = []
+        with patch(f"{_MOD}.subprocess.run", side_effect=list(results)) as run:
+            plan = get_claude_subscription_type(
+                "alice", "/Users/alice/.local/bin/claude", diagnostics=diagnostics
+            )
+        return plan, diagnostics, run.call_count
+
+    _NO_KEYCHAIN_ITEM = dict(returncode=44, stderr=(
+        "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.\n"))
+
+    def test_signed_out_answer_stops_detection_without_an_alert(self):
+        from scripts.coding_discovery_tools.utils import plan_failure_is_actionable
+        plan, diagnostics, calls = self._detect(
+            self._result(**self._NO_KEYCHAIN_ITEM),
+            self._result(stdout=_SIGNED_OUT, returncode=1),
+        )
+        self.assertIsNone(plan)
+        launchctl = {d["category"]: d["data"] for d in diagnostics}["launchctl_asuser"]
+        self.assertTrue(launchctl["ok"])
+        self.assertIs(launchctl["logged_in"], False)
+        self.assertEqual(launchctl["api_provider"], "firstParty")
+        self.assertEqual(launchctl["rc"], 1)
+        # The CLI answered for the right user, so no su or root exec follows.
+        self.assertEqual(calls, 2)
+        self.assertNotIn("Users/alice/.claude", json.dumps(diagnostics))
+        self.assertFalse(plan_failure_is_actionable(diagnostics))
+
+    def test_a_step_that_never_answers_still_alerts(self):
+        from scripts.coding_discovery_tools.utils import plan_failure_is_actionable
+        plan, diagnostics, _ = self._detect(
+            self._result(**self._NO_KEYCHAIN_ITEM),
+            self._result(returncode=1, stderr="sudo: a password is required\n"),
+            subprocess.TimeoutExpired(cmd="su", timeout=15),
+        )
+        self.assertIsNone(plan)
+        self.assertTrue(plan_failure_is_actionable(diagnostics))
+
+    def test_signed_in_without_a_plan_still_alerts(self):
+        from scripts.coding_discovery_tools.utils import plan_failure_is_actionable
+        signed_in = json.dumps({"loggedIn": True, "authMethod": "claude.ai"})
+        plan, diagnostics, _ = self._detect(
+            self._result(**self._NO_KEYCHAIN_ITEM),
+            self._result(stdout=signed_in),
+        )
+        self.assertIsNone(plan)
+        launchctl = {d["category"]: d["data"] for d in diagnostics}["launchctl_asuser"]
+        self.assertIs(launchctl["logged_in"], True)
+        self.assertTrue(plan_failure_is_actionable(diagnostics))
+

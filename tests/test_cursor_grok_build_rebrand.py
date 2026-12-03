@@ -396,6 +396,8 @@ class LinuxReadsTheVersionFromEitherLauncher(unittest.TestCase):
         self.assertEqual([os.path.realpath(real)], ran,
                          "the symlink itself was executed, not its target")
 
+    @unittest.skipIf(os.name == "nt",
+                     "safe_exec_argv is a documented no-op on Windows")
     def test_a_renamed_launcher_keeps_its_version_under_root(self):
         """The whole point of resolving. The exec guard refuses a launcher whose
         resolved name differs from its own -- it cannot tell a vendor rename from
@@ -403,7 +405,10 @@ class LinuxReadsTheVersionFromEitherLauncher(unittest.TestCase):
 
         Ownership and permissions are not the subject here, so the guard's path
         check is taken as passing; what is asserted is that the name no longer
-        costs the version.
+        costs the version. The refusal it contrasts against exists only on POSIX:
+        ``safe_exec_argv`` returns the command untouched on Windows, because
+        nothing there can refuse a path. The resolving itself is asserted on every
+        platform by the sibling test above.
         """
         import os
         import tempfile

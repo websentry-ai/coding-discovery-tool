@@ -18,6 +18,7 @@ from ...constants import MAX_SEARCH_DEPTH, scan_dir_entries
 from ...cursor_rules_helpers import (
     is_cursor_rule_md_file, is_agents_md_file, extract_cursor_rules_from_dir,
     LEGACY_RULES_MARKERS,
+    symlinked_legacy_rules_file,
 )
 from ...macos_extraction_helpers import (
     add_rule_to_project,
@@ -141,18 +142,6 @@ class MacOSCursorRulesExtractor(BaseCursorRulesExtractor):
             add_rule_to_project, projects_by_root, str(project_root_path), scope="project"
         )
 
-    def _extract_legacy_rules_file(self, legacy_file: Path, projects_by_root: Dict[str, List[Dict]]) -> None:
-        """One project's legacy ``.cursorrules``, found as a project-root marker.
-
-        Matched as a file in its own right, not beside a ``.cursor/`` directory:
-        the legacy format predates that directory and a repo that never migrated
-        has nothing else, so keying off the directory missed the project whole.
-        """
-        extract_and_add_rule(
-            legacy_file, find_cursor_project_root, add_rule_to_project,
-            projects_by_root, scope="project"
-        )
-
         try:
             for item in project_root_path.iterdir():
                 if item.is_file() and is_agents_md_file(item.name):
@@ -175,6 +164,22 @@ class MacOSCursorRulesExtractor(BaseCursorRulesExtractor):
                     continue
         except (PermissionError, OSError):
             pass
+
+        linked_legacy = symlinked_legacy_rules_file(cursor_dir.parent)
+        if linked_legacy is not None:
+            self._extract_legacy_rules_file(linked_legacy, projects_by_root)
+
+    def _extract_legacy_rules_file(self, legacy_file: Path, projects_by_root: Dict[str, List[Dict]]) -> None:
+        """One project's legacy ``.cursorrules``, found as a project-root marker.
+
+        Matched as a file in its own right, not beside a ``.cursor/`` directory:
+        the legacy format predates that directory and a repo that never migrated
+        has nothing else, so keying off the directory missed the project whole.
+        """
+        extract_and_add_rule(
+            legacy_file, find_cursor_project_root, add_rule_to_project,
+            projects_by_root, scope="project"
+        )
 
     def _walk_for_agents_md(
         self,

@@ -372,9 +372,8 @@ def _read_grok_config_text(
     try:
         fd = open_contained(config_path, boundary_real, check_owner=check_owner)
     except NotContainedError as e:
-        # The error says which rule refused it -- resolving outside the boundary,
-        # a link, or an owner other than the boundary's. "Outside" alone sent the
-        # last reader looking for the wrong cause.
+        # The error names which rule refused it -- resolving outside the boundary,
+        # a link, or a foreign owner -- since "outside" alone is ambiguous.
         logger.warning(f"Refusing {GROK_CLI_TOOL_NAME} config: {e}")
         return None
     except FileNotFoundError:

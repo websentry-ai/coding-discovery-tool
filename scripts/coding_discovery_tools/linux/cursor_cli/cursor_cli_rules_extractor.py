@@ -14,7 +14,7 @@ from ...linux_extraction_helpers import (
     is_user_level_tool_dir,
     walk_for_tool_directories,
 )
-from ...cursor_rules_helpers import LEGACY_RULES_MARKERS
+from ...cursor_rules_helpers import LEGACY_RULES_MARKERS, symlinked_legacy_rules_file
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +87,10 @@ class LinuxCursorCliRulesExtractor(BaseCursorCliRulesExtractor):
                     project_root = rule_info.get("project_root")
                     if project_root:
                         add_rule_to_project(rule_info, project_root, projects_by_root)
+
+        linked_legacy = symlinked_legacy_rules_file(cursor_dir.parent)
+        if linked_legacy is not None:
+            self._extract_legacy_rules_file(linked_legacy, projects_by_root)
 
     def _extract_legacy_rules_file(self, legacy_file: Path, projects_by_root: Dict) -> None:
         """One project's legacy ``.cursorrules``, found as a project-root marker.

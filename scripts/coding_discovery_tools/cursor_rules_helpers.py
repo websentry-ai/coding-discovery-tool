@@ -6,13 +6,27 @@ Cursor rules extractors to avoid code duplication.
 """
 
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 
 #: Cursor's legacy project rules file. It predates ``.cursor/`` and a repo that
 #: never migrated has nothing else, so it has to be matched as a project-root
 #: marker in its own right rather than found beside that directory.
 LEGACY_RULES_MARKERS = frozenset({".cursorrules"})
+
+
+def symlinked_legacy_rules_file(project_root_path: Path) -> Optional[Path]:
+    """The project's ``.cursorrules`` when it is a link, else None.
+
+    The shared marker index judges the link itself, so a linked legacy file never
+    reaches the marker handler. A repo that keeps it as a link to a rules file
+    elsewhere in its tree was reported before the marker route and still is.
+    """
+    legacy = project_root_path / ".cursorrules"
+    try:
+        return legacy if legacy.is_symlink() and legacy.is_file() else None
+    except OSError:
+        return None
 
 
 def is_cursor_rule_md_file(filename: str) -> bool:

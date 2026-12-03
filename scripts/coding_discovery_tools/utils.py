@@ -2184,11 +2184,23 @@ def _get_compatible_shell(username: str) -> str:
     return "/bin/bash"
 
 
+def _first_stderr_line(stderr: Optional[str], limit: int = 200) -> Optional[str]:
+    """First non-empty stderr line, long token-like runs masked, for plan diagnostics."""
+    if not isinstance(stderr, str):
+        return None
+    for line in stderr.splitlines():
+        line = line.strip()
+        if line:
+            return re.sub(r"[A-Za-z0-9_\-+/=.]{32,}", "[redacted]", line)[:limit]
+    return None
+
+
 def _run_auth_status(
     cmd: list,
     username: str,
     method: str = "direct",
     env: Optional[dict] = None,
+    error_info: Optional[dict] = None,
 ) -> Tuple[bool, Optional[str], Optional[str], Optional[str]]:
     """Execute an auth-status command and parse the subscription type.
 
@@ -2201,7 +2213,11 @@ def _run_auth_status(
 
     The direct branch runs a resolved binary without dropping privileges, unlike the
     launchctl and su branches, so it takes the same gate as run_command.
+
+    On failure, ``error_info`` (when given) gets the exit code and first stderr line.
     """
+    if error_info is None:
+        error_info = {}
     cmd = safe_exec_argv(cmd)
     if cmd is None:
         return False, None, None, None
@@ -2215,6 +2231,8 @@ def _run_auth_status(
         )
 
         if result.returncode != 0:
+            error_info["rc"] = result.returncode
+            error_info["stderr"] = _first_stderr_line(getattr(result, "stderr", None))
             logger.debug(
                 f"claude auth status ({method}) returned non-zero for "
                 f"{username}: rc={result.returncode}, "
@@ -2231,17 +2249,20 @@ def _run_auth_status(
         return (True, plan, auth_method, api_key_source)
 
     except subprocess.TimeoutExpired:
+        error_info["error"] = "timeout"
         logger.debug(f"claude auth status ({method}) timed out for {username}")
         return (False, None, None, None)
     except json.JSONDecodeError:
+        error_info["error"] = "non_json_output"
         logger.warning(f"claude auth status ({method}) returned non-JSON for {username}")
         return (False, None, None, None)
     except OSError as e:
+        error_info["error"] = f"{type(e).__name__}: {e.strerror or e}"[:200]
         logger.debug(f"Could not run claude auth status ({method}) for {username}: {e}")
         return (False, None, None, None)
 
 
-def _get_plan_from_keychain(username: str) -> Optional[str]:
+def _get_plan_from_keychain(username: str, error_info: Optional[dict] = None) -> Optional[str]:
     """Read Claude Code subscription plan directly from macOS Keychain.
 
     Reads the ``Claude Code-credentials`` entry for the given user from
@@ -2254,10 +2275,13 @@ def _get_plan_from_keychain(username: str) -> Optional[str]:
 
     Args:
         username: macOS username whose keychain entry to read.
+        error_info: When given, gets the exit code and first stderr line on failure.
 
     Returns:
         Subscription type string (e.g. "max", "pro") or None on any failure.
     """
+    if error_info is None:
+        error_info = {}
     cmd = [
         "security", "find-generic-password",
         "-s", KEYCHAIN_SERVICE_NAME,
@@ -2284,6 +2308,7 @@ def _get_plan_from_keychain(username: str) -> Optional[str]:
             # Neither scoped to their keychain nor run as them: this would read
             # the scanner's own, so a hit would belong to the wrong account.
             logger.debug(f"No keychain context for {username}; skipping the probe")
+            error_info["error"] = "no_keychain_context"
             return None
 
     try:
@@ -2294,6 +2319,9 @@ def _get_plan_from_keychain(username: str) -> Optional[str]:
             timeout=KEYCHAIN_TIMEOUT,
         )
         if result.returncode != 0:
+            # stdout carries the credentials on success; only stderr is ever recorded.
+            error_info["rc"] = result.returncode
+            error_info["stderr"] = _first_stderr_line(getattr(result, "stderr", None))
             logger.debug(f"No keychain entry for {username}: rc={result.returncode}")
             return None
 
@@ -2304,12 +2332,15 @@ def _get_plan_from_keychain(username: str) -> Optional[str]:
         return plan
 
     except subprocess.TimeoutExpired:
+        error_info["error"] = "timeout"
         logger.debug(f"Keychain read timed out for {username}")
         return None
     except (json.JSONDecodeError, ValueError):
+        error_info["error"] = "non_json_output"
         logger.debug(f"Keychain entry for {username} is not valid JSON")
         return None
     except OSError as e:
+        error_info["error"] = f"{type(e).__name__}: {e.strerror or e}"[:200]
         logger.debug(f"Could not read keychain for {username}: {e}")
         return None
 
@@ -2473,13 +2504,14 @@ def _detect_claude_subscription_type(
 
         # Fast path: read directly from macOS Keychain (no CLI needed)
         if platform.system() == "Darwin":
-            plan = _get_plan_from_keychain(username)
+            keychain_error: dict = {}
+            plan = _get_plan_from_keychain(username, error_info=keychain_error)
             if diagnostics is not None:
                 diagnostics.append({
                     "category": "keychain",
                     "message": f"Keychain result: {plan}" if plan else "Keychain returned None",
                     "level": "info" if plan else "warning",
-                    "data": {"plan": plan},
+                    "data": {"plan": plan, **keychain_error},
                 })
             if plan:
                 return plan
@@ -2525,13 +2557,16 @@ def _detect_claude_subscription_type(
                     shell, "-lc",
                     auth_cmd,
                 ]
-                ok, plan, auth_method, key_source = _run_auth_status(cmd, username, method="launchctl asuser")
+                run_error: dict = {}
+                ok, plan, auth_method, key_source = _run_auth_status(
+                    cmd, username, method="launchctl asuser", error_info=run_error
+                )
                 if diagnostics is not None:
                     diagnostics.append({
                         "category": "launchctl_asuser",
                         "message": f"ok={ok}, plan={plan}",
                         "level": "info" if ok else "warning",
-                        "data": {"ok": ok, "plan": plan, "auth_method": auth_method, "key_source": key_source, "uid": uid, "shell": shell},
+                        "data": {"ok": ok, "plan": plan, "auth_method": auth_method, "key_source": key_source, "uid": uid, "shell": shell, **run_error},
                     })
                 if ok:
                     return plan
@@ -2558,13 +2593,14 @@ def _detect_claude_subscription_type(
                 "su", "-", username, "-c",
                 auth_cmd,
             ]
-            ok, plan, auth_method, key_source = _run_auth_status(cmd, username, method="su")
+            run_error = {}
+            ok, plan, auth_method, key_source = _run_auth_status(cmd, username, method="su", error_info=run_error)
             if diagnostics is not None:
                 diagnostics.append({
                     "category": "su_fallback",
                     "message": f"ok={ok}, plan={plan}",
                     "level": "info" if ok else "warning",
-                    "data": {"ok": ok, "plan": plan, "auth_method": auth_method, "key_source": key_source},
+                    "data": {"ok": ok, "plan": plan, "auth_method": auth_method, "key_source": key_source, **run_error},
                 })
             if ok:
                 return plan
@@ -2588,7 +2624,10 @@ def _detect_claude_subscription_type(
                     f"Overriding HOME to {real_home} for {username} "
                     f"(daemon container detected)"
                 )
-        ok, plan, auth_method, key_source = _run_auth_status(cmd, username, method="direct", env=env)
+        run_error = {}
+        ok, plan, auth_method, key_source = _run_auth_status(
+            cmd, username, method="direct", env=env, error_info=run_error
+        )
         # Distinguishes "we declined to run it" from "it ran and said nothing".
         gate_refused = safe_exec_argv(cmd) is None
         if diagnostics is not None:
@@ -2605,6 +2644,7 @@ def _detect_claude_subscription_type(
                     "shell_fallback": shell_fallback,
                     "gate_refused": gate_refused,
                     "daemon_container": is_container if is_darwin else False,
+                    **run_error,
                 },
             })
         return plan

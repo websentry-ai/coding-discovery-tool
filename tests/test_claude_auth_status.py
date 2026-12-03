@@ -1035,3 +1035,94 @@ class TestClaudeMaxPlanRefinement(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPlanDiagnosticsCarryFailureDetail(unittest.TestCase):
+    """Each failed plan-detection step records why it failed, for the Sentry alert."""
+
+    def setUp(self):
+        helpers = patch(f"{_MOD}._safe_helper", side_effect=lambda name: name)
+        helpers.start()
+        self.addCleanup(helpers.stop)
+
+    @staticmethod
+    def _result(stdout="", returncode=0, stderr=""):
+        mock = MagicMock(spec=subprocess.CompletedProcess)
+        mock.stdout = stdout
+        mock.returncode = returncode
+        mock.stderr = stderr
+        return mock
+
+    def _by_category(self, diagnostics):
+        return {d["category"]: d["data"] for d in diagnostics}
+
+    @patch(f"{_MOD}._is_daemon_container", return_value=False)
+    @patch(f"{_MOD}._get_real_home", return_value="/Users/alice")
+    @patch(f"{_MOD}._get_compatible_shell", return_value="/bin/zsh")
+    @patch(f"{_MOD}._get_uid_for_user", return_value=501)
+    @patch(f"{_MOD}.platform.system", return_value="Darwin")
+    @patch(f"{_MOD}._is_root", return_value=True)
+    @patch(f"{_MOD}.subprocess.run")
+    def test_root_mac_failures_record_exit_code_and_stderr(self, mock_run, *_):
+        token = "sk-ant-oat01-" + "A" * 60
+        mock_run.side_effect = [
+            self._result(returncode=44, stderr=(
+                "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.\n"
+            )),
+            self._result(returncode=1, stderr=f"\nsudo: a password is required {token}\nsecond line\n"),
+            subprocess.TimeoutExpired(cmd="su", timeout=15),
+        ]
+        diagnostics = []
+        # The binary is user-owned, so the root direct exec is refused and never runs.
+        with patch(f"{_MOD}._running_as_root", return_value=True), \
+                patch(f"{_MOD}._is_safe_exec_path", return_value=False):
+            plan = get_claude_subscription_type(
+                "alice", "/Users/alice/.local/bin/claude", diagnostics=diagnostics
+            )
+        self.assertIsNone(plan)
+        data = self._by_category(diagnostics)
+
+        self.assertEqual(data["keychain"]["rc"], 44)
+        self.assertIn("could not be found", data["keychain"]["stderr"])
+
+        self.assertEqual(data["launchctl_asuser"]["rc"], 1)
+        self.assertEqual(
+            data["launchctl_asuser"]["stderr"], "sudo: a password is required [redacted]"
+        )
+        self.assertNotIn(token, json.dumps(diagnostics))
+
+        self.assertEqual(data["su_fallback"]["error"], "timeout")
+        self.assertNotIn("rc", data["su_fallback"])
+
+        self.assertTrue(data["direct_exec"]["gate_refused"])
+        self.assertNotIn("rc", data["direct_exec"])
+        self.assertEqual(mock_run.call_count, 3)
+
+    @patch(f"{_MOD}._running_as_root", return_value=False)
+    @patch(f"{_MOD}._is_root", return_value=False)
+    @patch(f"{_MOD}.platform.system", return_value="Linux")
+    @patch(f"{_MOD}.subprocess.run")
+    def test_direct_exec_failure_records_exit_code_and_stderr(self, mock_run, *_):
+        mock_run.return_value = self._result(returncode=1, stderr="Error: not logged in\n")
+        diagnostics = []
+        get_claude_subscription_type("alice", "/usr/local/bin/claude", diagnostics=diagnostics)
+        data = self._by_category(diagnostics)["direct_exec"]
+        self.assertEqual((data["rc"], data["stderr"]), (1, "Error: not logged in"))
+        self.assertFalse(data["gate_refused"])
+
+    @patch(f"{_MOD}._is_daemon_container", return_value=False)
+    @patch(f"{_MOD}._get_real_home", return_value="/Users/alice")
+    @patch(f"{_MOD}._get_uid_for_user", return_value=501)
+    @patch(f"{_MOD}.platform.system", return_value="Darwin")
+    @patch(f"{_MOD}._is_root", return_value=True)
+    @patch(f"{_MOD}.subprocess.run")
+    def test_keychain_success_records_no_error_fields(self, mock_run, *_):
+        creds = {"claudeAiOauth": {"subscriptionType": "max", "accessToken": "secret-token"}}
+        mock_run.return_value = self._result(stdout=json.dumps(creds))
+        diagnostics = []
+        plan = get_claude_subscription_type(
+            "alice", "/usr/local/bin/claude", diagnostics=diagnostics
+        )
+        self.assertEqual(plan, "max")
+        self.assertEqual(self._by_category(diagnostics)["keychain"], {"plan": "max"})
+        self.assertNotIn("secret-token", json.dumps(diagnostics))

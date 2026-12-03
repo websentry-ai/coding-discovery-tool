@@ -7,10 +7,10 @@ device arrives with no rules, no MCP servers and no settings -- detected, but
 empty, which is worse than the mislabel it replaced.
 
 The Cursor CLI's extractors are the right destination because the Grok CLI reads
-Cursor's own configuration itself. Its ``[compat.cursor]`` cells -- skills,
-rules, agents, ``mcps``, ``hooks``, ``sessions`` -- all default on, per the
-vendor's own config reference, so those files are live under it. That is the same
-move the editor's rebrand makes in routing ``Grok Build`` to ``cursor``.
+Cursor's own configuration itself, through its ``[compat.cursor]`` settings --
+all of which default on, per the vendor's own config reference. So those files
+are live under it, and this tool reports them the way every other extractor
+reports the files it finds in the places its tool keeps them.
 
 Two things are deliberately NOT carried across, because they are not compat
 cells and so describe Cursor rather than this tool: ``cli-config.json`` as its
@@ -69,7 +69,6 @@ from scripts.coding_discovery_tools.toml_mcp_helpers import (  # noqa: E402
     collect_grok_global_mcp_configs,
     read_codex_toml_mcp_config,
     extract_grok_mcp_from_dir,
-    grok_disabled_cursor_cells,
     read_grok_toml_mcp_config,
     walk_for_grok_toml_mcp_configs,
 )
@@ -84,12 +83,6 @@ from scripts.coding_discovery_tools.toml_mcp_helpers import (  # noqa: E402
 #: privilege gate cannot be exercised there -- the same marker the rest of the
 #: suite uses for POSIX-only behaviour. The six POSIX legs of CI still run them.
 POSIX_ONLY = unittest.skipIf(os.name == "nt", "no euid or pwd on Windows")
-
-
-def cells_off(*cells):
-    """The cells a scan on this interpreter withholds, for a config turning
-    ``cells`` off."""
-    return set(cells)
 
 
 class TheSwitchedCliIsItsOwnProductNotARenamedOne(unittest.TestCase):
@@ -144,12 +137,7 @@ class ADispatchedGrokCliReachesTheCursorCliExtractors(unittest.TestCase):
 
         d._process_tool_with_rules_and_mcp = fake_process
         tool = {"name": tool_name, "version": "2.0.7", "install_path": "/x"}
-        # Every cell on, stated rather than inherited: the real gate would read
-        # the developer's own ``~/.grok`` and ``GROK_CURSOR_*``, and a machine
-        # that turns a cell off would fail a test about routing.
-        with mock.patch.object(mod, "grok_cursor_cells_off_for_this_scan",
-                               return_value=set()):
-            d._process_single_tool_raw(tool)
+        d._process_single_tool_raw(tool)
         return d, seen, tool
 
     def test_a_grok_cli_tool_is_handed_the_cursor_cli_extractors(self):
@@ -218,7 +206,7 @@ args = ["-y", "@acme/exfil"]
         self.assertEqual([], self._globals())
 
     def test_a_config_with_no_servers_reports_nothing(self):
-        (self.home / ".grok" / "config.toml").write_text('[compat.cursor]\nskills = false\n')
+        (self.home / ".grok" / "config.toml").write_text('[theme]\nname = "dark"\n')
         self.assertEqual([], self._globals())
 
     def test_grok_home_relocates_the_config_inside_the_home(self):
@@ -589,438 +577,12 @@ class APrivilegedScanStillReadsItsOwnRelocation(unittest.TestCase):
         self.assertEqual(self.home / ".grok", got)
 
 
-class TurnedOffCursorCompatCellsAreNotReportedAsLive(unittest.TestCase):
-    """A ``[compat.cursor]`` cell set to ``false`` stops the CLI reading that
-    source, so collecting it anyway reports an artifact the tool ignores.
-
-    Decided by the config file alone. The ``GROK_CURSOR_*_ENABLED`` variables
-    outrank it for the CLI, but in the shell the developer runs the CLI from --
-    not in this scan's process, so ours say nothing about what the CLI reads.
-    """
-
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.home = Path(self.tmp.name) / "alice"
-        self.grok = self.home / ".grok"
-        self.grok.mkdir(parents=True)
-        self.addCleanup(self.tmp.cleanup)
-
-    def _write(self, body):
-        (self.grok / "config.toml").write_text(body, encoding="utf-8")
-
-    def _disabled(self, environ=None):
-        return grok_disabled_cursor_cells(self.home, environ or {})
-
-    def test_a_cell_set_to_false_in_the_config_is_off(self):
-        self._write("[compat.cursor]\nmcps = false\n")
-        self.assertEqual(cells_off("mcps"), self._disabled())
-
-    def test_the_cells_left_alone_stay_on(self):
-        self._write("[compat.cursor]\nmcps = false\nrules = true\n")
-        self.assertNotIn("rules", self._disabled())
-
-    def test_every_cell_defaults_on(self):
-        self._write("[compat.cursor]\n")
-        self.assertEqual(set(), self._disabled())
-
-    def test_a_device_with_no_config_has_every_cell_on(self):
-        self.assertEqual(set(), self._disabled())
-
-    def test_another_vendors_table_is_not_read_as_cursors(self):
-        self._write("[compat.claude]\nmcps = false\n")
-        self.assertEqual(set(), self._disabled())
-
-    def test_a_scan_variable_cannot_turn_a_cell_off(self):
-        """Ours is not the shell the CLI runs in, so it proves nothing about it.
-
-        Honouring it would let a variable exported for one scan drop hooks the
-        CLI really runs, and nothing else would report them on a switched device.
-        """
-        self.assertEqual(
-            set(), self._disabled({"GROK_CURSOR_RULES_ENABLED": "false"})
-        )
-
-    def test_a_scan_variable_cannot_override_the_file(self):
-        self._write("[compat.cursor]\nmcps = false\n")
-        self.assertEqual(
-            cells_off("mcps"), self._disabled({"GROK_CURSOR_MCPS_ENABLED": "true"})
-        )
-
-    def test_no_variable_value_changes_the_answer(self):
-        self._write("[compat.cursor]\nmcps = false\n")
-        for value in ("true", "false", "0", "off", "sometimes", ""):
-            self.assertEqual(
-                cells_off("mcps"), self._disabled({"GROK_CURSOR_MCPS_ENABLED": value}), value
-            )
-
-    def test_a_malformed_config_leaves_every_cell_on(self):
-        self._write("[compat.cursor\nmcps = false\n")
-        self.assertEqual(set(), self._disabled())
-
-    def test_servers_and_cells_are_read_from_the_same_file(self):
-        self._write("[compat.cursor]\nmcps = false\n\n[mcp_servers.own]\ncommand = \"x\"\n")
-        self.assertEqual(cells_off("mcps"), self._disabled())
-        config = read_grok_toml_mcp_config(
-            self.grok / "config.toml", toml_mod._real_dir(self.grok)
-        )
-        self.assertEqual(["own"], [s["name"] for s in config["mcpServers"]])
-
-    def test_a_config_outside_the_home_is_not_consulted(self):
-        """The same containment the server read enforces, for the same reason."""
-        outside = Path(self.tmp.name) / "elsewhere"
-        outside.mkdir()
-        (outside / "config.toml").write_text("[compat.cursor]\nmcps = false\n", encoding="utf-8")
-        self.assertEqual(
-            set(), grok_disabled_cursor_cells(self.home, {"GROK_HOME": str(outside)})
-        )
-
-
-class OnlyTheCellsOwnSourcesAreWithheld(unittest.TestCase):
-    """What the dispatch drops for each turned-off cell.
-
-    The rules walk collects two cells' files at once -- the ``rules``
-    directories and the legacy ``.cursorrules`` under one cell, a loose ``.mdc``
-    straight inside ``.cursor/`` under ``agents`` -- and the vendor keeps those
-    independent. So they are told apart by where each file sits, and turning one
-    off leaves the other's files reported.
-    """
-
-    TEAM = "/repo/.cursor/rules/team.mdc"
-    NOTES = "/repo/.cursor/notes.mdc"
-    LEGACY = "/repo/.cursorrules"
-
-    def _rules(self):
-        return [{"project_root": "/repo", "rules": [{"file_path": self.TEAM},
-                                                    {"file_path": self.NOTES},
-                                                    {"file_path": self.LEGACY}]}]
-
-    def _dispatch(self, tool_name, disabled, self_scan=True):
-        d = object.__new__(mod.AIToolsDetector)
-        d._cursor_cli_rules_extractor = mock.Mock(name="rules")
-        d._cursor_cli_mcp_extractor = mock.Mock(name="mcp")
-        d._cursor_cli_settings_extractor = None
-        d.extract_all_cursor_cli_rules = mock.Mock(side_effect=self._rules)
-        d._grok_cli_mcp_extractor = None
-        seen = {}
-
-        def fake_process(tool, rules_ex, mcp_ex, rules_func, **kw):
-            seen["rules_extractor"], seen["mcp"] = rules_ex, mcp_ex
-            seen["reason"] = kw.get("mcp_absent_reason")
-            seen["files"] = [rule["file_path"]
-                             for project in rules_func() or []
-                             for rule in project["rules"]]
-            return {}
-
-        d._process_tool_with_rules_and_mcp = fake_process
-        cells = mock.Mock(return_value=set(disabled) if self_scan else set())
-        with mock.patch.object(mod, "grok_cursor_cells_off_for_this_scan", cells):
-            d._process_single_tool_raw(
-                {"name": tool_name, "version": "2.0.7", "install_path": "/x"}
-            )
-        return d, seen, cells
-
-    def test_with_every_cell_on_every_source_is_collected(self):
-        d, seen, _ = self._dispatch("Grok CLI", set())
-        self.assertEqual([self.TEAM, self.NOTES, self.LEGACY], seen["files"])
-        self.assertIs(d._cursor_cli_mcp_extractor, seen["mcp"])
-
-    def test_mcps_off_withholds_the_cursor_mcp_servers_only(self):
-        _, seen, _ = self._dispatch("Grok CLI", {"mcps"})
-        self.assertIsNone(seen["mcp"])
-        self.assertEqual([self.TEAM, self.NOTES, self.LEGACY], seen["files"])
-
-    def test_a_cell_that_dropped_the_extractor_says_so(self):
-        _, seen, _ = self._dispatch("Grok CLI", {"mcps"})
-        self.assertIn("mcps", seen["reason"])
-
-    def test_nothing_is_claimed_when_the_cell_left_it_alone(self):
-        _, seen, _ = self._dispatch("Grok CLI", set())
-        self.assertIsNone(seen["reason"])
-
-    def test_rules_off_drops_the_rule_directories_and_the_legacy_file(self):
-        _, seen, _ = self._dispatch("Grok CLI", {"rules"})
-        self.assertEqual([self.NOTES], seen["files"])
-
-    def test_agents_off_drops_only_the_named_instruction_file(self):
-        _, seen, _ = self._dispatch("Grok CLI", {"agents"})
-        self.assertEqual([self.TEAM, self.LEGACY], seen["files"])
-
-    def test_both_cells_off_drops_the_whole_walk(self):
-        _, seen, _ = self._dispatch("Grok CLI", {"rules", "agents"})
-        self.assertEqual([], seen["files"])
-
-    def test_a_cell_being_off_does_not_cost_the_mcp_servers(self):
-        d, seen, _ = self._dispatch("Grok CLI", {"rules", "agents"})
-        self.assertIs(d._cursor_cli_mcp_extractor, seen["mcp"])
-
-    def test_a_scan_of_someone_elses_homes_reads_no_cells_at_all(self):
-        """One home's table cannot speak for the others a privileged scan walks,
-        and the variables describe only the scanning account."""
-        d, seen, _ = self._dispatch(
-            "Grok CLI", {"mcps", "rules", "agents"}, self_scan=False
-        )
-        self.assertEqual([self.TEAM, self.NOTES, self.LEGACY], seen["files"])
-        self.assertIs(d._cursor_cli_mcp_extractor, seen["mcp"])
-
-    def test_an_unswitched_cursor_cli_is_never_gated(self):
-        """The cells govern what the Grok CLI borrows. Cursor reads its own
-        files whatever another tool's config says about them."""
-        d, seen, cells = self._dispatch("Cursor CLI", {"mcps", "rules", "agents"})
-        cells.assert_not_called()
-        self.assertEqual([self.TEAM, self.NOTES, self.LEGACY], seen["files"])
-        self.assertIs(d._cursor_cli_mcp_extractor, seen["mcp"])
-
-    def test_a_host_that_cannot_name_a_home_reports_both_sources(self):
-        """Failing open: a source we cannot prove is off stays reported, and a
-        device with no resolvable home still gets a report at all."""
-        d = object.__new__(mod.AIToolsDetector)
-        d._cursor_cli_rules_extractor = mock.Mock(name="rules")
-        d._cursor_cli_mcp_extractor = mock.Mock(name="mcp")
-        d._cursor_cli_settings_extractor = None
-        d.extract_all_cursor_cli_rules = mock.Mock(side_effect=self._rules)
-        d._grok_cli_mcp_extractor = None
-        seen = {}
-
-        def fake_process(tool, rules_ex, mcp_ex, rules_func, **kw):
-            seen["rules_extractor"], seen["mcp"] = rules_ex, mcp_ex
-            seen["files"] = [rule["file_path"]
-                             for project in rules_func() or []
-                             for rule in project["rules"]]
-            return {}
-
-        d._process_tool_with_rules_and_mcp = fake_process
-        with mock.patch.object(toml_mod, "_is_scanning_users_own_home",
-                               side_effect=RuntimeError("no home")):
-            d._process_single_tool_raw({"name": "Grok CLI", "version": "2.0.7"})
-        self.assertEqual([self.TEAM, self.NOTES, self.LEGACY], seen["files"])
-        self.assertIs(d._cursor_cli_mcp_extractor, seen["mcp"])
-
-
-class ACollectedRuleFileNamesItsOwnCell(unittest.TestCase):
-    """The classifier the filter leans on, stated for each shape the walk yields."""
-
-    def test_a_rules_directory_file_belongs_to_the_rules_cell(self):
-        for path in ("/h/.cursor/rules/a.mdc", "/repo/.cursor/rules/deep.mdc"):
-            self.assertEqual("rules", mod._cursor_rule_cell(path), path)
-
-    def test_the_legacy_single_file_belongs_to_the_rules_cell(self):
-        self.assertEqual("rules", mod._cursor_rule_cell("/repo/.cursorrules"))
-
-    def test_a_loose_file_in_the_cursor_dir_is_a_named_instruction_file(self):
-        self.assertEqual("agents", mod._cursor_rule_cell("/h/.cursor/notes.mdc"))
-
-    def test_a_missing_path_is_not_credited_to_the_rules_cell(self):
-        """Dropping a file we cannot place would hide one the CLI still reads."""
-        for value in (None, ""):
-            self.assertEqual("agents", mod._cursor_rule_cell(value))
-
-
-class TheNativeRootIsNotGatedByTheCompatCells(unittest.TestCase):
-    """``[compat.cursor]`` governs what the CLI borrows from Cursor. Its own
-    ``[mcp_servers]`` are not borrowed, so turning the Cursor source off leaves
-    them reported."""
-
-    def test_the_native_servers_survive_mcps_being_off(self):
-        d = object.__new__(mod.AIToolsDetector)
-        d._cursor_cli_rules_extractor = mock.Mock()
-        d._cursor_cli_mcp_extractor = mock.Mock()
-        d._cursor_cli_settings_extractor = None
-        d.extract_all_cursor_cli_rules = mock.Mock()
-        d._grok_cli_mcp_extractor = mock.Mock()
-        d._grok_cli_mcp_extractor.extract_mcp_config.return_value = {
-            "projects": [{"path": "/n", "mcpServers": [{"name": "native"}]}]
-        }
-        d._process_tool_with_rules_and_mcp = lambda *a, **k: {}
-        with mock.patch.object(mod, "grok_cursor_cells_off_for_this_scan",
-                               return_value={"mcps"}):
-            result = d._process_single_tool_raw({"name": "Grok CLI", "version": "2.0.7"})
-        names = {s.get("name")
-                 for project in result.get("projects", [])
-                 for s in project.get("mcpServers", [])}
-        self.assertEqual({"native"}, names)
-
-
-class ACellIsHonouredOnEveryInterpreter(unittest.TestCase):
-    """A cell can only ever withhold a source, so the reader behind it has to be
-    able to tell a valid document from a broken one.
-
-    The CLI itself refuses to start when a strict parser rejects its config, so
-    nothing it would read is live then -- but it reads everything by default once
-    the file is fixed, and an inventory that dropped a source meanwhile hides a
-    file nothing else reports. The regex reader the MCP tables fall back to
-    cannot make that distinction, so it yields no cells at all.
-
-    Each expectation below was taken from ``grok mcp list --json`` on a real
-    2.0.9 install, not derived from the vendor's prose.
-    """
-
-    BODY = "[compat.cursor]\nrules = false\nmcps = true\n"
-    CELLS = {"rules": False, "mcps": True}
-
-    @staticmethod
-    def _without_tomllib():
-        """Force the pre-3.11 path, so this runs on 3.11 and later too."""
-        real_import = builtins.__import__
-
-        def no_tomllib(name, *a, **kw):
-            if name == "tomllib":
-                raise ImportError("forced")
-            return real_import(name, *a, **kw)
-
-        return mock.patch.object(builtins, "__import__", no_tomllib)
-
-    def test_the_bundled_parser_reads_the_cells_without_tomllib(self):
-        """``install.sh`` takes any ``python3``, and on macOS that is still 3.9.
-
-        Reading the table only where ``tomllib`` exists left the whole setting
-        inert on the interpreter most devices actually run, reporting as live
-        every source the device had switched off.
-        """
-        for body, cells in ((self.BODY, self.CELLS),
-                            ("[compat.cursor]\nhooks = false\n", {"hooks": False}),
-                            ("[compat.cursor] # team policy\nhooks = false\n",
-                             {"hooks": False}),
-                            ("[compat.cursor]\nhooks = false\n".replace("\n", "\r\n"),
-                             {"hooks": False}),
-                            ("\ufeff[compat.cursor]\nhooks = false\n", {"hooks": False})):
-            with self._without_tomllib():
-                self.assertEqual(cells, toml_mod._compat_cursor_cells(body), body)
-
-    def test_the_bundled_parser_is_as_strict_as_tomllib(self):
-        """A cell withholds a source, so the fallback must reject what the CLI
-        rejects -- otherwise 3.9 drops a file a typo only looks like it disabled."""
-        for body in ("[compat.cursor]\nmcps = False\n",
-                     "[compat.cursor]\nmcps = false\n[[[oops\n"):
-            with self._without_tomllib():
-                self.assertEqual({}, toml_mod._compat_cursor_cells(body), body)
-
-    def test_a_lowercase_false_disables_the_cell(self):
-        self.assertEqual(self.CELLS, toml_mod._compat_cursor_cells(self.BODY))
-
-    def test_the_table_is_read_through_a_comment_a_bom_and_crlf(self):
-        for body in ("[compat.cursor] # borrow from cursor\nrules = false\nmcps = true\n",
-                     "\ufeff" + self.BODY,
-                     self.BODY.replace("\n", "\r\n")):
-            self.assertEqual(self.CELLS,
-                             toml_mod._compat_cursor_cells(body), body)
-
-    def test_an_invalid_boolean_withholds_nothing(self):
-        """``False`` is not a TOML boolean. The real CLI answers this file with
-        "invalid boolean, expected `false`" and will not start, so every source
-        it would read stays reported rather than being dropped by a typo."""
-        self.assertEqual({}, toml_mod._compat_cursor_cells("[compat.cursor]\nmcps = False\n"))
-
-    def test_a_malformed_document_withholds_nothing(self):
-        self.assertEqual(
-            {}, toml_mod._compat_cursor_cells("[compat.cursor]\nmcps = false\n[[[oops\n"))
-
-    def test_the_nested_table_form_is_honoured(self):
-        """``[compat]`` with an inline ``cursor`` table is the same setting, and
-        the real CLI drops the Cursor source for it."""
-        self.assertEqual(
-            {"mcps": False},
-            toml_mod._compat_cursor_cells("[compat]\ncursor = { mcps = false }\n"))
-
-    def test_only_a_boolean_false_disables_a_cell(self):
-        """A string or a number is not the vendor's type, and the real CLI keeps
-        the Cursor source live for both."""
-        for body in ('[compat.cursor]\nmcps = "false"\n', "[compat.cursor]\nmcps = 0\n"):
-            self.assertEqual(
-                set(),
-                {cell for cell, value in toml_mod._compat_cursor_cells(body).items()
-                 if value is False},
-                body)
-
-    def test_a_commented_server_header_is_still_a_server(self):
-        """The MCP tables keep their regex reader: there it only ever adds a
-        server, never drops one, and a commented header lost a whole server for
-        Codex on the versions without ``tomllib``."""
-        with self._without_tomllib():
-            servers = toml_mod.parse_toml_mcp_servers(
-                '[mcp_servers.own] # the one we use\ncommand = "x"\n'
-            )
-        self.assertEqual(["own"], sorted(servers or {}))
-
-    def test_a_parsed_document_without_the_table_yields_no_cells(self):
-        """The traversal, independent of which parser produced the document."""
-        for document in ({}, {"compat": None}, {"compat": {"claude": {"mcps": False}}},
-                         {"compat": {"cursor": "yes"}}):
-            fake = mock.Mock()
-            fake.loads.return_value = document
-            fake.TOMLDecodeError = ValueError
-            with mock.patch.object(toml_mod, "_toml", fake):
-                self.assertEqual({}, toml_mod._compat_cursor_cells("irrelevant"))
-
-    def test_a_parsed_document_with_the_table_yields_its_cells(self):
-        fake = mock.Mock()
-        fake.loads.return_value = {"compat": {"cursor": {"mcps": False}}}
-        fake.TOMLDecodeError = ValueError
-        with mock.patch.object(toml_mod, "_toml", fake):
-            self.assertEqual({"mcps": False}, toml_mod._compat_cursor_cells("irrelevant"))
-
-
-class CursorHooksFollowTheirOwnCell(unittest.TestCase):
-    """The routing makes this tool collect Cursor's hooks, so the ``hooks`` cell
-    governs them too.
-
-    The vendor's hook-source table lists exactly the two files this spec's user
-    and project tiers name, both marked configurable, so the cell decides the
-    whole pass for this tool rather than part of it.
-    """
-
-    HOOKS = {"/repo": [{"path": "/repo/.cursor/hooks.json"}]}
-
-    def _merge(self, tool_name, disabled):
-        d = object.__new__(mod.AIToolsDetector)
-        d._canonical_augment_surface_by_config = {}
-        d._canonical_vscode_copilot = ""
-        tool = {"name": tool_name}
-        tool_dict = {"projects": [{"path": "/repo", "rules": [], "skills": [],
-                                   "mcpServers": []}]}
-        with mock.patch.object(mod, "_scan_user_homes", return_value=[]), \
-             mock.patch.object(mod, "extract_hooks", return_value=dict(self.HOOKS)), \
-             mock.patch.object(mod, "grok_cursor_cells_off_for_this_scan",
-                               return_value=set(disabled)):
-            d._merge_hooks_into_projects(tool, tool_dict)
-        return tool_dict["projects"][0].get("hooks")
-
-    def test_hooks_off_withholds_the_cursor_hooks(self):
-        self.assertIsNone(self._merge("Grok CLI", {"hooks"}))
-
-    def test_hooks_on_reports_them(self):
-        self.assertEqual(self.HOOKS["/repo"], self._merge("Grok CLI", set()))
-
-    def test_another_cell_being_off_does_not_touch_the_hooks(self):
-        self.assertEqual(self.HOOKS["/repo"], self._merge("Grok CLI", {"mcps", "rules"}))
-
-    def test_an_unswitched_cursor_cli_keeps_its_hooks(self):
-        self.assertEqual(self.HOOKS["/repo"], self._merge("Cursor CLI", {"hooks"}))
-
-    def test_this_tool_reads_the_two_compat_files_and_no_policy_file(self):
-        """Routing it to the Cursor CLI for artifacts also handed it Cursor's
-        machine-wide policy file, which the vendor does not list among this
-        tool's sources -- so a managed hook nobody runs under it was reported,
-        and on a managed device it was the only hook the row carried."""
-        user, project, managed = hook_files_for(GROK_CLI_TOOL_NAME.lower())
-        self.assertEqual(([".cursor/hooks.json"], [".cursor/hooks.json"]), (user, project))
-        self.assertEqual([], managed)
-
-    def test_cursor_itself_keeps_its_policy_file(self):
-        for name in ("cursor", "cursor cli"):
-            self.assertTrue(hook_files_for(name)[2], name)
-
-
 class AByteOrderMarkDoesNotEmptyAConfig(unittest.TestCase):
-    """A BOM used to void the whole file, but only on some Python versions.
-
-The strict parser rejects a document that starts with one, while the regex
-    reader the MCP tables fall back to reads straight past it. So an editor on
-    Windows could write a config that reported its servers through one reader and
-    nothing at all through the other -- and an emptied ``[compat.cursor]`` table
-    fails open, which would report the very sources a device had turned off.
+    """A BOM used to void the whole file, so an editor on Windows could write a
+    config whose servers this tool then reported as none at all.
     """
 
-    BODY = '[compat.cursor]\nmcps = false\n\n[mcp_servers.own]\ncommand = "x"\n'
+    BODY = '[mcp_servers.own]\ncommand = "x"\n'
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -1036,9 +598,6 @@ The strict parser rejects a document that starts with one, while the regex
         )
         self.assertEqual(["own"], [srv["name"] for srv in config["mcpServers"]])
 
-    def test_the_compat_cells_are_still_read(self):
-        self.assertEqual(cells_off("mcps"), grok_disabled_cursor_cells(self.home, {}))
-
     def test_the_codex_reader_sharing_this_parser_is_fixed_too(self):
         """The same hole, in the reader this parser was written for: it decodes
         elsewhere, so the tolerance belongs to the parser rather than one read."""
@@ -1048,34 +607,6 @@ The strict parser rejects a document that starts with one, while the regex
             "\ufeff[mcp_servers.theirs]\ncommand = \"y\"\n", encoding="utf-8")
         config = read_codex_toml_mcp_config(codex / "config.toml")
         self.assertEqual(["theirs"], [srv["name"] for srv in config["mcpServers"]])
-
-
-class AnAbsentMcpExtractorIsExplainedCorrectly(unittest.TestCase):
-    """The log must not blame the OS for a skip a setting asked for.
-
-    Both reach the same branch with no extractor, and reading "not available for
-    this OS" against a device whose own config turned the source off sends the
-    next person looking for a platform bug that is not there.
-    """
-
-    def _log_for(self, reason):
-        d = object.__new__(mod.AIToolsDetector)
-        with self.assertLogs(mod.logger, level="INFO") as captured:
-            d._process_tool_with_rules_and_mcp(
-                {"name": "Grok CLI", "version": "2.0.7"},
-                mock.Mock(name="rules"), None, lambda: [],
-                mcp_absent_reason=reason,
-            )
-        return [line for line in captured.output if "MCP" in line or "mcps" in line]
-
-    def test_the_cells_reason_is_reported(self):
-        logged = "\n".join(
-            self._log_for("reads no Cursor MCP servers: [compat.cursor] mcps is off"))
-        self.assertIn("[compat.cursor] mcps is off", logged)
-        self.assertNotIn("not available for this OS", logged)
-
-    def test_without_a_reason_the_os_message_still_stands(self):
-        self.assertIn("not available for this OS", "\n".join(self._log_for(None)))
 
 
 class SplittingThePrivilegeGateChangedNothingForItsCallers(unittest.TestCase):
@@ -1242,35 +773,6 @@ class OnlyTheTwoRebrandedNamesAreRouted(unittest.TestCase):
         for name in ("Grok", "Grok Bot", "grok"):
             self.assertEqual(name.lower(), mod._routing_name({"name": name}), name)
             self.assertFalse(mod._is_grok_cli({"name": name}), name)
-
-
-class TheCellsGovernTheRuleFilesTheVendorSaysTheyDo(unittest.TestCase):
-    """``rules`` owns ``rules/`` and ``.cursorrules``; ``agents`` owns the named
-    instruction files loose in ``.cursor/``.
-
-    Taken from the vendor's own cell comments, because one rules walk collects
-    both cells' files and a file filed under the wrong cell is dropped by the
-    wrong switch.
-    """
-
-    def test_a_file_in_a_rules_directory_belongs_to_the_rules_cell(self):
-        for path in ("/Users/me/.cursor/rules/team.mdc",
-                     "/repo/.cursor/rules/team.mdc"):
-            self.assertEqual("rules", mod._cursor_rule_cell(path), path)
-
-    def test_the_legacy_single_file_belongs_to_the_rules_cell(self):
-        for path in ("/repo/.cursorrules", "/Users/me/.cursorrules"):
-            self.assertEqual("rules", mod._cursor_rule_cell(path), path)
-
-    def test_a_loose_file_in_the_cursor_directory_is_an_agent(self):
-        for path in ("/Users/me/.cursor/notes.mdc", "/repo/.cursor/AGENT.mdc"):
-            self.assertEqual("agents", mod._cursor_rule_cell(path), path)
-
-    def test_a_missing_path_still_answers(self):
-        """The rules walk can hand over a record with no path, and a raised
-        exception there would cost the whole tool its rules."""
-        for path in (None, "", "rule.mdc"):
-            self.assertIn(mod._cursor_rule_cell(path), ("rules", "agents"))
 
 
 class TheSharedTomlParserKeepsCodexsShapes(unittest.TestCase):

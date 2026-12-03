@@ -130,7 +130,6 @@ try:
     from .skill_folder_helpers import attach_skill_folders
     from .plugin_extraction_helpers import extract_claude_code_plugins, extract_cursor_plugins, build_plugin_install_path_lookup, extract_plugin_skills
     from .agent_host_identity import GROK_CLI_TOOL_NAME
-    from .toml_mcp_helpers import grok_cursor_cells_off_for_this_scan
     from .path_containment import owned_boundary
     from .s3_uploader import compute_payload_hash
     from .shared_contents import has_repeated_texts
@@ -227,7 +226,6 @@ except ImportError:
     from scripts.coding_discovery_tools.skill_folder_helpers import attach_skill_folders
     from scripts.coding_discovery_tools.plugin_extraction_helpers import extract_claude_code_plugins, extract_cursor_plugins, build_plugin_install_path_lookup, extract_plugin_skills
     from scripts.coding_discovery_tools.agent_host_identity import GROK_CLI_TOOL_NAME
-    from scripts.coding_discovery_tools.toml_mcp_helpers import grok_cursor_cells_off_for_this_scan
     from scripts.coding_discovery_tools.path_containment import owned_boundary
     from scripts.coding_discovery_tools.s3_uploader import compute_payload_hash
     from scripts.coding_discovery_tools.shared_contents import has_repeated_texts
@@ -289,22 +287,6 @@ def _routing_name(tool) -> str:
 def _is_grok_cli(tool) -> bool:
     """True for the switched terminal agent, whatever casing was reported."""
     return (tool.get("name") or "").lower() == GROK_CLI_TOOL_NAME.lower()
-
-
-#: A loose ``.mdc`` straight inside ``.cursor/`` is a named instruction file,
-#: which the vendor puts under the ``agents`` cell; the ``rules`` cell owns the
-#: ``rules/`` directories and the legacy ``.cursorrules``. The two are
-#: independent, so a collected file has to say which one governs it.
-_CURSOR_RULES_DIR = "rules"
-_CURSOR_LEGACY_RULES_FILE = ".cursorrules"
-
-
-def _cursor_rule_cell(file_path) -> str:
-    """Which ``[compat.cursor]`` cell governs one collected Cursor rule file."""
-    path = Path(file_path or "")
-    if path.name == _CURSOR_LEGACY_RULES_FILE or path.parent.name == _CURSOR_RULES_DIR:
-        return "rules"
-    return "agents"
 
 
 def _metric_safe_name(name: str) -> str:
@@ -1440,7 +1422,6 @@ class AIToolsDetector:
         merge_mcp_func: Optional[Callable[[List[Dict], Dict[str, Dict]], None]] = None,
         skills_extractor: Optional[object] = None,
         extract_skills_func: Optional[Callable[[], Optional[Dict]]] = None,
-        mcp_absent_reason: Optional[str] = None,
     ) -> Dict[str, Dict]:
         """
         Helper method to process a tool that has both rules and MCP config extraction.
@@ -1531,10 +1512,7 @@ class AIToolsDetector:
                 logger.error(f"Error extracting {tool_name} MCP configs: {e}", exc_info=True)
                 report_to_sentry(e, {"phase": "extract", "tool_name": tool_name}, level="warning")
         else:
-            # A caller that dropped the extractor itself knows why; the OS is only
-            # the default reason, and reporting it for a deliberate skip misleads.
-            logger.info(f"  ⚠ {tool_name} "
-                        + (mcp_absent_reason or "MCP extractor not available for this OS"))
+            logger.info(f"  ⚠ {tool_name} MCP extractor not available for this OS")
 
         # Extract and merge Agent Skills (opt-in via extract_skills_func)
         if extract_skills_func is not None:
@@ -1543,47 +1521,6 @@ class AIToolsDetector:
             )
 
         return projects_dict
-
-    def _live_cursor_compat_sources(self, rules_extractor, mcp_extractor, extract_rules):
-        """The Cursor sources still live under this device's ``[compat.cursor]``.
-
-        A cell set to ``false`` stops the CLI reading that source, so collecting
-        it anyway reports an artifact the tool ignores. The cells are read on a
-        self-scan only: they resolve from this process's environment first, and
-        one home's table cannot speak for the other homes a privileged scan walks.
-
-        ``mcps`` governs exactly the two files the MCP extractor reads, so that
-        extractor is dropped whole. One rules walk collects two cells' files, so
-        those are filtered afterwards instead, leaving each cell standing alone.
-        """
-        disabled = grok_cursor_cells_off_for_this_scan()
-        if "mcps" in disabled:
-            logger.info("  [compat.cursor] mcps is off: skipping Cursor MCP servers")
-            mcp_extractor = None
-        rule_cells_off = disabled & {"rules", "agents"}
-        if rule_cells_off:
-            logger.info(f"  [compat.cursor] {'/'.join(sorted(rule_cells_off))} off: "
-                        "dropping the Cursor rule files they govern")
-            extract_rules = self._cursor_rules_from_live_cells(extract_rules, rule_cells_off)
-        return rules_extractor, mcp_extractor, extract_rules
-
-    @staticmethod
-    def _cursor_rules_from_live_cells(extract_rules, cells_off):
-        """``extract_rules`` with the files of each turned-off cell removed.
-
-        Told apart by where each file sits, which is what decides it for the CLI
-        too. A project left with no rules drops out; one that still has MCP
-        servers is re-added by the merge, as for any tool.
-        """
-        def extract():
-            kept = []
-            for project in extract_rules() or []:
-                rules = [rule for rule in project.get("rules") or []
-                         if _cursor_rule_cell(rule.get("file_path")) not in cells_off]
-                if rules:
-                    kept.append(dict(project, rules=rules))
-            return kept
-        return extract
 
     def _merge_grok_cli_native_mcp(self, projects_dict: Dict[str, Dict]) -> None:
         """Add the Grok CLI's own MCP servers to a report built from Cursor's files.
@@ -2427,11 +2364,6 @@ class AIToolsDetector:
         # otherwise match no spec and report no hooks at all.
         if hook_files_for(routing) is None:
             return  # this product reads no hook files; skip the home scan
-        # The Grok CLI's spec names only the two Cursor files it borrows, which
-        # is exactly what ``[compat.cursor] hooks`` governs.
-        if _is_grok_cli(tool) and "hooks" in grok_cursor_cells_off_for_this_scan():
-            logger.info("  [compat.cursor] hooks is off: skipping Cursor hooks")
-            return
         homes = _scan_user_homes()
         hooks_by_project = extract_hooks(routing, homes, project_paths)
         plist_hooks = [hook for record in tool.get("_settings") or []
@@ -3821,27 +3753,16 @@ class AIToolsDetector:
                 )
 
         elif _is_grok_cli(tool):
-            # Two live config roots, so both sets of extractors run: the Cursor
-            # CLI's for what it borrows through ``[compat.cursor]``, its own for
-            # ``<grok home>/config.toml`` on top. It is not a rebrand of the
-            # Cursor CLI, so Cursor's own posture is left out -- ``cli-config.json``
-            # is not one of the borrowed cells, and the plan belongs to an
-            # account a fresh install does not have.
-            rules_extractor, mcp_extractor, extract_rules = \
-                self._live_cursor_compat_sources(
-                    self._cursor_cli_rules_extractor,
-                    self._cursor_cli_mcp_extractor,
-                    self.extract_all_cursor_cli_rules,
-                )
-            mcp_absent_reason = None
-            if mcp_extractor is None and self._cursor_cli_mcp_extractor is not None:
-                mcp_absent_reason = "reads no Cursor MCP servers: [compat.cursor] mcps is off"
+            # Two config roots, so both sets of extractors run: the Cursor CLI's
+            # for the files this one reads through ``[compat.cursor]``, its own
+            # for ``<grok home>/config.toml`` on top. It is not a rebrand of the
+            # Cursor CLI, so Cursor's own posture is left out -- the plan belongs
+            # to an account a fresh install does not have.
             projects_dict = self._process_tool_with_rules_and_mcp(
                 tool,
-                rules_extractor,
-                mcp_extractor,
-                extract_rules,
-                mcp_absent_reason=mcp_absent_reason,
+                self._cursor_cli_rules_extractor,
+                self._cursor_cli_mcp_extractor,
+                self.extract_all_cursor_cli_rules,
             )
             self._merge_grok_cli_native_mcp(projects_dict)
 

@@ -10,7 +10,7 @@ import logging
 import os
 import re
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Set, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple, Union
 
 from .agent_host_identity import GROK_CLI_TOOL_NAME, grok_config_dir
 from .mcp_extraction_helpers import (
@@ -21,19 +21,10 @@ from .mcp_extraction_helpers import (
 )
 from .constants import MAX_CONFIG_FILE_SIZE
 from .path_containment import NotContainedError, open_contained
-from .utils import _is_scanning_users_own_home
 # The boundary must carry the same normalisation open_contained compares
 # against, or on a case-insensitive filesystem nothing ever matches.
 from .path_containment import _real as _real_dir
 from .project_dir_index import dispatch_matches
-
-try:
-    import tomllib as _toml
-except ImportError:  # Python < 3.11: tomli, the same parser, bundled with discovery
-    try:
-        from ._vendor import tomli as _toml
-    except ImportError:  # pragma: no cover - direct-script execution fallback
-        from _vendor import tomli as _toml
 
 logger = logging.getLogger(__name__)
 
@@ -472,80 +463,6 @@ def extract_grok_mcp_from_dir(
     )
     if config:
         configs.append(config)
-
-
-def _compat_cursor_cells(content: str) -> Dict[str, Any]:
-    """The ``[compat.cursor]`` table in TOML content, or empty when there is none.
-
-    Read with the strict parser on every version -- ``tomllib``, or the ``tomli``
-    bundled with discovery below 3.11 -- because a cell can only ever withhold a
-    source, and only a parser that rejects what the CLI itself rejects can tell a
-    disabled cell from a broken file. The regex reader the MCP tables fall back to
-    cannot: it took ``False`` and a malformed tail for a disabled cell, hiding
-    files the CLI was still reading.
-    """
-    try:
-        data = _toml.loads(_without_bom(content))
-    except _toml.TOMLDecodeError:
-        return {}
-    compat = data.get("compat")
-    cells = compat.get("cursor") if isinstance(compat, dict) else None
-    return cells if isinstance(cells, dict) else {}
-
-
-def grok_disabled_cursor_cells(
-    user_home,
-    environ: Optional[Mapping[str, str]] = None,
-) -> Set[str]:
-    """Which ``[compat.cursor]`` cells this user has switched off.
-
-    Every cell defaults on, so only an explicit ``false`` disables one: an
-    absent, unreadable or malformed config leaves them all on, as does any
-    config on a Python without ``tomllib``. That direction is deliberate --
-    reporting a source the CLI ignores overstates a posture, while withholding
-    one it reads hides an artifact that is really in use.
-
-    Read from the config file only. The ``GROK_CURSOR_*_ENABLED`` variables
-    outrank it for the CLI, but in whichever shell the developer runs the CLI
-    from -- not in this scan's environment, which is a different process and
-    often a service. Honouring ours would let a variable set for one scan drop
-    hooks the CLI really runs, and ``environ`` still locates the config because
-    ``$GROK_HOME`` is the account's own.
-    """
-    cells: Dict[str, Any] = {}
-    try:
-        config_dir = grok_config_dir(user_home, environ)
-        if config_dir is not None:
-            content = _read_grok_config_text(
-                config_dir / GROK_CONFIG_FILENAME, _real_dir(config_dir)
-            )
-            if content:
-                cells = _compat_cursor_cells(content)
-    except Exception as e:
-        logger.debug(f"Could not read {GROK_CLI_TOOL_NAME} compat settings: {e}")
-
-    return {cell for cell, value in cells.items() if value is False}
-
-
-def grok_cursor_cells_off_for_this_scan() -> Set[str]:
-    """The ``[compat.cursor]`` cells this scan can prove are off -- none unless
-    it is the scanning user's own unprivileged scan.
-
-    The cells are read per home, but applied to artifacts collected machine-wide,
-    so one home's table cannot speak for the others a privileged scan walks.
-    Until each source is attributed to the home it came from, only the scanning
-    user's own scan can withhold anything, and every other scan fails open --
-    over-reporting an inactive source beats hiding a live one.
-    """
-    try:
-        home = Path.home()
-        if not _is_scanning_users_own_home(home):
-            return set()
-        return grok_disabled_cursor_cells(home)
-    except Exception as e:
-        # Failing open: a source we cannot prove is off stays reported.
-        logger.debug(f"Could not read {GROK_CLI_TOOL_NAME} compat cells: {e}")
-        return set()
 
 
 def walk_for_grok_toml_mcp_configs(

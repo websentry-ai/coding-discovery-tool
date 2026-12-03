@@ -1056,6 +1056,7 @@ class TestPlanDiagnosticsCarryFailureDetail(unittest.TestCase):
     def _by_category(self, diagnostics):
         return {d["category"]: d["data"] for d in diagnostics}
 
+    @unittest.skipIf(os.name == "nt", "the root exec gate is a no-op on Windows")
     @patch(f"{_MOD}._is_daemon_container", return_value=False)
     @patch(f"{_MOD}._get_real_home", return_value="/Users/alice")
     @patch(f"{_MOD}._get_compatible_shell", return_value="/bin/zsh")

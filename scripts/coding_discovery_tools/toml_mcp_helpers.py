@@ -129,6 +129,17 @@ def _parse_server_section(section_content: str) -> Dict[str, Any]:
     return server_config
 
 
+def _without_bom(content: str) -> str:
+    """TOML content with a leading byte order mark removed.
+
+    An editor on Windows writes one, ``tomllib`` then rejects the whole document
+    and the 3.9 regex fallback does not -- so a file read fine on one Python
+    version and came back empty on another. Stripped at every entry point that
+    takes raw content, because the callers decode in different places.
+    """
+    return content.lstrip("\ufeff")
+
+
 def parse_toml_mcp_servers(content: str) -> Optional[Dict[str, Dict[str, Any]]]:
     """
     Parse MCP servers from TOML content. Returns a dict keyed by server name.
@@ -137,6 +148,7 @@ def parse_toml_mcp_servers(content: str) -> Optional[Dict[str, Dict[str, Any]]]:
     Nested sub-tables (e.g. [mcp_servers.foo.http_headers]) are dropped so they
     don't surface as spurious top-level entries or leak secrets outward.
     """
+    content = _without_bom(content)
     try:
         import tomllib
     except ImportError:
@@ -468,6 +480,7 @@ _COMPAT_CURSOR_SECTION_PATTERN = re.compile(
 
 def _compat_cursor_cells(content: str) -> Dict[str, Any]:
     """The ``[compat.cursor]`` table in TOML content, or empty when there is none."""
+    content = _without_bom(content)
     try:
         import tomllib
     except ImportError:

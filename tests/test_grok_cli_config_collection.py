@@ -60,6 +60,7 @@ from scripts.coding_discovery_tools import toml_mcp_helpers as toml_mod  # noqa:
 from scripts.coding_discovery_tools import utils as utils_mod  # noqa: E402
 from scripts.coding_discovery_tools.toml_mcp_helpers import (  # noqa: E402
     collect_grok_global_mcp_configs,
+    read_codex_toml_mcp_config,
     extract_grok_mcp_from_dir,
     grok_disabled_cursor_cells,
     read_grok_toml_mcp_config,
@@ -827,6 +828,46 @@ class CursorHooksFollowTheirOwnCell(unittest.TestCase):
 
     def test_an_unswitched_cursor_cli_keeps_its_hooks(self):
         self.assertEqual(self.HOOKS["/repo"], self._merge("Cursor CLI", {"hooks"}))
+
+
+class AByteOrderMarkDoesNotEmptyAConfig(unittest.TestCase):
+    """A BOM used to void the whole file, but only on some Python versions.
+
+    ``tomllib`` (3.11 and later) rejects a document that starts with one, while
+    the 3.9 regex fallback reads straight past it. So an editor on Windows could
+    write a config that reported its servers on one interpreter and nothing at
+    all on another -- and an emptied ``[compat.cursor]`` table fails open, which
+    would report the very sources a device had turned off.
+    """
+
+    BODY = '[compat.cursor]\nmcps = false\n\n[mcp_servers.own]\ncommand = "x"\n'
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self.tmp.name) / "alice"
+        self.grok = self.home / ".grok"
+        self.grok.mkdir(parents=True)
+        (self.grok / "config.toml").write_text("\ufeff" + self.BODY, encoding="utf-8")
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_the_native_servers_are_still_read(self):
+        config = read_grok_toml_mcp_config(
+            self.grok / "config.toml", str(self.grok.resolve())
+        )
+        self.assertEqual(["own"], [srv["name"] for srv in config["mcpServers"]])
+
+    def test_the_compat_cells_are_still_read(self):
+        self.assertEqual({"mcps"}, grok_disabled_cursor_cells(self.home, {}))
+
+    def test_the_codex_reader_sharing_this_parser_is_fixed_too(self):
+        """The same hole, in the reader this parser was written for: it decodes
+        elsewhere, so the tolerance belongs to the parser rather than one read."""
+        codex = self.home / ".codex"
+        codex.mkdir()
+        (codex / "config.toml").write_text(
+            "\ufeff[mcp_servers.theirs]\ncommand = \"y\"\n", encoding="utf-8")
+        config = read_codex_toml_mcp_config(codex / "config.toml")
+        self.assertEqual(["theirs"], [srv["name"] for srv in config["mcpServers"]])
 
 
 if __name__ == "__main__":

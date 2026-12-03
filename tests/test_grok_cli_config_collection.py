@@ -75,10 +75,9 @@ from scripts.coding_discovery_tools.toml_mcp_helpers import (  # noqa: E402
 )
 
 
-#: 3.9 and 3.10 ship no strict TOML parser, so no cell is honoured there and
-#: every Cursor source stays reported. Asserted on both branches rather than
-#: skipped: failing open IS the contract on those versions, not missing coverage.
-STRICT_TOML = sys.version_info >= (3, 11)
+#: Discovery bundles ``tomli`` for the versions without ``tomllib``, so a cell is
+#: honoured on every interpreter ``install.sh`` may pick -- including the 3.9 that
+#: is still ``python3`` on macOS. Asserted unconditionally for that reason.
 
 
 #: Windows has neither ``os.geteuid`` nor ``pwd``, so the POSIX half of the
@@ -90,7 +89,7 @@ POSIX_ONLY = unittest.skipIf(os.name == "nt", "no euid or pwd on Windows")
 def cells_off(*cells):
     """The cells a scan on this interpreter withholds, for a config turning
     ``cells`` off."""
-    return set(cells) if STRICT_TOML else set()
+    return set(cells)
 
 
 class TheSwitchedCliIsItsOwnProductNotARenamedOne(unittest.TestCase):
@@ -841,7 +840,7 @@ class TheNativeRootIsNotGatedByTheCompatCells(unittest.TestCase):
         self.assertEqual({"native"}, names)
 
 
-class ACellIsHonouredOnlyWhereAStrictParserReadTheFile(unittest.TestCase):
+class ACellIsHonouredOnEveryInterpreter(unittest.TestCase):
     """A cell can only ever withhold a source, so the reader behind it has to be
     able to tell a valid document from a broken one.
 
@@ -860,7 +859,7 @@ class ACellIsHonouredOnlyWhereAStrictParserReadTheFile(unittest.TestCase):
 
     @staticmethod
     def _without_tomllib():
-        """Force the no-strict-parser path, so this runs on 3.11 and later too."""
+        """Force the pre-3.11 path, so this runs on 3.11 and later too."""
         real_import = builtins.__import__
 
         def no_tomllib(name, *a, **kw):
@@ -870,25 +869,39 @@ class ACellIsHonouredOnlyWhereAStrictParserReadTheFile(unittest.TestCase):
 
         return mock.patch.object(builtins, "__import__", no_tomllib)
 
-    def test_without_a_strict_parser_no_cell_is_read(self):
-        """So no source is ever withheld on 3.9 or 3.10, whatever the file says."""
-        for body in (self.BODY,
-                     "[compat.cursor]\nhooks = false\n",
-                     "[compat.cursor] # team policy\nhooks = false\n",
-                     "[compat.cursor]\nhooks = false\n".replace("\n", "\r\n"),
-                     "\ufeff[compat.cursor]\nhooks = false\n"):
+    def test_the_bundled_parser_reads_the_cells_without_tomllib(self):
+        """``install.sh`` takes any ``python3``, and on macOS that is still 3.9.
+
+        Reading the table only where ``tomllib`` exists left the whole setting
+        inert on the interpreter most devices actually run, reporting as live
+        every source the device had switched off.
+        """
+        for body, cells in ((self.BODY, self.CELLS),
+                            ("[compat.cursor]\nhooks = false\n", {"hooks": False}),
+                            ("[compat.cursor] # team policy\nhooks = false\n",
+                             {"hooks": False}),
+                            ("[compat.cursor]\nhooks = false\n".replace("\n", "\r\n"),
+                             {"hooks": False}),
+                            ("\ufeff[compat.cursor]\nhooks = false\n", {"hooks": False})):
+            with self._without_tomllib():
+                self.assertEqual(cells, toml_mod._compat_cursor_cells(body), body)
+
+    def test_the_bundled_parser_is_as_strict_as_tomllib(self):
+        """A cell withholds a source, so the fallback must reject what the CLI
+        rejects -- otherwise 3.9 drops a file a typo only looks like it disabled."""
+        for body in ("[compat.cursor]\nmcps = False\n",
+                     "[compat.cursor]\nmcps = false\n[[[oops\n"):
             with self._without_tomllib():
                 self.assertEqual({}, toml_mod._compat_cursor_cells(body), body)
 
     def test_a_lowercase_false_disables_the_cell(self):
-        self.assertEqual(self.CELLS if STRICT_TOML else {},
-                         toml_mod._compat_cursor_cells(self.BODY))
+        self.assertEqual(self.CELLS, toml_mod._compat_cursor_cells(self.BODY))
 
     def test_the_table_is_read_through_a_comment_a_bom_and_crlf(self):
         for body in ("[compat.cursor] # borrow from cursor\nrules = false\nmcps = true\n",
                      "\ufeff" + self.BODY,
                      self.BODY.replace("\n", "\r\n")):
-            self.assertEqual(self.CELLS if STRICT_TOML else {},
+            self.assertEqual(self.CELLS,
                              toml_mod._compat_cursor_cells(body), body)
 
     def test_an_invalid_boolean_withholds_nothing(self):
@@ -905,7 +918,7 @@ class ACellIsHonouredOnlyWhereAStrictParserReadTheFile(unittest.TestCase):
         """``[compat]`` with an inline ``cursor`` table is the same setting, and
         the real CLI drops the Cursor source for it."""
         self.assertEqual(
-            {"mcps": False} if STRICT_TOML else {},
+            {"mcps": False},
             toml_mod._compat_cursor_cells("[compat]\ncursor = { mcps = false }\n"))
 
     def test_only_a_boolean_false_disables_a_cell(self):
@@ -935,14 +948,14 @@ class ACellIsHonouredOnlyWhereAStrictParserReadTheFile(unittest.TestCase):
             fake = mock.Mock()
             fake.loads.return_value = document
             fake.TOMLDecodeError = ValueError
-            with mock.patch.dict(sys.modules, {"tomllib": fake}):
+            with mock.patch.object(toml_mod, "_toml", fake):
                 self.assertEqual({}, toml_mod._compat_cursor_cells("irrelevant"))
 
     def test_a_parsed_document_with_the_table_yields_its_cells(self):
         fake = mock.Mock()
         fake.loads.return_value = {"compat": {"cursor": {"mcps": False}}}
         fake.TOMLDecodeError = ValueError
-        with mock.patch.dict(sys.modules, {"tomllib": fake}):
+        with mock.patch.object(toml_mod, "_toml", fake):
             self.assertEqual({"mcps": False}, toml_mod._compat_cursor_cells("irrelevant"))
 
 
@@ -1000,11 +1013,11 @@ class CursorHooksFollowTheirOwnCell(unittest.TestCase):
 class AByteOrderMarkDoesNotEmptyAConfig(unittest.TestCase):
     """A BOM used to void the whole file, but only on some Python versions.
 
-    ``tomllib`` (3.11 and later) rejects a document that starts with one, while
-    the 3.9 regex fallback reads straight past it. So an editor on Windows could
-    write a config that reported its servers on one interpreter and nothing at
-    all on another -- and an emptied ``[compat.cursor]`` table fails open, which
-    would report the very sources a device had turned off.
+The strict parser rejects a document that starts with one, while the regex
+    reader the MCP tables fall back to reads straight past it. So an editor on
+    Windows could write a config that reported its servers through one reader and
+    nothing at all through the other -- and an emptied ``[compat.cursor]`` table
+    fails open, which would report the very sources a device had turned off.
     """
 
     BODY = '[compat.cursor]\nmcps = false\n\n[mcp_servers.own]\ncommand = "x"\n'

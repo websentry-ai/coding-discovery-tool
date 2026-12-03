@@ -27,6 +27,14 @@ from .utils import _is_scanning_users_own_home
 from .path_containment import _real as _real_dir
 from .project_dir_index import dispatch_matches
 
+try:
+    import tomllib as _toml
+except ImportError:  # Python < 3.11: tomli, the same parser, bundled with discovery
+    try:
+        from ._vendor import tomli as _toml
+    except ImportError:  # pragma: no cover - direct-script execution fallback
+        from _vendor import tomli as _toml
+
 logger = logging.getLogger(__name__)
 
 # Public constants — part of this module's API, imported by platform extractors.
@@ -469,20 +477,16 @@ def extract_grok_mcp_from_dir(
 def _compat_cursor_cells(content: str) -> Dict[str, Any]:
     """The ``[compat.cursor]`` table in TOML content, or empty when there is none.
 
-    Needs a strict parser, so it finds nothing on the versions without one. A
-    cell can only ever withhold a source, and the CLI refuses to start at all on
-    a document a strict parser rejects -- so a reader that cannot tell a valid
-    document from a broken one must not be what drops a source. The regex reader
-    the MCP tables fall back to cannot: it took ``False`` and a malformed tail
-    for a disabled cell, hiding files the CLI was still reading.
+    Read with the strict parser on every version -- ``tomllib``, or the ``tomli``
+    bundled with discovery below 3.11 -- because a cell can only ever withhold a
+    source, and only a parser that rejects what the CLI itself rejects can tell a
+    disabled cell from a broken file. The regex reader the MCP tables fall back to
+    cannot: it took ``False`` and a malformed tail for a disabled cell, hiding
+    files the CLI was still reading.
     """
     try:
-        import tomllib
-    except ImportError:
-        return {}
-    try:
-        data = tomllib.loads(_without_bom(content))
-    except tomllib.TOMLDecodeError:
+        data = _toml.loads(_without_bom(content))
+    except _toml.TOMLDecodeError:
         return {}
     compat = data.get("compat")
     cells = compat.get("cursor") if isinstance(compat, dict) else None

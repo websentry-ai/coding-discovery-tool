@@ -480,6 +480,32 @@ class LinuxReadsTheVersionFromEitherLauncher(unittest.TestCase):
             self.assertIsNone(version, target)
             self.assertEqual([], ran, f"{target} was executed")
 
+    def test_a_target_differing_only_by_extension_is_not_substituted(self):
+        """``cursor.sh`` is not one of this product's launcher names, so the link's
+        own path is kept and the exec guard judges that rather than the target."""
+        import os
+        import tempfile
+        from unittest.mock import patch
+        from scripts.coding_discovery_tools.linux.cursor import cursor as mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target = os.path.join(tmp, "cursor.sh")
+            open(target, "w").close()
+            link = os.path.join(tmp, "cursor")
+            os.symlink(target, link)
+            ran = []
+
+            def runner(command, _timeout=None):
+                ran.append(command[0])
+                return "Cursor 3.32.24"
+
+            # Unprivileged, so the exec guard passes the path through untouched
+            # and what reaches run_command is the probe's own choice.
+            with patch.object(mod, "run_command", side_effect=runner):
+                mod.LinuxCursorDetector._version_from(link)
+
+        self.assertEqual([link], ran, "the target was substituted for the link")
+
     def test_the_old_launcher_still_answers_first(self):
         """Backward compatibility: an un-updated box behaves exactly as before."""
         def runner(command, _timeout=None):

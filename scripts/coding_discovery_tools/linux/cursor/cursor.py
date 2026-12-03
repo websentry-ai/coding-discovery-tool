@@ -108,7 +108,8 @@ class LinuxCursorDetector(BaseToolDetector):
         launcher whose resolved name differs from its own -- a vendor rename it
         cannot tell from an impersonation. So the link is followed only when it
         lands on one of this product's own launcher names, which is all the
-        rename ever does.
+        rename ever does -- the whole name, since ``cursor.sh`` is not one of
+        them.
 
         Following it unconditionally would hand the choice of binary to whoever
         planted the link: a root scan reads launcher paths under every home, so
@@ -118,7 +119,7 @@ class LinuxCursorDetector(BaseToolDetector):
         """
         probe = str(binary)
         resolved = os.path.realpath(probe)
-        if Path(resolved).stem in _BINARY_NAMES:
+        if Path(resolved).name in _BINARY_NAMES:
             probe = resolved
         out = run_command([probe, "--version"], VERSION_TIMEOUT)
         return extract_version_number(out) if out else None

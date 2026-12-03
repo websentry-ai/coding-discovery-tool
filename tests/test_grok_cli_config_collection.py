@@ -44,7 +44,6 @@ consumer at either end; the ``[compat.claude]`` and ``[compat.codex]`` tables;
 and the native ``[permission]`` table, so this tool's own permission posture is
 still unknown.
 """
-import builtins
 import contextlib
 import os
 import platform
@@ -58,10 +57,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from scripts.coding_discovery_tools import ai_tools_discovery as mod  # noqa: E402
 from scripts.coding_discovery_tools.agent_host_identity import (  # noqa: E402
-    GROK_CLI_TOOL_NAME,
     grok_config_dir,
 )
-from scripts.coding_discovery_tools.hooks_extractor import hook_files_for  # noqa: E402
 from scripts.coding_discovery_tools.project_dir_index import clear_cache  # noqa: E402
 from scripts.coding_discovery_tools import toml_mcp_helpers as toml_mod  # noqa: E402
 from scripts.coding_discovery_tools import utils as utils_mod  # noqa: E402
@@ -72,11 +69,6 @@ from scripts.coding_discovery_tools.toml_mcp_helpers import (  # noqa: E402
     read_grok_toml_mcp_config,
     walk_for_grok_toml_mcp_configs,
 )
-
-
-#: Discovery bundles ``tomli`` for the versions without ``tomllib``, so a cell is
-#: honoured on every interpreter ``install.sh`` may pick -- including the 3.9 that
-#: is still ``python3`` on macOS. Asserted unconditionally for that reason.
 
 
 #: Windows has neither ``os.geteuid`` nor ``pwd``, so the POSIX half of the
@@ -819,16 +811,12 @@ class TheSharedTomlParserKeepsCodexsShapes(unittest.TestCase):
     def test_the_same_servers_are_found_with_and_without_a_strict_parser(self):
         """The two readers may type a value differently, but they must never
         disagree about which servers exist."""
-        real_import = builtins.__import__
-
-        def no_tomllib(name, *a, **kw):
-            if name == "tomllib":
-                raise ImportError("forced")
-            return real_import(name, *a, **kw)
-
         for label, body in self.CASES.items():
             strict = sorted(toml_mod.parse_toml_mcp_servers(body) or {})
-            with mock.patch.object(builtins, "__import__", no_tomllib):
+            # Drop the parser itself, not the ``tomllib`` import: a bundled
+            # ``tomli`` answers that one, so blocking it compared the regex
+            # reader against itself on the versions that have no ``tomllib``.
+            with mock.patch.object(toml_mod, "_toml", None):
                 loose = sorted(toml_mod.parse_toml_mcp_servers(body) or {})
             self.assertEqual(strict, loose, label)
 

@@ -30,6 +30,9 @@ from scripts.coding_discovery_tools.macos.cursor_cli.cursor_cli_rules_extractor 
 from scripts.coding_discovery_tools.windows.cursor_cli.cursor_cli_rules_extractor import (
     WindowsCursorCliRulesExtractor,
 )
+from scripts.coding_discovery_tools.linux.cursor_cli.cursor_cli_rules_extractor import (
+    LinuxCursorCliRulesExtractor,
+)
 from scripts.coding_discovery_tools import project_dir_index
 
 # Both extractors are pure-Python path walks, so each runs here; the Windows one
@@ -46,6 +49,18 @@ CLI_EXTRACTORS = (
     ("macOS CLI", MacOSCursorCliRulesExtractor),
     ("Windows CLI", WindowsCursorCliRulesExtractor),
 )
+
+
+# Each platform's "is this directly in a home" helper describes that platform's
+# own layout, so only the running platform's extractors can be driven here. CI
+# covers the other two.
+PLATFORM_EXTRACTORS = {
+    "darwin": (("macOS", MacOSCursorRulesExtractor),
+               ("macOS CLI", MacOSCursorCliRulesExtractor)),
+    "linux": (("Linux CLI", LinuxCursorCliRulesExtractor),),
+    "win32": (("Windows", WindowsCursorRulesExtractor),
+              ("Windows CLI", WindowsCursorCliRulesExtractor)),
+}
 
 
 def project_tree():
@@ -183,6 +198,33 @@ class ASymlinkedLegacyFileIsStillCollected(unittest.TestCase):
                 self.assertEqual(
                     names.count(".cursorrules"), 1,
                     "the directory callback is the only route that reads it",
+                )
+
+
+class AUserLevelLegacyFileIsNotAProject(unittest.TestCase):
+    """``~/.cursorrules`` belongs to the user, not to a project.
+
+    The marker route indexes files by name, so it reaches this one as readily as
+    a project's. Reported project-scope it would invent a project rooted at the
+    whole home -- and on Linux and Windows nothing in the walk prunes it, so the
+    handler is the only place that can refuse it.
+    """
+
+    def test_nothing_is_reported_for_it(self):
+        self.assertIn(sys.platform, PLATFORM_EXTRACTORS,
+                      "this platform's extractors are not covered")
+        legacy = Path.home() / ".cursorrules"
+        if not legacy.exists():   # never clobber a real one
+            legacy.write_text("user level body")
+            self.addCleanup(legacy.unlink)
+
+        for label, cls in PLATFORM_EXTRACTORS[sys.platform]:
+            with self.subTest(extractor=label):
+                projects = {}
+                cls()._extract_legacy_rules_file(legacy, projects)
+                self.assertEqual(
+                    projects, {},
+                    "a home-level legacy file is not a project's rules file",
                 )
 
 

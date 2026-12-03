@@ -99,6 +99,12 @@ class LinuxCursorCliRulesExtractor(BaseCursorCliRulesExtractor):
         the legacy format predates that directory and a repo that never migrated
         has nothing else, so keying off the directory missed the project whole.
         """
+        # A legacy file sitting directly in a home is the user's own, not a
+        # project's: reporting it project-scope would invent a project rooted at
+        # the whole home. The directory callback refuses the same shape.
+        if is_user_level_tool_dir(legacy_file):
+            return
+
         rule_info = extract_single_rule_file(legacy_file, find_cursor_project_root, scope="project")
         if rule_info:
             project_root = rule_info.get("project_root")

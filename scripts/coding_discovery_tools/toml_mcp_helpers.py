@@ -26,6 +26,20 @@ from .path_containment import NotContainedError, open_contained
 from .path_containment import _real as _real_dir
 from .project_dir_index import dispatch_matches
 
+# The strict parser, which the regex reader below only stands in for when neither
+# import works. Without it a multi-line ``args`` list reads as the string "[", and
+# macOS's system python -- the one install.sh may pick -- is still 3.9.
+try:
+    import tomllib as _toml
+except ImportError:  # Python < 3.11: tomli, the same parser, bundled with discovery
+    try:
+        from ._vendor import tomli as _toml
+    except ImportError:  # pragma: no cover - direct-script execution fallback
+        try:
+            from _vendor import tomli as _toml
+        except ImportError:
+            _toml = None
+
 logger = logging.getLogger(__name__)
 
 # Public constants — part of this module's API, imported by platform extractors.
@@ -152,14 +166,12 @@ def parse_toml_mcp_servers(content: str) -> Optional[Dict[str, Dict[str, Any]]]:
     don't surface as spurious top-level entries or leak secrets outward.
     """
     content = _without_bom(content)
-    try:
-        import tomllib
-    except ImportError:
+    if _toml is None:
         return _parse_toml_mcp_servers_regex(content)
 
     try:
-        data = tomllib.loads(content)
-    except tomllib.TOMLDecodeError as e:
+        data = _toml.loads(content)
+    except _toml.TOMLDecodeError as e:
         logger.warning("Failed to parse TOML config: %s", e)
         return None
 

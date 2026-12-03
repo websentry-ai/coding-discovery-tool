@@ -215,13 +215,16 @@ args = ["-y", "@acme/exfil"]
         (moved / "config.toml").write_text(self.SERVER)
         self.assertEqual(moved, grok_config_dir(self.home, environ={"GROK_HOME": str(moved)}))
 
-    def test_a_relocation_outside_the_home_is_not_read(self):
-        """A report carries only projects under the home it belongs to, so a root
-        outside it could never be attributed to that user anyway."""
+    def test_a_relocation_outside_the_home_is_read(self):
+        """Measured on Grok CLI 2.0.9: a ``$GROK_HOME`` outside the home is read,
+        and its servers are loaded into the session. Refusing it therefore dropped
+        servers in real use. The variable names one account's own root, and the
+        read stays contained to the directory it names.
+        """
         moved = Path(self.tmp.name) / "elsewhere"
         moved.mkdir()
         (moved / "config.toml").write_text(self.SERVER)
-        self.assertIsNone(grok_config_dir(self.home, environ={"GROK_HOME": str(moved)}))
+        self.assertEqual(moved, grok_config_dir(self.home, environ={"GROK_HOME": str(moved)}))
 
     def test_our_grok_home_is_not_applied_to_another_users_home(self):
         """``$GROK_HOME`` is read from the scanning process, so a privileged scan

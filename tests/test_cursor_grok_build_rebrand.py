@@ -434,6 +434,52 @@ class LinuxReadsTheVersionFromEitherLauncher(unittest.TestCase):
                 # unresolved, the same launcher is refused outright
                 self.assertIsNone(fake_run([launcher, "--version"]))
 
+    @unittest.skipIf(os.name == "nt",
+                     "safe_exec_argv is a documented no-op on Windows")
+    def test_a_launcher_pointed_off_the_product_is_still_refused(self):
+        """Following the link is what lets the rename through, so it is followed
+        only onto this product's own launcher names.
+
+        A root scan reads launcher paths under every home. Were any link
+        followed, the account that planted one would choose which root-owned
+        binary runs as root.
+        """
+        import os
+        import tempfile
+        from unittest.mock import patch
+        from scripts.coding_discovery_tools import utils as utils_mod
+        from scripts.coding_discovery_tools.linux.cursor import cursor as mod
+
+        def probe(launcher_name, target_name):
+            with tempfile.TemporaryDirectory() as tmp:
+                target = os.path.join(tmp, target_name)
+                open(target, "w").close()
+                link = os.path.join(tmp, launcher_name)
+                os.symlink(target, link)
+                ran = []
+
+                def fake_run(command, _timeout=None):
+                    vetted = utils_mod.safe_exec_argv(command)
+                    if vetted:
+                        ran.append(os.path.basename(vetted[0]))
+                    return "Grok Build 3.32.24" if vetted else None
+
+                with patch.object(utils_mod, "_is_safe_exec_path", return_value=True), \
+                     patch.object(utils_mod, "_running_as_root", return_value=True), \
+                     patch.object(mod, "run_command", side_effect=fake_run):
+                    return mod.LinuxCursorDetector._version_from(link), ran
+
+        # the rename: one of our names onto another
+        version, ran = probe("grok-build", "cursor")
+        self.assertEqual("3.32.24", version)
+        self.assertEqual(["cursor"], ran)
+
+        # anything else keeps the original path, which the guard then refuses
+        for target in ("some-root-tool", "bash", "python3"):
+            version, ran = probe("cursor", target)
+            self.assertIsNone(version, target)
+            self.assertEqual([], ran, f"{target} was executed")
+
     def test_the_old_launcher_still_answers_first(self):
         """Backward compatibility: an un-updated box behaves exactly as before."""
         def runner(command, _timeout=None):

@@ -106,12 +106,21 @@ class LinuxCursorDetector(BaseToolDetector):
         The rebrand ships ``grok-build`` as an ``update-alternatives`` symlink
         onto the ``cursor`` executable, and under root the exec guard refuses a
         launcher whose resolved name differs from its own -- a vendor rename it
-        cannot tell from an impersonation. Resolving here says these two names
-        are one product. The guard's real protection still applies to the
-        resolved path: nothing another account could have planted is executed.
+        cannot tell from an impersonation. So the link is followed only when it
+        lands on one of this product's own launcher names, which is all the
+        rename ever does.
+
+        Following it unconditionally would hand the choice of binary to whoever
+        planted the link: a root scan reads launcher paths under every home, so
+        any account could point one at an unrelated root-owned executable and
+        have it run. Off our own names the original path is kept and the guard
+        refuses it, exactly as before.
         """
-        out = run_command([os.path.realpath(str(binary)), "--version"],
-                          VERSION_TIMEOUT)
+        probe = str(binary)
+        resolved = os.path.realpath(probe)
+        if Path(resolved).stem in _BINARY_NAMES:
+            probe = resolved
+        out = run_command([probe, "--version"], VERSION_TIMEOUT)
         return extract_version_number(out) if out else None
 
     def get_version(self) -> Optional[str]:

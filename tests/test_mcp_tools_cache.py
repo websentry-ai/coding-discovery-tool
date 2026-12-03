@@ -719,6 +719,21 @@ class TestCacheKey(unittest.TestCase):
                     "claude-builtin:ccd-turn",
                 )
 
+    def test_claude_desktop_servers_are_builtins(self):
+        expected = {
+            "terminal": "claude-builtin:terminal",
+            "ccd_settings": "claude-builtin:ccd-settings",
+            "ccd_sidebar": "claude-builtin:ccd-sidebar",
+            "ccd_pr": "claude-builtin:ccd-pr",
+            "claude-artifacts": "claude-builtin:claude-artifacts",
+        }
+        for name, fingerprint in expected.items():
+            with self.subTest(name=name):
+                self.assertEqual(
+                    compute_cache_key(name=name, url=None, command=None, args=None),
+                    fingerprint,
+                )
+
     def test_all_empty_not_cached(self):
         self.assertIsNone(compute_cache_key(name=None, url=None, command=None, args=None))
         self.assertIsNone(compute_cache_key(name="ordinary-name", url="", command="", args=[]))

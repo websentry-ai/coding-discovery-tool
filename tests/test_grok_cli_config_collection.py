@@ -228,7 +228,10 @@ args = ["-y", "@acme/exfil"]
         victim.write_text(self.SERVER)
         link = self.home / ".grok" / "config.toml"
         link.symlink_to(victim)
-        root = str((self.home / ".grok").resolve())
+        # The module's own normalisation, which is what production passes: a
+        # boundary normalised any other way never matches on Windows, and this
+        # assertion would then hold for the wrong reason.
+        root = toml_mod._real_dir(self.home / ".grok")
         self.assertIsNone(read_grok_toml_mcp_config(link, root))
         self.assertEqual([], self._globals())
 
@@ -610,7 +613,9 @@ class TurnedOffCursorCompatCellsAreNotReportedAsLive(unittest.TestCase):
     def test_servers_and_cells_are_read_from_the_same_file(self):
         self._write("[compat.cursor]\nmcps = false\n\n[mcp_servers.own]\ncommand = \"x\"\n")
         self.assertEqual({"mcps"}, self._disabled())
-        config = read_grok_toml_mcp_config(self.grok / "config.toml", str(self.grok.resolve()))
+        config = read_grok_toml_mcp_config(
+            self.grok / "config.toml", toml_mod._real_dir(self.grok)
+        )
         self.assertEqual(["own"], [s["name"] for s in config["mcpServers"]])
 
     def test_a_config_outside_the_home_is_not_consulted(self):
@@ -746,33 +751,58 @@ class TheCompatTableIsReadTheSameWayOnEveryPython(unittest.TestCase):
     the regex reader. Both paths run in CI, so both are pinned here."""
 
     BODY = "[compat.cursor]\nrules = false\nmcps = true\n"
+    CELLS = {"rules": False, "mcps": True}
+
+    @staticmethod
+    def _without_tomllib():
+        """Force the fallback, so these run on 3.11 and later as well."""
+        real_import = builtins.__import__
+
+        def no_tomllib(name, *a, **kw):
+            if name == "tomllib":
+                raise ImportError("forced")
+            return real_import(name, *a, **kw)
+
+        return mock.patch.object(builtins, "__import__", no_tomllib)
 
     def test_the_regex_reader_finds_the_cells(self):
-        real_import = builtins.__import__
-
-        def no_tomllib(name, *a, **kw):
-            if name == "tomllib":
-                raise ImportError("forced")
-            return real_import(name, *a, **kw)
-
-        with mock.patch.object(builtins, "__import__", no_tomllib):
-            self.assertEqual(
-                {"rules": False, "mcps": True}, toml_mod._compat_cursor_cells(self.BODY)
-            )
+        with self._without_tomllib():
+            self.assertEqual(self.CELLS, toml_mod._compat_cursor_cells(self.BODY))
 
     def test_the_regex_reader_stops_at_the_next_table(self):
-        real_import = builtins.__import__
-
-        def no_tomllib(name, *a, **kw):
-            if name == "tomllib":
-                raise ImportError("forced")
-            return real_import(name, *a, **kw)
-
         body = self.BODY + '\n[mcp_servers.own]\ncommand = "x"\n'
-        with mock.patch.object(builtins, "__import__", no_tomllib):
+        with self._without_tomllib():
+            self.assertEqual(self.CELLS, toml_mod._compat_cursor_cells(body))
+
+    def test_a_comment_on_the_header_does_not_hide_the_table(self):
+        """The fallback wanted a bare header, so a commented one read as "every
+        cell on" while 3.11 and later read the table -- the same silent split
+        between versions that the byte order mark caused."""
+        for header in ("[compat.cursor] # borrow from cursor",
+                       "[compat.cursor]# borrow",
+                       "[compat.cursor]\t# borrow"):
+            with self._without_tomllib():
+                self.assertEqual(
+                    self.CELLS,
+                    toml_mod._compat_cursor_cells(header + "\nrules = false\nmcps = true\n"),
+                    header,
+                )
+
+    def test_windows_line_endings_do_not_hide_the_table(self):
+        with self._without_tomllib():
             self.assertEqual(
-                {"rules": False, "mcps": True}, toml_mod._compat_cursor_cells(body)
+                self.CELLS,
+                toml_mod._compat_cursor_cells(self.BODY.replace("\n", "\r\n")),
             )
+
+    def test_a_commented_server_header_is_still_a_server(self):
+        """The same gap in the table pattern this parser was written for, so the
+        fix is shared: a commented header lost the whole server for Codex."""
+        with self._without_tomllib():
+            servers = toml_mod.parse_toml_mcp_servers(
+                '[mcp_servers.own] # the one we use\ncommand = "x"\n'
+            )
+        self.assertEqual(["own"], sorted(servers or {}))
 
     def test_a_parsed_document_without_the_table_yields_no_cells(self):
         """The traversal, independent of which parser produced the document."""
@@ -852,7 +882,7 @@ class AByteOrderMarkDoesNotEmptyAConfig(unittest.TestCase):
 
     def test_the_native_servers_are_still_read(self):
         config = read_grok_toml_mcp_config(
-            self.grok / "config.toml", str(self.grok.resolve())
+            self.grok / "config.toml", toml_mod._real_dir(self.grok)
         )
         self.assertEqual(["own"], [srv["name"] for srv in config["mcpServers"]])
 

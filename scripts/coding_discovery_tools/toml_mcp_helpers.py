@@ -34,8 +34,12 @@ TOOL_NAME = "Codex"
 PARENT_LEVELS = 1  # ~/.codex/config.toml -> 1 level up = ~/.codex
 
 # Pattern matches both camelCase [mcpServers.*] and snake_case [mcp_servers.*] formats
+# ``[^\S\n]*(?:#[^\n]*)?`` is the trailing comment a header may carry: without
+# it the fallback matched a bare header only, losing the whole table on the
+# versions with no tomllib while 3.11 and later read it.
+_SECTION_HEADER_TAIL = r'[^\S\n]*(?:#[^\n]*)?\n'
 _MCP_SERVERS_SECTION_PATTERN = re.compile(
-    r'\[mcp_?[Ss]ervers\.([^\]]+)\]\s*\n(.*?)(?=\n\s*\[|\Z)',
+    r'\[mcp_?[Ss]ervers\.([^\]]+)\]' + _SECTION_HEADER_TAIL + r'(.*?)(?=\n\s*\[|\Z)',
     re.MULTILINE | re.DOTALL
 )
 _KEY_VALUE_PATTERN = re.compile(
@@ -473,7 +477,7 @@ GROK_CURSOR_COMPAT_ENV = {
 }
 
 _COMPAT_CURSOR_SECTION_PATTERN = re.compile(
-    r'\[compat\.cursor\]\s*\n(.*?)(?=\n\s*\[|\Z)',
+    r'\[compat\.cursor\]' + _SECTION_HEADER_TAIL + r'(.*?)(?=\n\s*\[|\Z)',
     re.MULTILINE | re.DOTALL
 )
 

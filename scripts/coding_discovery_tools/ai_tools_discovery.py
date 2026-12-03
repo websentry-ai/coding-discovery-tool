@@ -260,13 +260,18 @@ _AUGMENT_CACHE_UNSET = object()
 _METRIC_NAME_ILLEGAL = re.compile(r"[^a-zA-Z0-9_.\-]")
 
 
-# Artifact extraction routes on the reported name. The editor ships as Devin
-# Desktop since the rebrand, but its rules, skills and MCP still key on the
-# original name, so route the new one to it. The Grok CLI routes to the Cursor
-# CLI because it reads Cursor's own rules, agents, mcp.json and hooks.json
-# itself, via ``[compat.cursor]``, whose cells all default on. Only artifacts
-# route: its plan and permissions are Cursor's, not its own, and its own config
-# is a second root the branch reads on top.
+# Artifact extraction routes on the reported name, for two unrelated reasons.
+#
+# The first two entries are rebrands: one product renamed, still reading the
+# same files, so the new name is routed to the old one the artifacts key on.
+#
+# The last is not a rebrand. The Grok CLI is the Cursor CLI on another release
+# channel, switched and reverted by command, and it reads Cursor's rules,
+# agents, mcp.json and hooks.json through ``[compat.cursor]`` ON TOP OF its own
+# ``~/.grok`` config. So it routes for those borrowed files only: its own config
+# is a second root, and its plan, permissions and hook spec are its own rather
+# than Cursor's. That is why this one name needs checking at each of those
+# places and the rebrands do not.
 _ROUTING_ALIASES = {
     "devin desktop": "windsurf",
     "grok build": "cursor",

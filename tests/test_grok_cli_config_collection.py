@@ -45,7 +45,9 @@ and the native ``[permission]`` table, so this tool's own permission posture is
 still unknown.
 """
 import builtins
+import contextlib
 import os
+import platform
 import sys
 import tempfile
 import unittest
@@ -71,6 +73,18 @@ from scripts.coding_discovery_tools.toml_mcp_helpers import (  # noqa: E402
     read_grok_toml_mcp_config,
     walk_for_grok_toml_mcp_configs,
 )
+
+
+#: 3.9 and 3.10 ship no strict TOML parser, so no cell is honoured there and
+#: every Cursor source stays reported. Asserted on both branches rather than
+#: skipped: failing open IS the contract on those versions, not missing coverage.
+STRICT_TOML = sys.version_info >= (3, 11)
+
+
+def cells_off(*cells):
+    """The cells a scan on this interpreter withholds, for a config turning
+    ``cells`` off."""
+    return set(cells) if STRICT_TOML else set()
 
 
 class TheSwitchedCliRoutesToTheConfigItActuallyUses(unittest.TestCase):
@@ -574,7 +588,7 @@ class TurnedOffCursorCompatCellsAreNotReportedAsLive(unittest.TestCase):
 
     def test_a_cell_set_to_false_in_the_config_is_off(self):
         self._write("[compat.cursor]\nmcps = false\n")
-        self.assertEqual({"mcps"}, self._disabled())
+        self.assertEqual(cells_off("mcps"), self._disabled())
 
     def test_the_cells_left_alone_stay_on(self):
         self._write("[compat.cursor]\nmcps = false\nrules = true\n")
@@ -604,14 +618,14 @@ class TurnedOffCursorCompatCellsAreNotReportedAsLive(unittest.TestCase):
     def test_a_scan_variable_cannot_override_the_file(self):
         self._write("[compat.cursor]\nmcps = false\n")
         self.assertEqual(
-            {"mcps"}, self._disabled({"GROK_CURSOR_MCPS_ENABLED": "true"})
+            cells_off("mcps"), self._disabled({"GROK_CURSOR_MCPS_ENABLED": "true"})
         )
 
     def test_no_variable_value_changes_the_answer(self):
         self._write("[compat.cursor]\nmcps = false\n")
         for value in ("true", "false", "0", "off", "sometimes", ""):
             self.assertEqual(
-                {"mcps"}, self._disabled({"GROK_CURSOR_MCPS_ENABLED": value}), value
+                cells_off("mcps"), self._disabled({"GROK_CURSOR_MCPS_ENABLED": value}), value
             )
 
     def test_a_malformed_config_leaves_every_cell_on(self):
@@ -620,7 +634,7 @@ class TurnedOffCursorCompatCellsAreNotReportedAsLive(unittest.TestCase):
 
     def test_servers_and_cells_are_read_from_the_same_file(self):
         self._write("[compat.cursor]\nmcps = false\n\n[mcp_servers.own]\ncommand = \"x\"\n")
-        self.assertEqual({"mcps"}, self._disabled())
+        self.assertEqual(cells_off("mcps"), self._disabled())
         config = read_grok_toml_mcp_config(
             self.grok / "config.toml", toml_mod._real_dir(self.grok)
         )
@@ -801,16 +815,26 @@ class TheNativeRootIsNotGatedByTheCompatCells(unittest.TestCase):
         self.assertEqual({"native"}, names)
 
 
-class TheCompatTableIsReadTheSameWayOnEveryPython(unittest.TestCase):
-    """3.11 and later parse the file with ``tomllib``; 3.9 and 3.10 fall back to
-    the regex reader. Both paths run in CI, so both are pinned here."""
+class ACellIsHonouredOnlyWhereAStrictParserReadTheFile(unittest.TestCase):
+    """A cell can only ever withhold a source, so the reader behind it has to be
+    able to tell a valid document from a broken one.
+
+    The CLI itself refuses to start when a strict parser rejects its config, so
+    nothing it would read is live then -- but it reads everything by default once
+    the file is fixed, and an inventory that dropped a source meanwhile hides a
+    file nothing else reports. The regex reader the MCP tables fall back to
+    cannot make that distinction, so it yields no cells at all.
+
+    Each expectation below was taken from ``grok mcp list --json`` on a real
+    2.0.9 install, not derived from the vendor's prose.
+    """
 
     BODY = "[compat.cursor]\nrules = false\nmcps = true\n"
     CELLS = {"rules": False, "mcps": True}
 
     @staticmethod
     def _without_tomllib():
-        """Force the fallback, so these run on 3.11 and later as well."""
+        """Force the no-strict-parser path, so this runs on 3.11 and later too."""
         real_import = builtins.__import__
 
         def no_tomllib(name, *a, **kw):
@@ -820,39 +844,58 @@ class TheCompatTableIsReadTheSameWayOnEveryPython(unittest.TestCase):
 
         return mock.patch.object(builtins, "__import__", no_tomllib)
 
-    def test_the_regex_reader_finds_the_cells(self):
-        with self._without_tomllib():
-            self.assertEqual(self.CELLS, toml_mod._compat_cursor_cells(self.BODY))
-
-    def test_the_regex_reader_stops_at_the_next_table(self):
-        body = self.BODY + '\n[mcp_servers.own]\ncommand = "x"\n'
-        with self._without_tomllib():
-            self.assertEqual(self.CELLS, toml_mod._compat_cursor_cells(body))
-
-    def test_a_comment_on_the_header_does_not_hide_the_table(self):
-        """The fallback wanted a bare header, so a commented one read as "every
-        cell on" while 3.11 and later read the table -- the same silent split
-        between versions that the byte order mark caused."""
-        for header in ("[compat.cursor] # borrow from cursor",
-                       "[compat.cursor]# borrow",
-                       "[compat.cursor]\t# borrow"):
+    def test_without_a_strict_parser_no_cell_is_read(self):
+        """So no source is ever withheld on 3.9 or 3.10, whatever the file says."""
+        for body in (self.BODY,
+                     "[compat.cursor]\nhooks = false\n",
+                     "[compat.cursor] # team policy\nhooks = false\n",
+                     "[compat.cursor]\nhooks = false\n".replace("\n", "\r\n"),
+                     "\ufeff[compat.cursor]\nhooks = false\n"):
             with self._without_tomllib():
-                self.assertEqual(
-                    self.CELLS,
-                    toml_mod._compat_cursor_cells(header + "\nrules = false\nmcps = true\n"),
-                    header,
-                )
+                self.assertEqual({}, toml_mod._compat_cursor_cells(body), body)
 
-    def test_windows_line_endings_do_not_hide_the_table(self):
-        with self._without_tomllib():
+    def test_a_lowercase_false_disables_the_cell(self):
+        self.assertEqual(self.CELLS if STRICT_TOML else {},
+                         toml_mod._compat_cursor_cells(self.BODY))
+
+    def test_the_table_is_read_through_a_comment_a_bom_and_crlf(self):
+        for body in ("[compat.cursor] # borrow from cursor\nrules = false\nmcps = true\n",
+                     "\ufeff" + self.BODY,
+                     self.BODY.replace("\n", "\r\n")):
+            self.assertEqual(self.CELLS if STRICT_TOML else {},
+                             toml_mod._compat_cursor_cells(body), body)
+
+    def test_an_invalid_boolean_withholds_nothing(self):
+        """``False`` is not a TOML boolean. The real CLI answers this file with
+        "invalid boolean, expected `false`" and will not start, so every source
+        it would read stays reported rather than being dropped by a typo."""
+        self.assertEqual({}, toml_mod._compat_cursor_cells("[compat.cursor]\nmcps = False\n"))
+
+    def test_a_malformed_document_withholds_nothing(self):
+        self.assertEqual(
+            {}, toml_mod._compat_cursor_cells("[compat.cursor]\nmcps = false\n[[[oops\n"))
+
+    def test_the_nested_table_form_is_honoured(self):
+        """``[compat]`` with an inline ``cursor`` table is the same setting, and
+        the real CLI drops the Cursor source for it."""
+        self.assertEqual(
+            {"mcps": False} if STRICT_TOML else {},
+            toml_mod._compat_cursor_cells("[compat]\ncursor = { mcps = false }\n"))
+
+    def test_only_a_boolean_false_disables_a_cell(self):
+        """A string or a number is not the vendor's type, and the real CLI keeps
+        the Cursor source live for both."""
+        for body in ('[compat.cursor]\nmcps = "false"\n', "[compat.cursor]\nmcps = 0\n"):
             self.assertEqual(
-                self.CELLS,
-                toml_mod._compat_cursor_cells(self.BODY.replace("\n", "\r\n")),
-            )
+                set(),
+                {cell for cell, value in toml_mod._compat_cursor_cells(body).items()
+                 if value is False},
+                body)
 
     def test_a_commented_server_header_is_still_a_server(self):
-        """The same gap in the table pattern this parser was written for, so the
-        fix is shared: a commented header lost the whole server for Codex."""
+        """The MCP tables keep their regex reader: there it only ever adds a
+        server, never drops one, and a commented header lost a whole server for
+        Codex on the versions without ``tomllib``."""
         with self._without_tomllib():
             servers = toml_mod.parse_toml_mcp_servers(
                 '[mcp_servers.own] # the one we use\ncommand = "x"\n'
@@ -955,7 +998,7 @@ class AByteOrderMarkDoesNotEmptyAConfig(unittest.TestCase):
         self.assertEqual(["own"], [srv["name"] for srv in config["mcpServers"]])
 
     def test_the_compat_cells_are_still_read(self):
-        self.assertEqual({"mcps"}, grok_disabled_cursor_cells(self.home, {}))
+        self.assertEqual(cells_off("mcps"), grok_disabled_cursor_cells(self.home, {}))
 
     def test_the_codex_reader_sharing_this_parser_is_fixed_too(self):
         """The same hole, in the reader this parser was written for: it decodes
@@ -994,6 +1037,230 @@ class AnAbsentMcpExtractorIsExplainedCorrectly(unittest.TestCase):
 
     def test_without_a_reason_the_os_message_still_stands(self):
         self.assertIn("not available for this OS", "\n".join(self._log_for(None)))
+
+
+class SplittingThePrivilegeGateChangedNothingForItsCallers(unittest.TestCase):
+    """``_is_scanning_users_own_home`` was split so this branch could ask the
+    narrower question, and 68 call sites still gate on the original.
+
+    Every row below was taken from running both the pre-split and post-split
+    function over the same inputs and diffing: a privilege gate that quietly
+    relaxed on one platform would hand another user's home to a probe that is
+    only safe on the scanner's own, and no existing test pins the pair.
+    """
+
+    HOME = Path("/Users/me")
+    OTHER = Path("/Users/someone-else")
+
+    @staticmethod
+    def _posix(euid=501, passwd_home=None, raises=None):
+        """Patches for a POSIX run; ``raises`` makes the passwd lookup fail."""
+        home = passwd_home or SplittingThePrivilegeGateChangedNothingForItsCallers.HOME
+
+        def getpwuid(_uid):
+            if raises is not None:
+                raise raises
+            return type("P", (), {"pw_dir": str(home)})
+
+        patches = [mock.patch.object(platform, "system", lambda: "Darwin"),
+                   mock.patch.object(utils_mod.os, "geteuid", lambda: euid)]
+        if utils_mod.pwd is not None:
+            patches.append(mock.patch.object(utils_mod.pwd, "getpwuid", getpwuid))
+        else:  # pragma: no cover - POSIX runners always have pwd
+            patches.append(mock.patch.object(Path, "home", staticmethod(lambda: home)))
+        return patches
+
+    @staticmethod
+    def _windows(elevated, own_home=None):
+        home = own_home or SplittingThePrivilegeGateChangedNothingForItsCallers.HOME
+        return [mock.patch.object(platform, "system", lambda: "Windows"),
+                mock.patch.object(utils_mod, "_windows_process_is_elevated", lambda: elevated),
+                mock.patch.object(Path, "home", staticmethod(lambda: home))]
+
+    @contextlib.contextmanager
+    def _patched(self, patches):
+        for patch in patches:
+            patch.start()
+        try:
+            yield
+        finally:
+            for patch in reversed(patches):
+                patch.stop()
+
+    def _gate(self, patches, user_home):
+        with self._patched(patches):
+            return utils_mod._is_scanning_users_own_home(user_home)
+
+    def test_posix_own_home_unprivileged_is_the_only_true(self):
+        self.assertIs(True, self._gate(self._posix(), self.HOME))
+        self.assertIs(False, self._gate(self._posix(), self.OTHER))
+
+    def test_posix_root_is_refused_for_every_home(self):
+        for home in (self.HOME, self.OTHER):
+            self.assertIs(False, self._gate(self._posix(euid=0), home), home)
+
+    def test_posix_a_failed_passwd_lookup_fails_closed(self):
+        for error in (KeyError("no such uid"), OSError("nss down")):
+            self.assertIs(
+                False, self._gate(self._posix(raises=error), self.HOME), error)
+
+    def test_posix_without_geteuid_fails_closed(self):
+        """A platform with no ``geteuid`` cannot be shown to be unprivileged."""
+        saved = utils_mod.os.geteuid
+        del utils_mod.os.geteuid
+        try:
+            with mock.patch.object(platform, "system", lambda: "Darwin"):
+                self.assertIs(False, utils_mod._is_scanning_users_own_home(self.HOME))
+        finally:
+            utils_mod.os.geteuid = saved
+
+    def test_windows_an_elevated_token_is_refused_for_every_home(self):
+        for home in (self.HOME, self.OTHER):
+            self.assertIs(False, self._gate(self._windows(True), home), home)
+
+    def test_windows_unelevated_matches_only_its_own_home(self):
+        self.assertIs(True, self._gate(self._windows(False), self.HOME))
+        self.assertIs(False, self._gate(self._windows(False), self.OTHER))
+
+    def test_no_home_is_refused_on_both_platforms(self):
+        self.assertIs(False, self._gate(self._posix(), None))
+        self.assertIs(False, self._gate(self._windows(False), None))
+
+    def test_the_narrower_helper_answers_only_the_home_question(self):
+        """The reason for the split: this one must stay true under root, because
+        ``$GROK_HOME`` describes the account the process runs as whether or not
+        it is privileged, and a privileged scan still has a config of its own."""
+        with self._patched(self._posix(euid=0)):
+            self.assertIs(True, utils_mod._is_own_passwd_home(self.HOME))
+            self.assertIs(False, utils_mod._is_own_passwd_home(self.OTHER))
+
+    def test_the_wider_gate_still_refuses_what_the_narrower_one_allows(self):
+        """So no caller of the original silently inherited the relaxation."""
+        with self._patched(self._posix(euid=0)):
+            self.assertIs(True, utils_mod._is_own_passwd_home(self.HOME))
+            self.assertIs(False, utils_mod._is_scanning_users_own_home(self.HOME))
+
+
+class OnlyTheThreeIntendedNamesAreRouted(unittest.TestCase):
+    """Routing is keyed on the reported name, and five production call sites
+    branch on the result -- the plan probe, the per-user permissions build, the
+    hook pass, the Augment surface check and the dispatch itself.
+
+    An alias added by accident would silently hand another tool Cursor's
+    extractors, so the whole map is pinned rather than just the new entry.
+    """
+
+    def test_a_rebranded_product_routes_to_the_files_it_still_reads(self):
+        """One product renamed. Nothing else about it changes, which is why
+        neither of these needs checking anywhere past this map."""
+        self.assertEqual("cursor", mod._routing_name({"name": "Grok Build"}))
+        self.assertEqual("windsurf", mod._routing_name({"name": "Devin Desktop"}))
+
+    def test_the_switched_channel_routes_for_borrowed_files_only(self):
+        """Not a rebrand: the same CLI on another channel, which reads Cursor's
+        files in addition to its own. The routing covers only the borrowed half."""
+        self.assertEqual("cursor cli", mod._routing_name({"name": "Grok CLI"}))
+
+    def test_every_other_tool_keeps_its_own_name(self):
+        for name in ("Cursor", "Cursor CLI", "Codex", "Claude Code", "Augment",
+                     "Grok Bot", "GitHub Copilot CLI", "Windsurf", "Junie"):
+            self.assertEqual(name.lower(), mod._routing_name({"name": name}), name)
+
+    def test_the_map_holds_nothing_else(self):
+        self.assertEqual({"devin desktop", "grok build", "grok cli"},
+                         set(mod._ROUTING_ALIASES))
+
+    def test_a_bare_grok_is_not_the_cli(self):
+        """``Grok Bot`` is a different product and must not inherit any of this."""
+        for name in ("Grok", "Grok Bot", "grok"):
+            self.assertNotEqual("cursor cli", mod._routing_name({"name": name}), name)
+
+
+class TheCellsGovernTheRuleFilesTheVendorSaysTheyDo(unittest.TestCase):
+    """``rules`` owns ``rules/`` and ``.cursorrules``; ``agents`` owns the named
+    instruction files loose in ``.cursor/``.
+
+    Taken from the vendor's own cell comments, because one rules walk collects
+    both cells' files and a file filed under the wrong cell is dropped by the
+    wrong switch.
+    """
+
+    def test_a_file_in_a_rules_directory_belongs_to_the_rules_cell(self):
+        for path in ("/Users/me/.cursor/rules/team.mdc",
+                     "/repo/.cursor/rules/team.mdc"):
+            self.assertEqual("rules", mod._cursor_rule_cell(path), path)
+
+    def test_the_legacy_single_file_belongs_to_the_rules_cell(self):
+        for path in ("/repo/.cursorrules", "/Users/me/.cursorrules"):
+            self.assertEqual("rules", mod._cursor_rule_cell(path), path)
+
+    def test_a_loose_file_in_the_cursor_directory_is_an_agent(self):
+        for path in ("/Users/me/.cursor/notes.mdc", "/repo/.cursor/AGENT.mdc"):
+            self.assertEqual("agents", mod._cursor_rule_cell(path), path)
+
+    def test_a_missing_path_still_answers(self):
+        """The rules walk can hand over a record with no path, and a raised
+        exception there would cost the whole tool its rules."""
+        for path in (None, "", "rule.mdc"):
+            self.assertIn(mod._cursor_rule_cell(path), ("rules", "agents"))
+
+
+class TheSharedTomlParserKeepsCodexsShapes(unittest.TestCase):
+    """Codex is this parser's original consumer, and the header pattern changed.
+
+    Every shape below was parsed with the pre-change parser and the new one and
+    compared: only the two marked fixes differ, and both go from "lost the whole
+    server" to "read it". The table is pinned so a later regex change cannot
+    quietly drop one.
+    """
+
+    CASES = {
+        "plain": '[mcp_servers.a]\ncommand = "x"\n',
+        "commented header": '[mcp_servers.a] # note\ncommand = "x"\n',
+        "blank line after header": '[mcp_servers.a]\n\ncommand = "x"\n',
+        "trailing spaces": '[mcp_servers.a]   \ncommand = "x"\n',
+        "crlf": '[mcp_servers.a]\r\ncommand = "x"\r\n',
+        "byte order mark": '\ufeff[mcp_servers.a]\ncommand = "x"\n',
+        "camel case table": '[mcpServers.a]\ncommand = "x"\n',
+    }
+
+    def test_every_shape_yields_the_one_server(self):
+        for label, body in self.CASES.items():
+            servers = toml_mod.parse_toml_mcp_servers(body)
+            self.assertEqual(["a"], sorted(servers or {}), label)
+            self.assertEqual("x", servers["a"].get("command"), label)
+
+    def test_a_blank_line_does_not_split_a_table(self):
+        servers = toml_mod.parse_toml_mcp_servers(
+            '[mcp_servers.a]\n\n\ncommand = "x"\nargs = ["p"]\n')
+        self.assertEqual(["p"], servers["a"].get("args"))
+
+    def test_a_blank_line_before_the_next_table_keeps_both(self):
+        servers = toml_mod.parse_toml_mcp_servers(
+            '[mcp_servers.a]\ncommand = "x"\n\n\n[mcp_servers.b]\ncommand = "y"\n')
+        self.assertEqual(["a", "b"], sorted(servers or {}))
+
+    def test_a_nested_subtable_is_still_dropped(self):
+        """It would otherwise surface as a server of its own and carry headers."""
+        servers = toml_mod.parse_toml_mcp_servers(
+            '[mcp_servers.a]\ncommand = "x"\n[mcp_servers.a.http_headers]\nAuth = "s"\n')
+        self.assertEqual(["a"], sorted(servers or {}))
+
+    def test_the_same_servers_are_found_with_and_without_a_strict_parser(self):
+        """The two readers may type a value differently, but they must never
+        disagree about which servers exist."""
+        real_import = builtins.__import__
+
+        def no_tomllib(name, *a, **kw):
+            if name == "tomllib":
+                raise ImportError("forced")
+            return real_import(name, *a, **kw)
+
+        for label, body in self.CASES.items():
+            strict = sorted(toml_mod.parse_toml_mcp_servers(body) or {})
+            with mock.patch.object(builtins, "__import__", no_tomllib):
+                loose = sorted(toml_mod.parse_toml_mcp_servers(body) or {})
+            self.assertEqual(strict, loose, label)
 
 
 if __name__ == "__main__":

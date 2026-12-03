@@ -466,25 +466,22 @@ def extract_grok_mcp_from_dir(
         configs.append(config)
 
 
-#: The ``[compat.cursor]`` cells deciding whether the Cursor files we collect are
-#: live under this tool, with the variable that outranks the config file for each.
-#: The vendor's resolution order: variable, then ``config.toml``, then on.
-_COMPAT_CURSOR_SECTION_PATTERN = re.compile(
-    r'\[compat\.cursor\]' + _SECTION_HEADER_TAIL + r'(.*?)(?=\n\s*\[|\Z)',
-    re.MULTILINE | re.DOTALL
-)
-
-
 def _compat_cursor_cells(content: str) -> Dict[str, Any]:
-    """The ``[compat.cursor]`` table in TOML content, or empty when there is none."""
-    content = _without_bom(content)
+    """The ``[compat.cursor]`` table in TOML content, or empty when there is none.
+
+    Needs a strict parser, so it finds nothing on the versions without one. A
+    cell can only ever withhold a source, and the CLI refuses to start at all on
+    a document a strict parser rejects -- so a reader that cannot tell a valid
+    document from a broken one must not be what drops a source. The regex reader
+    the MCP tables fall back to cannot: it took ``False`` and a malformed tail
+    for a disabled cell, hiding files the CLI was still reading.
+    """
     try:
         import tomllib
     except ImportError:
-        match = _COMPAT_CURSOR_SECTION_PATTERN.search(content)
-        return _parse_server_section(match.group(1)) if match else {}
+        return {}
     try:
-        data = tomllib.loads(content)
+        data = tomllib.loads(_without_bom(content))
     except tomllib.TOMLDecodeError:
         return {}
     compat = data.get("compat")
@@ -499,9 +496,10 @@ def grok_disabled_cursor_cells(
     """Which ``[compat.cursor]`` cells this user has switched off.
 
     Every cell defaults on, so only an explicit ``false`` disables one: an
-    absent, unreadable or malformed config leaves them all on. That direction is
-    deliberate -- reporting a source the CLI ignores overstates a posture, while
-    withholding one it reads hides an artifact that is really in use.
+    absent, unreadable or malformed config leaves them all on, as does any
+    config on a Python without ``tomllib``. That direction is deliberate --
+    reporting a source the CLI ignores overstates a posture, while withholding
+    one it reads hides an artifact that is really in use.
 
     Read from the config file only. The ``GROK_CURSOR_*_ENABLED`` variables
     outrank it for the CLI, but in whichever shell the developer runs the CLI

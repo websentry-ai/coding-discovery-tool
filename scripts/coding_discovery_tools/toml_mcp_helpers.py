@@ -540,10 +540,10 @@ def grok_cursor_cells_off_for_this_scan() -> Set[str]:
     """The ``[compat.cursor]`` cells this scan can prove are off -- none unless
     it is the scanning user's own unprivileged scan.
 
-    The cells resolve from this process's environment before the config file, so
-    they describe the account the scan runs as and no other: a privileged scan
-    walks homes whose settings it cannot see, and judging them by the scanner's
-    own table would describe the wrong user.
+    A cell is off only if its environment variable says so, or says nothing and
+    the file does. Another home's variables are unreadable from here, so that
+    home's file cannot settle the question alone, and withholding a source on it
+    would hide one the tool really reads -- the worse error for an inventory.
     """
     try:
         home = Path.home()

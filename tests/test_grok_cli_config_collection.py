@@ -663,6 +663,7 @@ class OnlyTheCellsOwnSourcesAreWithheld(unittest.TestCase):
 
         def fake_process(tool, rules_ex, mcp_ex, rules_func, **kw):
             seen["rules_extractor"], seen["mcp"] = rules_ex, mcp_ex
+            seen["reason"] = kw.get("mcp_absent_reason")
             seen["files"] = [rule["file_path"]
                              for project in rules_func() or []
                              for rule in project["rules"]]
@@ -685,6 +686,14 @@ class OnlyTheCellsOwnSourcesAreWithheld(unittest.TestCase):
         _, seen, _ = self._dispatch("Grok CLI", {"mcps"})
         self.assertIsNone(seen["mcp"])
         self.assertEqual([self.TEAM, self.NOTES, self.LEGACY], seen["files"])
+
+    def test_a_cell_that_dropped_the_extractor_says_so(self):
+        _, seen, _ = self._dispatch("Grok CLI", {"mcps"})
+        self.assertIn("mcps", seen["reason"])
+
+    def test_nothing_is_claimed_when_the_cell_left_it_alone(self):
+        _, seen, _ = self._dispatch("Grok CLI", set())
+        self.assertIsNone(seen["reason"])
 
     def test_rules_off_drops_the_rule_directories_and_the_legacy_file(self):
         _, seen, _ = self._dispatch("Grok CLI", {"rules"})
@@ -954,6 +963,34 @@ class AByteOrderMarkDoesNotEmptyAConfig(unittest.TestCase):
             "\ufeff[mcp_servers.theirs]\ncommand = \"y\"\n", encoding="utf-8")
         config = read_codex_toml_mcp_config(codex / "config.toml")
         self.assertEqual(["theirs"], [srv["name"] for srv in config["mcpServers"]])
+
+
+class AnAbsentMcpExtractorIsExplainedCorrectly(unittest.TestCase):
+    """The log must not blame the OS for a skip a setting asked for.
+
+    Both reach the same branch with no extractor, and reading "not available for
+    this OS" against a device whose own config turned the source off sends the
+    next person looking for a platform bug that is not there.
+    """
+
+    def _log_for(self, reason):
+        d = object.__new__(mod.AIToolsDetector)
+        with self.assertLogs(mod.logger, level="INFO") as captured:
+            d._process_tool_with_rules_and_mcp(
+                {"name": "Grok CLI", "version": "2.0.7"},
+                mock.Mock(name="rules"), None, lambda: [],
+                mcp_absent_reason=reason,
+            )
+        return [line for line in captured.output if "MCP" in line or "mcps" in line]
+
+    def test_the_cells_reason_is_reported(self):
+        logged = "\n".join(
+            self._log_for("reads no Cursor MCP servers: [compat.cursor] mcps is off"))
+        self.assertIn("[compat.cursor] mcps is off", logged)
+        self.assertNotIn("not available for this OS", logged)
+
+    def test_without_a_reason_the_os_message_still_stands(self):
+        self.assertIn("not available for this OS", "\n".join(self._log_for(None)))
 
 
 if __name__ == "__main__":

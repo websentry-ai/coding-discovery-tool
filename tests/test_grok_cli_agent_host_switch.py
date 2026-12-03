@@ -561,17 +561,24 @@ class TheTwoCursorGroupDetectorsNeverDoubleCount(unittest.TestCase):
         self.assertEqual(_detect_grok_cli(StubGrokCliDetector(), self.home)["name"], "Grok CLI")
 
 
-class TheGrokCliReadsNoHookFilesYet(unittest.TestCase):
-    """Detect-only for now: the name must resolve to no hook spec, not to Cursor's.
+class TheGrokCliCarriesItsOwnHookSpec(unittest.TestCase):
+    """It borrows Cursor's two ``[compat.cursor]`` hook files and nothing else.
 
-    Claiming Cursor's ``~/.cursor/hooks.json`` for it would report governance the
-    switched agent may not honour, so this fails closed until the ``~/.grok``
-    extractors land.
+    Resolving it to Cursor's spec instead would hand it Cursor's machine-wide
+    policy file, which is not one of its sources, and report a hook it never runs.
     """
 
-    def test_no_hook_spec_is_claimed(self):
-        self.assertIsNone(hook_files_for(GROK_CLI_TOOL_NAME))
-        self.assertIsNotNone(hook_files_for("Cursor CLI"))
+    def test_it_reads_the_two_compat_files(self):
+        user, project, managed = hook_files_for(GROK_CLI_TOOL_NAME)
+        self.assertEqual(user, [".cursor/hooks.json"])
+        self.assertEqual(project, [".cursor/hooks.json"])
+
+    def test_no_managed_tier_is_claimed(self):
+        self.assertEqual(hook_files_for(GROK_CLI_TOOL_NAME)[2], [])
+
+    def test_cursors_own_managed_tier_is_untouched(self):
+        self.assertTrue(hook_files_for("Cursor CLI")[2])
+        self.assertTrue(hook_files_for("Cursor")[2])
 
 
 if __name__ == "__main__":

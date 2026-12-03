@@ -316,8 +316,10 @@ def _cursor_plan_applies(tool) -> bool:
     The plan is read from the editor's own state database, so it describes the
     editor under either brand and the Cursor CLI, which signs in to the same
     account. The Grok CLI is routed to the Cursor CLI for its artifacts but is
-    excluded here: a fresh install has no Cursor account at all, and nothing on
-    disk yet tells a fresh install from a switched one.
+    excluded here, because a fresh install has no Cursor account at all. Detection
+    can tell the two shapes apart, but keeps only the version it derived, so this
+    row cannot say which one it came from -- and crediting a plan nobody pays for
+    is the worse error of the two.
     """
     if _is_grok_cli(tool):
         return False
@@ -1457,6 +1459,7 @@ class AIToolsDetector:
         merge_mcp_func: Optional[Callable[[List[Dict], Dict[str, Dict]], None]] = None,
         skills_extractor: Optional[object] = None,
         extract_skills_func: Optional[Callable[[], Optional[Dict]]] = None,
+        mcp_absent_reason: Optional[str] = None,
     ) -> Dict[str, Dict]:
         """
         Helper method to process a tool that has both rules and MCP config extraction.
@@ -1547,7 +1550,10 @@ class AIToolsDetector:
                 logger.error(f"Error extracting {tool_name} MCP configs: {e}", exc_info=True)
                 report_to_sentry(e, {"phase": "extract", "tool_name": tool_name}, level="warning")
         else:
-            logger.info(f"  ⚠ {tool_name} MCP extractor not available for this OS")
+            # A caller that dropped the extractor itself knows why; the OS is only
+            # the default reason, and reporting it for a deliberate skip misleads.
+            logger.info(f"  ⚠ {tool_name} "
+                        + (mcp_absent_reason or "MCP extractor not available for this OS"))
 
         # Extract and merge Agent Skills (opt-in via extract_skills_func)
         if extract_skills_func is not None:
@@ -3841,22 +3847,26 @@ class AIToolsDetector:
             rules_extractor = self._cursor_cli_rules_extractor
             mcp_extractor = self._cursor_cli_mcp_extractor
             extract_rules = self.extract_all_cursor_cli_rules
+            mcp_absent_reason = None
             if _is_grok_cli(tool):
                 rules_extractor, mcp_extractor, extract_rules = \
                     self._live_cursor_compat_sources(
                         rules_extractor, mcp_extractor, extract_rules
                     )
+                if mcp_extractor is None and self._cursor_cli_mcp_extractor is not None:
+                    mcp_absent_reason = "reads no Cursor MCP servers: [compat.cursor] mcps is off"
             projects_dict = self._process_tool_with_rules_and_mcp(
                 tool,
                 rules_extractor,
                 mcp_extractor,
-                extract_rules
+                extract_rules,
+                mcp_absent_reason=mcp_absent_reason,
             )
 
             if _is_grok_cli(tool):
                 # ``cli-config.json`` is not one of the cells it borrows, so
                 # attaching it would report a posture from a file it ignores.
-                logger.info(f"  Skipping Cursor CLI settings for {tool_name}")
+                logger.info(f"  Skipping Cursor CLI settings for {tool.get('name')}")
             elif self._cursor_cli_settings_extractor:
                 logger.info(f"  Extracting {tool_name} settings...")
                 try:

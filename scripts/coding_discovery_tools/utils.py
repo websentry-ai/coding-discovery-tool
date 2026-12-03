@@ -2204,14 +2204,14 @@ _STDERR_CODES = (
 
 
 def _stderr_code(stderr: Optional[str]) -> Optional[str]:
-    """A fixed code for the last known stderr line, "other" for anything else, None when empty."""
+    """A fixed code for the last stderr line, "other" when it is unknown, None when empty."""
     if not isinstance(stderr, str) or not stderr.strip():
         return None
-    # Profile output comes first; the command's own error is the last line that matches.
-    for line in reversed(stderr.lower().splitlines()):
-        for needle, code in _STDERR_CODES:
-            if needle in line:
-                return code
+    # Profile output comes first; the command's own error is the last line.
+    line = stderr.strip().splitlines()[-1].lower()
+    for needle, code in _STDERR_CODES:
+        if needle in line:
+            return code
     return "other"
 
 

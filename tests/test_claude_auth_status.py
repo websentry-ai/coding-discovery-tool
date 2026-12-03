@@ -1033,9 +1033,6 @@ class TestClaudeMaxPlanRefinement(unittest.TestCase):
         self.assertEqual(self.detect(), "max")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class TestPlanDiagnosticsCarryFailureDetail(unittest.TestCase):
     """Each failed plan-detection step records why it failed, for the Sentry alert."""
@@ -1124,6 +1121,20 @@ class TestPlanDiagnosticsCarryFailureDetail(unittest.TestCase):
         get_claude_subscription_type("alice", "/usr/local/bin/claude", diagnostics=diagnostics)
         data = self._by_category(diagnostics)["direct_exec"]
         self.assertEqual((data["rc"], data["stderr_code"]), (1, "permission_denied"))
+
+    @patch(f"{_MOD}._running_as_root", return_value=False)
+    @patch(f"{_MOD}._is_root", return_value=False)
+    @patch(f"{_MOD}.platform.system", return_value="Linux")
+    @patch(f"{_MOD}.subprocess.run")
+    def test_unknown_last_error_is_not_masked_by_a_known_profile_line(self, mock_run, *_):
+        mock_run.return_value = self._result(
+            returncode=1,
+            stderr="/Users/alice/.zprofile:3: command not found: pyenv\nError: something new broke\n",
+        )
+        diagnostics = []
+        get_claude_subscription_type("alice", "/usr/local/bin/claude", diagnostics=diagnostics)
+        data = self._by_category(diagnostics)["direct_exec"]
+        self.assertEqual((data["rc"], data["stderr_code"]), (1, "other"))
 
     @patch(f"{_MOD}._running_as_root", return_value=False)
     @patch(f"{_MOD}._is_root", return_value=False)
@@ -1243,3 +1254,6 @@ class TestSignedOutUserIsNotADetectionFailure(unittest.TestCase):
         self.assertIs(launchctl["logged_in"], True)
         self.assertTrue(plan_failure_is_actionable(diagnostics))
 
+
+if __name__ == "__main__":
+    unittest.main()

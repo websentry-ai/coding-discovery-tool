@@ -2184,15 +2184,34 @@ def _get_compatible_shell(username: str) -> str:
     return "/bin/bash"
 
 
-def _first_stderr_line(stderr: Optional[str], limit: int = 200) -> Optional[str]:
-    """First non-empty stderr line, long token-like runs masked, for plan diagnostics."""
-    if not isinstance(stderr, str):
+# Known stderr from the plan-detection commands, as fixed codes. Free text never
+# leaves the host: login-shell steps can print profile output holding secrets.
+_STDERR_CODES = (
+    ("could not be found in the keychain", "keychain_item_not_found"),
+    ("user interaction is not allowed", "keychain_locked"),
+    ("a password is required", "sudo_password_required"),
+    ("not in the sudoers", "sudo_not_allowed"),
+    ("not allowed to execute", "sudo_not_allowed"),
+    ("not logged in", "not_logged_in"),
+    ("command not found", "command_not_found"),
+    ("no such file or directory", "no_such_file"),
+    ("operation not permitted", "operation_not_permitted"),
+    ("permission denied", "permission_denied"),
+    ("could not switch to audit session", "launchctl_session_error"),
+    ("unknown login", "su_unknown_user"),
+    ("authentication failure", "su_auth_failure"),
+)
+
+
+def _stderr_code(stderr: Optional[str]) -> Optional[str]:
+    """A fixed code for known stderr, "other" for anything else, None when empty."""
+    if not isinstance(stderr, str) or not stderr.strip():
         return None
-    for line in stderr.splitlines():
-        line = line.strip()
-        if line:
-            return re.sub(r"[A-Za-z0-9_\-+/=.]{32,}", "[redacted]", line)[:limit]
-    return None
+    lowered = stderr.lower()
+    for needle, code in _STDERR_CODES:
+        if needle in lowered:
+            return code
+    return "other"
 
 
 def _run_auth_status(
@@ -2214,7 +2233,7 @@ def _run_auth_status(
     The direct branch runs a resolved binary without dropping privileges, unlike the
     launchctl and su branches, so it takes the same gate as run_command.
 
-    On failure, ``error_info`` (when given) gets the exit code and first stderr line.
+    On failure, ``error_info`` (when given) gets the exit code and a stderr code.
     """
     if error_info is None:
         error_info = {}
@@ -2232,7 +2251,7 @@ def _run_auth_status(
 
         if result.returncode != 0:
             error_info["rc"] = result.returncode
-            error_info["stderr"] = _first_stderr_line(getattr(result, "stderr", None))
+            error_info["stderr_code"] = _stderr_code(getattr(result, "stderr", None))
             logger.debug(
                 f"claude auth status ({method}) returned non-zero for "
                 f"{username}: rc={result.returncode}, "
@@ -2257,7 +2276,7 @@ def _run_auth_status(
         logger.warning(f"claude auth status ({method}) returned non-JSON for {username}")
         return (False, None, None, None)
     except OSError as e:
-        error_info["error"] = f"{type(e).__name__}: {e.strerror or e}"[:200]
+        error_info["error"] = type(e).__name__
         logger.debug(f"Could not run claude auth status ({method}) for {username}: {e}")
         return (False, None, None, None)
 
@@ -2275,7 +2294,7 @@ def _get_plan_from_keychain(username: str, error_info: Optional[dict] = None) ->
 
     Args:
         username: macOS username whose keychain entry to read.
-        error_info: When given, gets the exit code and first stderr line on failure.
+        error_info: When given, gets the exit code and a stderr code on failure.
 
     Returns:
         Subscription type string (e.g. "max", "pro") or None on any failure.
@@ -2319,9 +2338,9 @@ def _get_plan_from_keychain(username: str, error_info: Optional[dict] = None) ->
             timeout=KEYCHAIN_TIMEOUT,
         )
         if result.returncode != 0:
-            # stdout carries the credentials on success; only stderr is ever recorded.
+            # stdout carries the credentials on success; it is never recorded.
             error_info["rc"] = result.returncode
-            error_info["stderr"] = _first_stderr_line(getattr(result, "stderr", None))
+            error_info["stderr_code"] = _stderr_code(getattr(result, "stderr", None))
             logger.debug(f"No keychain entry for {username}: rc={result.returncode}")
             return None
 
@@ -2340,7 +2359,7 @@ def _get_plan_from_keychain(username: str, error_info: Optional[dict] = None) ->
         logger.debug(f"Keychain entry for {username} is not valid JSON")
         return None
     except OSError as e:
-        error_info["error"] = f"{type(e).__name__}: {e.strerror or e}"[:200]
+        error_info["error"] = type(e).__name__
         logger.debug(f"Could not read keychain for {username}: {e}")
         return None
 

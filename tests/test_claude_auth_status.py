@@ -1065,12 +1065,11 @@ class TestPlanDiagnosticsCarryFailureDetail(unittest.TestCase):
     @patch(f"{_MOD}._is_root", return_value=True)
     @patch(f"{_MOD}.subprocess.run")
     def test_root_mac_failures_record_exit_code_and_stderr(self, mock_run, *_):
-        token = "sk-ant-oat01-" + "A" * 60
         mock_run.side_effect = [
             self._result(returncode=44, stderr=(
                 "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.\n"
             )),
-            self._result(returncode=1, stderr=f"\nsudo: a password is required {token}\nsecond line\n"),
+            self._result(returncode=1, stderr="\nexport DB=postgres://alice:hunter2@db: not a valid identifier\nsudo: a password is required\n"),
             subprocess.TimeoutExpired(cmd="su", timeout=15),
         ]
         diagnostics = []
@@ -1084,13 +1083,14 @@ class TestPlanDiagnosticsCarryFailureDetail(unittest.TestCase):
         data = self._by_category(diagnostics)
 
         self.assertEqual(data["keychain"]["rc"], 44)
-        self.assertIn("could not be found", data["keychain"]["stderr"])
+        self.assertEqual(data["keychain"]["stderr_code"], "keychain_item_not_found")
 
+        # Login-shell profile noise comes first; only a fixed code is kept.
         self.assertEqual(data["launchctl_asuser"]["rc"], 1)
-        self.assertEqual(
-            data["launchctl_asuser"]["stderr"], "sudo: a password is required [redacted]"
-        )
-        self.assertNotIn(token, json.dumps(diagnostics))
+        self.assertEqual(data["launchctl_asuser"]["stderr_code"], "sudo_password_required")
+        sent = json.dumps(diagnostics)
+        for secret in ("hunter2", "postgres://", "alice:"):
+            self.assertNotIn(secret, sent)
 
         self.assertEqual(data["su_fallback"]["error"], "timeout")
         self.assertNotIn("rc", data["su_fallback"])
@@ -1108,8 +1108,22 @@ class TestPlanDiagnosticsCarryFailureDetail(unittest.TestCase):
         diagnostics = []
         get_claude_subscription_type("alice", "/usr/local/bin/claude", diagnostics=diagnostics)
         data = self._by_category(diagnostics)["direct_exec"]
-        self.assertEqual((data["rc"], data["stderr"]), (1, "Error: not logged in"))
+        self.assertEqual((data["rc"], data["stderr_code"]), (1, "not_logged_in"))
         self.assertFalse(data["gate_refused"])
+
+    @patch(f"{_MOD}._running_as_root", return_value=False)
+    @patch(f"{_MOD}._is_root", return_value=False)
+    @patch(f"{_MOD}.platform.system", return_value="Linux")
+    @patch(f"{_MOD}.subprocess.run")
+    def test_unknown_stderr_is_sent_as_other_not_text(self, mock_run, *_):
+        mock_run.return_value = self._result(
+            returncode=3, stderr="proxy https://alice:s3cr3t@proxy.corp refused\n"
+        )
+        diagnostics = []
+        get_claude_subscription_type("alice", "/usr/local/bin/claude", diagnostics=diagnostics)
+        data = self._by_category(diagnostics)["direct_exec"]
+        self.assertEqual((data["rc"], data["stderr_code"]), (3, "other"))
+        self.assertNotIn("s3cr3t", json.dumps(diagnostics))
 
     @patch(f"{_MOD}._is_daemon_container", return_value=False)
     @patch(f"{_MOD}._get_real_home", return_value="/Users/alice")

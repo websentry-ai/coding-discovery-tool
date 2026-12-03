@@ -31,7 +31,10 @@ that the config lives elsewhere.
 
 A cell switched off is read too, so a source the CLI ignores is not reported as
 live. The cells resolve from the environment before the file, and both describe
-the account the scan runs as, so that is honoured on a self-scan only.
+the account the scan runs as, so that is honoured on a self-scan only. Each cell
+stands alone: one rules walk collects two cells' files, told apart afterwards by
+where each sits. Hooks come from this tool's own spec rather than Cursor's,
+because the vendor lists only the two compat files among its sources.
 
 Still uncovered, by design, and listed so the gap is not mistaken for coverage:
 the native ``skills/``, ``plugins/``, ``agents/``, ``workflows/``, ``hooks/`` and
@@ -39,9 +42,7 @@ the native ``skills/``, ``plugins/``, ``agents/``, ``workflows/``, ``hooks/`` an
 extractor on that branch reads; the ``sessions`` cell, which has no scanner
 consumer at either end; the ``[compat.claude]`` and ``[compat.codex]`` tables;
 and the native ``[permission]`` table, so this tool's own permission posture is
-still unknown. The hook spec's machine-managed tier is a separate over-report:
-the vendor lists only the user and project files as sources this tool reads, so
-an enterprise Cursor hook file is attributed to it whatever the cell says.
+still unknown.
 """
 import builtins
 import os
@@ -54,7 +55,11 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from scripts.coding_discovery_tools import ai_tools_discovery as mod  # noqa: E402
-from scripts.coding_discovery_tools.agent_host_identity import grok_config_dir  # noqa: E402
+from scripts.coding_discovery_tools.agent_host_identity import (  # noqa: E402
+    GROK_CLI_TOOL_NAME,
+    grok_config_dir,
+)
+from scripts.coding_discovery_tools.hooks_extractor import hook_files_for  # noqa: E402
 from scripts.coding_discovery_tools.project_dir_index import clear_cache  # noqa: E402
 from scripts.coding_discovery_tools import toml_mcp_helpers as toml_mod  # noqa: E402
 from scripts.coding_discovery_tools import utils as utils_mod  # noqa: E402
@@ -629,25 +634,38 @@ class TurnedOffCursorCompatCellsAreNotReportedAsLive(unittest.TestCase):
 
 
 class OnlyTheCellsOwnSourcesAreWithheld(unittest.TestCase):
-    """Which extractor the dispatch drops for each turned-off cell.
+    """What the dispatch drops for each turned-off cell.
 
-    The rules pass is coarser than the cells: one undivided walk collects the
-    ``rules`` directories and the ``agents`` named files, keeping no record of
-    which file came from which. Dropping it on ``rules`` alone would hide
-    instruction files the CLI still loads, so it goes only when both are off.
+    The rules walk collects two cells' files at once -- the ``rules``
+    directories and the legacy ``.cursorrules`` under one cell, a loose ``.mdc``
+    straight inside ``.cursor/`` under ``agents`` -- and the vendor keeps those
+    independent. So they are told apart by where each file sits, and turning one
+    off leaves the other's files reported.
     """
+
+    TEAM = "/repo/.cursor/rules/team.mdc"
+    NOTES = "/repo/.cursor/notes.mdc"
+    LEGACY = "/repo/.cursorrules"
+
+    def _rules(self):
+        return [{"project_root": "/repo", "rules": [{"file_path": self.TEAM},
+                                                    {"file_path": self.NOTES},
+                                                    {"file_path": self.LEGACY}]}]
 
     def _dispatch(self, tool_name, disabled, self_scan=True):
         d = object.__new__(mod.AIToolsDetector)
         d._cursor_cli_rules_extractor = mock.Mock(name="rules")
         d._cursor_cli_mcp_extractor = mock.Mock(name="mcp")
         d._cursor_cli_settings_extractor = None
-        d.extract_all_cursor_cli_rules = mock.Mock(name="rules_func")
+        d.extract_all_cursor_cli_rules = mock.Mock(side_effect=self._rules)
         d._grok_cli_mcp_extractor = None
         seen = {}
 
         def fake_process(tool, rules_ex, mcp_ex, rules_func, **kw):
-            seen["rules"], seen["mcp"] = rules_ex, mcp_ex
+            seen["rules_extractor"], seen["mcp"] = rules_ex, mcp_ex
+            seen["files"] = [rule["file_path"]
+                             for project in rules_func() or []
+                             for rule in project["rules"]]
             return {}
 
         d._process_tool_with_rules_and_mcp = fake_process
@@ -658,27 +676,30 @@ class OnlyTheCellsOwnSourcesAreWithheld(unittest.TestCase):
             )
         return d, seen, cells
 
-    def test_mcps_off_withholds_the_cursor_mcp_servers(self):
-        d, seen, _ = self._dispatch("Grok CLI", {"mcps"})
-        self.assertIsNone(seen["mcp"])
-        self.assertIs(d._cursor_cli_rules_extractor, seen["rules"])
-
-    def test_rules_off_alone_still_reports_the_rules_pass(self):
-        d, seen, _ = self._dispatch("Grok CLI", {"rules"})
-        self.assertIs(d._cursor_cli_rules_extractor, seen["rules"])
-
-    def test_rules_and_agents_both_off_withholds_it(self):
-        d, seen, _ = self._dispatch("Grok CLI", {"rules", "agents"})
-        self.assertIsNone(seen["rules"])
+    def test_with_every_cell_on_every_source_is_collected(self):
+        d, seen, _ = self._dispatch("Grok CLI", set())
+        self.assertEqual([self.TEAM, self.NOTES, self.LEGACY], seen["files"])
         self.assertIs(d._cursor_cli_mcp_extractor, seen["mcp"])
 
-    def test_agents_off_alone_still_reports_the_rules_pass(self):
-        d, seen, _ = self._dispatch("Grok CLI", {"agents"})
-        self.assertIs(d._cursor_cli_rules_extractor, seen["rules"])
+    def test_mcps_off_withholds_the_cursor_mcp_servers_only(self):
+        _, seen, _ = self._dispatch("Grok CLI", {"mcps"})
+        self.assertIsNone(seen["mcp"])
+        self.assertEqual([self.TEAM, self.NOTES, self.LEGACY], seen["files"])
 
-    def test_with_every_cell_on_both_sources_are_collected(self):
-        d, seen, _ = self._dispatch("Grok CLI", set())
-        self.assertIs(d._cursor_cli_rules_extractor, seen["rules"])
+    def test_rules_off_drops_the_rule_directories_and_the_legacy_file(self):
+        _, seen, _ = self._dispatch("Grok CLI", {"rules"})
+        self.assertEqual([self.NOTES], seen["files"])
+
+    def test_agents_off_drops_only_the_named_instruction_file(self):
+        _, seen, _ = self._dispatch("Grok CLI", {"agents"})
+        self.assertEqual([self.TEAM, self.LEGACY], seen["files"])
+
+    def test_both_cells_off_drops_the_whole_walk(self):
+        _, seen, _ = self._dispatch("Grok CLI", {"rules", "agents"})
+        self.assertEqual([], seen["files"])
+
+    def test_a_cell_being_off_does_not_cost_the_mcp_servers(self):
+        d, seen, _ = self._dispatch("Grok CLI", {"rules", "agents"})
         self.assertIs(d._cursor_cli_mcp_extractor, seen["mcp"])
 
     def test_a_scan_of_someone_elses_homes_reads_no_cells_at_all(self):
@@ -687,7 +708,7 @@ class OnlyTheCellsOwnSourcesAreWithheld(unittest.TestCase):
         d, seen, _ = self._dispatch(
             "Grok CLI", {"mcps", "rules", "agents"}, self_scan=False
         )
-        self.assertIs(d._cursor_cli_rules_extractor, seen["rules"])
+        self.assertEqual([self.TEAM, self.NOTES, self.LEGACY], seen["files"])
         self.assertIs(d._cursor_cli_mcp_extractor, seen["mcp"])
 
     def test_an_unswitched_cursor_cli_is_never_gated(self):
@@ -695,7 +716,7 @@ class OnlyTheCellsOwnSourcesAreWithheld(unittest.TestCase):
         files whatever another tool's config says about them."""
         d, seen, cells = self._dispatch("Cursor CLI", {"mcps", "rules", "agents"})
         cells.assert_not_called()
-        self.assertIs(d._cursor_cli_rules_extractor, seen["rules"])
+        self.assertEqual([self.TEAM, self.NOTES, self.LEGACY], seen["files"])
         self.assertIs(d._cursor_cli_mcp_extractor, seen["mcp"])
 
     def test_a_host_that_cannot_name_a_home_reports_both_sources(self):
@@ -705,20 +726,42 @@ class OnlyTheCellsOwnSourcesAreWithheld(unittest.TestCase):
         d._cursor_cli_rules_extractor = mock.Mock(name="rules")
         d._cursor_cli_mcp_extractor = mock.Mock(name="mcp")
         d._cursor_cli_settings_extractor = None
-        d.extract_all_cursor_cli_rules = mock.Mock()
+        d.extract_all_cursor_cli_rules = mock.Mock(side_effect=self._rules)
         d._grok_cli_mcp_extractor = None
         seen = {}
 
         def fake_process(tool, rules_ex, mcp_ex, rules_func, **kw):
-            seen["rules"], seen["mcp"] = rules_ex, mcp_ex
+            seen["rules_extractor"], seen["mcp"] = rules_ex, mcp_ex
+            seen["files"] = [rule["file_path"]
+                             for project in rules_func() or []
+                             for rule in project["rules"]]
             return {}
 
         d._process_tool_with_rules_and_mcp = fake_process
         with mock.patch.object(toml_mod, "_is_scanning_users_own_home",
-                                side_effect=RuntimeError("no home")):
+                               side_effect=RuntimeError("no home")):
             d._process_single_tool_raw({"name": "Grok CLI", "version": "2.0.7"})
-        self.assertIs(d._cursor_cli_rules_extractor, seen["rules"])
+        self.assertEqual([self.TEAM, self.NOTES, self.LEGACY], seen["files"])
         self.assertIs(d._cursor_cli_mcp_extractor, seen["mcp"])
+
+
+class ACollectedRuleFileNamesItsOwnCell(unittest.TestCase):
+    """The classifier the filter leans on, stated for each shape the walk yields."""
+
+    def test_a_rules_directory_file_belongs_to_the_rules_cell(self):
+        for path in ("/h/.cursor/rules/a.mdc", "/repo/.cursor/rules/deep.mdc"):
+            self.assertEqual("rules", mod._cursor_rule_cell(path), path)
+
+    def test_the_legacy_single_file_belongs_to_the_rules_cell(self):
+        self.assertEqual("rules", mod._cursor_rule_cell("/repo/.cursorrules"))
+
+    def test_a_loose_file_in_the_cursor_dir_is_a_named_instruction_file(self):
+        self.assertEqual("agents", mod._cursor_rule_cell("/h/.cursor/notes.mdc"))
+
+    def test_a_missing_path_is_not_credited_to_the_rules_cell(self):
+        """Dropping a file we cannot place would hide one the CLI still reads."""
+        for value in (None, ""):
+            self.assertEqual("agents", mod._cursor_rule_cell(value))
 
 
 class TheNativeRootIsNotGatedByTheCompatCells(unittest.TestCase):
@@ -858,6 +901,19 @@ class CursorHooksFollowTheirOwnCell(unittest.TestCase):
 
     def test_an_unswitched_cursor_cli_keeps_its_hooks(self):
         self.assertEqual(self.HOOKS["/repo"], self._merge("Cursor CLI", {"hooks"}))
+
+    def test_this_tool_reads_the_two_compat_files_and_no_policy_file(self):
+        """Routing it to the Cursor CLI for artifacts also handed it Cursor's
+        machine-wide policy file, which the vendor does not list among this
+        tool's sources -- so a managed hook nobody runs under it was reported,
+        and on a managed device it was the only hook the row carried."""
+        user, project, managed = hook_files_for(GROK_CLI_TOOL_NAME.lower())
+        self.assertEqual(([".cursor/hooks.json"], [".cursor/hooks.json"]), (user, project))
+        self.assertEqual([], managed)
+
+    def test_cursor_itself_keeps_its_policy_file(self):
+        for name in ("cursor", "cursor cli"):
+            self.assertTrue(hook_files_for(name)[2], name)
 
 
 class AByteOrderMarkDoesNotEmptyAConfig(unittest.TestCase):

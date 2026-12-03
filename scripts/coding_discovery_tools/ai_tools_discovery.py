@@ -260,22 +260,14 @@ _AUGMENT_CACHE_UNSET = object()
 _METRIC_NAME_ILLEGAL = re.compile(r"[^a-zA-Z0-9_.\-]")
 
 
-# Artifact extraction routes on the reported name, for two unrelated reasons.
-#
-# The first two entries are rebrands: one product renamed, still reading the
-# same files, so the new name is routed to the old one the artifacts key on.
-#
-# The last is not a rebrand. The Grok CLI is the Cursor CLI on another release
-# channel, switched and reverted by command, and it reads Cursor's rules,
-# agents, mcp.json and hooks.json through ``[compat.cursor]`` ON TOP OF its own
-# ``~/.grok`` config. So it routes for those borrowed files only: its own config
-# is a second root, and its plan, permissions and hook spec are its own rather
-# than Cursor's. That is why this one name needs checking at each of those
-# places and the rebrands do not.
+# Rebrands: one product renamed, still reading the files it always did, so the
+# new name is routed to the old one every artifact path keys on. The mapping is
+# total -- the two names are the same product -- which is what lets every caller
+# use the result without qualification. A tool that merely BORROWS another's
+# files does not belong here; it gets its own branch instead.
 _ROUTING_ALIASES = {
     "devin desktop": "windsurf",
     "grok build": "cursor",
-    "grok cli": "cursor cli",
 }
 
 
@@ -313,22 +305,6 @@ def _cursor_rule_cell(file_path) -> str:
     if path.name == _CURSOR_LEGACY_RULES_FILE or path.parent.name == _CURSOR_RULES_DIR:
         return "rules"
     return "agents"
-
-
-def _cursor_plan_applies(tool) -> bool:
-    """True for the products that share the Cursor IDE's subscription.
-
-    The plan is read from the editor's own state database, so it describes the
-    editor under either brand and the Cursor CLI, which signs in to the same
-    account. The Grok CLI is routed to the Cursor CLI for its artifacts but is
-    excluded here, because a fresh install has no Cursor account at all. Detection
-    can tell the two shapes apart, but keeps only the version it derived, so this
-    row cannot say which one it came from -- and crediting a plan nobody pays for
-    is the worse error of the two.
-    """
-    if _is_grok_cli(tool):
-        return False
-    return _routing_name(tool) in ("cursor", "cursor cli")
 
 
 def _metric_safe_name(name: str) -> str:
@@ -2449,19 +2425,15 @@ class AIToolsDetector:
                 project_paths.add(str(path.parent.parent))
         # Routed: the hook spec is keyed on the product, and a rebranded row would
         # otherwise match no spec and report no hooks at all.
-        # Hooks are keyed on the product that runs them, and for this one that is
-        # not the Cursor CLI: it borrows Cursor's two compat files and no managed
-        # policy file, so it carries its own spec instead of inheriting Cursor's.
-        hook_key = GROK_CLI_TOOL_NAME.lower() if _is_grok_cli(tool) else routing
-        if hook_files_for(hook_key) is None:
+        if hook_files_for(routing) is None:
             return  # this product reads no hook files; skip the home scan
-        # Those two files are exactly what ``[compat.cursor] hooks`` governs, so
-        # the cell decides the whole pass for this tool.
+        # The Grok CLI's spec names only the two Cursor files it borrows, which
+        # is exactly what ``[compat.cursor] hooks`` governs.
         if _is_grok_cli(tool) and "hooks" in grok_cursor_cells_off_for_this_scan():
             logger.info("  [compat.cursor] hooks is off: skipping Cursor hooks")
             return
         homes = _scan_user_homes()
-        hooks_by_project = extract_hooks(hook_key, homes, project_paths)
+        hooks_by_project = extract_hooks(routing, homes, project_paths)
         plist_hooks = [hook for record in tool.get("_settings") or []
                        if isinstance(record, dict) and record.get("scope") == "managed_plist"
                        for hook in hooks_from_settings((record.get("raw_settings") or {}).get("hooks"),
@@ -3848,18 +3820,22 @@ class AIToolsDetector:
                     extract_skills_func=self.extract_all_junie_skills,
                 )
 
-        elif tool_name.lower() == "cursor cli":
-            rules_extractor = self._cursor_cli_rules_extractor
-            mcp_extractor = self._cursor_cli_mcp_extractor
-            extract_rules = self.extract_all_cursor_cli_rules
+        elif _is_grok_cli(tool):
+            # Two live config roots, so both sets of extractors run: the Cursor
+            # CLI's for what it borrows through ``[compat.cursor]``, its own for
+            # ``<grok home>/config.toml`` on top. It is not a rebrand of the
+            # Cursor CLI, so Cursor's own posture is left out -- ``cli-config.json``
+            # is not one of the borrowed cells, and the plan belongs to an
+            # account a fresh install does not have.
+            rules_extractor, mcp_extractor, extract_rules = \
+                self._live_cursor_compat_sources(
+                    self._cursor_cli_rules_extractor,
+                    self._cursor_cli_mcp_extractor,
+                    self.extract_all_cursor_cli_rules,
+                )
             mcp_absent_reason = None
-            if _is_grok_cli(tool):
-                rules_extractor, mcp_extractor, extract_rules = \
-                    self._live_cursor_compat_sources(
-                        rules_extractor, mcp_extractor, extract_rules
-                    )
-                if mcp_extractor is None and self._cursor_cli_mcp_extractor is not None:
-                    mcp_absent_reason = "reads no Cursor MCP servers: [compat.cursor] mcps is off"
+            if mcp_extractor is None and self._cursor_cli_mcp_extractor is not None:
+                mcp_absent_reason = "reads no Cursor MCP servers: [compat.cursor] mcps is off"
             projects_dict = self._process_tool_with_rules_and_mcp(
                 tool,
                 rules_extractor,
@@ -3867,13 +3843,18 @@ class AIToolsDetector:
                 extract_rules,
                 mcp_absent_reason=mcp_absent_reason,
             )
+            self._merge_grok_cli_native_mcp(projects_dict)
 
-            if _is_grok_cli(tool):
-                # ``cli-config.json`` is not one of the cells it borrows, so
-                # attaching it would report a posture from a file it ignores.
-                logger.info(f"  Skipping Cursor CLI settings for {tool.get('name')}")
-            elif self._cursor_cli_settings_extractor:
-                logger.info(f"  Extracting {tool_name} settings...")
+        elif tool_name.lower() == "cursor cli":
+            projects_dict = self._process_tool_with_rules_and_mcp(
+                tool,
+                self._cursor_cli_rules_extractor,
+                self._cursor_cli_mcp_extractor,
+                self.extract_all_cursor_cli_rules
+            )
+
+            logger.info(f"  Extracting {tool_name} settings...")
+            if self._cursor_cli_settings_extractor:
                 try:
                     settings = self._cursor_cli_settings_extractor.extract_settings()
                     if settings:
@@ -3886,12 +3867,6 @@ class AIToolsDetector:
                     logger.error(f"Error extracting {tool_name} settings: {e}", exc_info=True)
             else:
                 logger.warning(f"  ⚠ {tool_name} settings extractor not available for this OS")
-
-            # The Grok CLI arrives here by alias, for the Cursor files it reads
-            # through ``[compat.cursor]``. Its own config is a second root, so it
-            # is merged on top; the Cursor CLI itself has no such root.
-            if _is_grok_cli(tool):
-                self._merge_grok_cli_native_mcp(projects_dict)
 
         # Check if this is a JetBrains IDE (has _ide_folder or _config_path)
         elif "_ide_folder" in tool or "_config_path" in tool:
@@ -4873,9 +4848,11 @@ def main():
                             except (PermissionError, OSError) as e:
                                 logger.warning(f"    Could not detect plan for {user_name}: {e}")
 
-                        # Detect subscription plan for Cursor / Cursor CLI. Routed, so
-                        # a rebranded install still gets its plan.
-                        if _cursor_plan_applies(tool):
+                        # The plan is read from the editor's own state database,
+                        # so it covers the editor under either brand -- routed, so
+                        # a rebranded install keeps it -- and the CLI that signs in
+                        # to the same account. Nothing else.
+                        if _routing_name(tool) in ("cursor", "cursor cli"):
                             try:
                                 with time_step("detect_subscriptions", "process"):
                                     subscription = get_cursor_subscription_type(user_home)

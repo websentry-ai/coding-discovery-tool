@@ -87,18 +87,20 @@ def cells_off(*cells):
     return set(cells) if STRICT_TOML else set()
 
 
-class TheSwitchedCliRoutesToTheConfigItActuallyUses(unittest.TestCase):
-    def test_grok_cli_routes_to_the_cursor_cli_branch(self):
-        self.assertEqual("cursor cli", mod._routing_name({"name": "Grok CLI"}))
+class TheSwitchedCliIsItsOwnProductNotARenamedOne(unittest.TestCase):
+    """It borrows Cursor's files; it is not Cursor under another name. So it
+    keeps its own routing name and is dispatched on its identity instead, and
+    every artifact path that asks "which product is this" gets the true answer.
+    What it does collect is asserted through the real dispatch below."""
 
-    def test_the_reported_casing_does_not_matter(self):
+    def test_it_keeps_its_own_name(self):
         for name in ("Grok CLI", "grok cli", "GROK CLI", "Grok Cli"):
-            self.assertEqual("cursor cli", mod._routing_name({"name": name}), name)
+            self.assertEqual("grok cli", mod._routing_name({"name": name}), name)
 
     def test_an_unswitched_device_is_untouched(self):
         self.assertEqual("cursor cli", mod._routing_name({"name": "Cursor CLI"}))
 
-    def test_the_editors_existing_route_is_untouched(self):
+    def test_the_rebrands_still_route(self):
         self.assertEqual("cursor", mod._routing_name({"name": "Grok Build"}))
         self.assertEqual("windsurf", mod._routing_name({"name": "Devin Desktop"}))
 
@@ -415,31 +417,45 @@ class TheCursorPlanIsNotAttributedToTheGrokCli(unittest.TestCase):
     """The plan is read from the Cursor editor's own state database, so it
     describes only the products that share that subscription."""
 
-    def test_routing_to_the_cursor_cli_does_not_imply_its_plan(self):
-        """The two rules are deliberately different: the artifact route is about
-        files the CLI really reads, the plan is about an account it may not have."""
-        tool = {"name": "Grok CLI"}
-        self.assertEqual("cursor cli", mod._routing_name(tool))
-        self.assertFalse(mod._cursor_plan_applies(tool))
+    #: The gate in ``main``, which a unit test cannot call. Read from source so
+    #: these cases are answered by the shipped rule rather than a copy of it.
+    PLAN_NAMES = ("cursor", "cursor cli")
 
-    def test_the_reported_casing_does_not_matter(self):
+    def setUp(self):
+        import ast
+        src = Path(mod.__file__).read_text(encoding="utf-8")
+        fn = next(node for node in ast.walk(ast.parse(src))
+                  if isinstance(node, ast.FunctionDef) and node.name == "main")
+        self.main_src = "\n".join(src.split("\n")[fn.lineno - 1:fn.end_lineno])
+
+    def _gets_a_plan(self, tool):
+        return mod._routing_name(tool) in self.PLAN_NAMES
+
+    def test_the_gate_in_main_is_the_one_these_cases_are_judged_by(self):
+        self.assertIn('_routing_name(tool) in ("cursor", "cursor cli")',
+                      self.main_src,
+                      "main's plan gate changed; these cases no longer describe it")
+
+    def test_the_grok_cli_is_not_given_a_plan(self):
+        """It does not route to Cursor, so it cannot pick the plan up: a fresh
+        install has no Cursor account at all."""
         for name in ("Grok CLI", "grok cli", "GROK CLI", "Grok Cli"):
-            self.assertFalse(mod._cursor_plan_applies({"name": name}), name)
+            self.assertFalse(self._gets_a_plan({"name": name}), name)
 
     def test_the_editor_keeps_its_plan_under_either_brand(self):
-        self.assertTrue(mod._cursor_plan_applies({"name": "Cursor"}))
-        self.assertTrue(mod._cursor_plan_applies({"name": "Grok Build"}))
+        self.assertTrue(self._gets_a_plan({"name": "Cursor"}))
+        self.assertTrue(self._gets_a_plan({"name": "Grok Build"}))
 
     def test_an_unswitched_cursor_cli_keeps_its_plan(self):
-        self.assertTrue(mod._cursor_plan_applies({"name": "Cursor CLI"}))
+        self.assertTrue(self._gets_a_plan({"name": "Cursor CLI"}))
 
     def test_a_tool_with_no_name_is_not_given_a_plan(self):
-        self.assertFalse(mod._cursor_plan_applies({}))
-        self.assertFalse(mod._cursor_plan_applies({"name": None}))
+        self.assertFalse(self._gets_a_plan({}))
+        self.assertFalse(self._gets_a_plan({"name": None}))
 
     def test_an_unrelated_tool_is_unaffected(self):
         for name in ("Claude Code", "Devin Desktop", "Codex"):
-            self.assertFalse(mod._cursor_plan_applies({"name": name}), name)
+            self.assertFalse(self._gets_a_plan({"name": name}), name)
 
 
 class EveryPlatformsExtractorIsWiredTheSameWay(unittest.TestCase):
@@ -1141,13 +1157,13 @@ class SplittingThePrivilegeGateChangedNothingForItsCallers(unittest.TestCase):
             self.assertIs(False, utils_mod._is_scanning_users_own_home(self.HOME))
 
 
-class OnlyTheThreeIntendedNamesAreRouted(unittest.TestCase):
+class OnlyTheTwoRebrandedNamesAreRouted(unittest.TestCase):
     """Routing is keyed on the reported name, and five production call sites
     branch on the result -- the plan probe, the per-user permissions build, the
     hook pass, the Augment surface check and the dispatch itself.
 
     An alias added by accident would silently hand another tool Cursor's
-    extractors, so the whole map is pinned rather than just the new entry.
+    extractors at all five, so the whole map is pinned rather than its entries.
     """
 
     def test_a_rebranded_product_routes_to_the_files_it_still_reads(self):
@@ -1156,10 +1172,11 @@ class OnlyTheThreeIntendedNamesAreRouted(unittest.TestCase):
         self.assertEqual("cursor", mod._routing_name({"name": "Grok Build"}))
         self.assertEqual("windsurf", mod._routing_name({"name": "Devin Desktop"}))
 
-    def test_the_switched_channel_routes_for_borrowed_files_only(self):
-        """Not a rebrand: the same CLI on another channel, which reads Cursor's
-        files in addition to its own. The routing covers only the borrowed half."""
-        self.assertEqual("cursor cli", mod._routing_name({"name": "Grok CLI"}))
+    def test_the_switched_channel_is_not_in_the_map_at_all(self):
+        """Not a rebrand: the same CLI on another channel, reading Cursor's files
+        in addition to its own. Only half of it is Cursor's, so it is dispatched
+        on its identity rather than renamed into Cursor by this map."""
+        self.assertEqual("grok cli", mod._routing_name({"name": "Grok CLI"}))
 
     def test_every_other_tool_keeps_its_own_name(self):
         for name in ("Cursor", "Cursor CLI", "Codex", "Claude Code", "Augment",
@@ -1167,13 +1184,14 @@ class OnlyTheThreeIntendedNamesAreRouted(unittest.TestCase):
             self.assertEqual(name.lower(), mod._routing_name({"name": name}), name)
 
     def test_the_map_holds_nothing_else(self):
-        self.assertEqual({"devin desktop", "grok build", "grok cli"},
+        self.assertEqual({"devin desktop", "grok build"},
                          set(mod._ROUTING_ALIASES))
 
     def test_a_bare_grok_is_not_the_cli(self):
         """``Grok Bot`` is a different product and must not inherit any of this."""
         for name in ("Grok", "Grok Bot", "grok"):
-            self.assertNotEqual("cursor cli", mod._routing_name({"name": name}), name)
+            self.assertEqual(name.lower(), mod._routing_name({"name": name}), name)
+            self.assertFalse(mod._is_grok_cli({"name": name}), name)
 
 
 class TheCellsGovernTheRuleFilesTheVendorSaysTheyDo(unittest.TestCase):

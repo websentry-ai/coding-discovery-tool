@@ -554,9 +554,9 @@ class TurnedOffCursorCompatCellsAreNotReportedAsLive(unittest.TestCase):
     """A ``[compat.cursor]`` cell set to ``false`` stops the CLI reading that
     source, so collecting it anyway reports an artifact the tool ignores.
 
-    Cells resolve from the environment before the file, per the vendor's own
-    reference, so both have to be read -- and both describe the scanning account
-    only, which is why the gate applies on a self-scan alone.
+    Decided by the config file alone. The ``GROK_CURSOR_*_ENABLED`` variables
+    outrank it for the CLI, but in the shell the developer runs the CLI from --
+    not in this scan's process, so ours say nothing about what the CLI reads.
     """
 
     def setUp(self):
@@ -591,25 +591,28 @@ class TurnedOffCursorCompatCellsAreNotReportedAsLive(unittest.TestCase):
         self._write("[compat.claude]\nmcps = false\n")
         self.assertEqual(set(), self._disabled())
 
-    def test_a_variable_outranks_the_file(self):
-        """The vendor's order is variable, then file, then on."""
-        self._write("[compat.cursor]\nmcps = false\n")
+    def test_a_scan_variable_cannot_turn_a_cell_off(self):
+        """Ours is not the shell the CLI runs in, so it proves nothing about it.
+
+        Honouring it would let a variable exported for one scan drop hooks the
+        CLI really runs, and nothing else would report them on a switched device.
+        """
         self.assertEqual(
-            set(), self._disabled({"GROK_CURSOR_MCPS_ENABLED": "true"})
+            set(), self._disabled({"GROK_CURSOR_RULES_ENABLED": "false"})
         )
 
-    def test_a_variable_alone_turns_a_cell_off(self):
-        self.assertEqual(
-            {"rules"}, self._disabled({"GROK_CURSOR_RULES_ENABLED": "false"})
-        )
-
-    def test_a_variable_we_cannot_read_leaves_the_cell_on(self):
-        """It outranks the file whatever it says, so there is nothing to fall
-        back to, and claiming a source is off would hide a live artifact."""
+    def test_a_scan_variable_cannot_override_the_file(self):
         self._write("[compat.cursor]\nmcps = false\n")
         self.assertEqual(
-            set(), self._disabled({"GROK_CURSOR_MCPS_ENABLED": "sometimes"})
+            {"mcps"}, self._disabled({"GROK_CURSOR_MCPS_ENABLED": "true"})
         )
+
+    def test_no_variable_value_changes_the_answer(self):
+        self._write("[compat.cursor]\nmcps = false\n")
+        for value in ("true", "false", "0", "off", "sometimes", ""):
+            self.assertEqual(
+                {"mcps"}, self._disabled({"GROK_CURSOR_MCPS_ENABLED": value}), value
+            )
 
     def test_a_malformed_config_leaves_every_cell_on(self):
         self._write("[compat.cursor\nmcps = false\n")

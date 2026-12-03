@@ -469,13 +469,6 @@ def extract_grok_mcp_from_dir(
 #: The ``[compat.cursor]`` cells deciding whether the Cursor files we collect are
 #: live under this tool, with the variable that outranks the config file for each.
 #: The vendor's resolution order: variable, then ``config.toml``, then on.
-GROK_CURSOR_COMPAT_ENV = {
-    "rules": "GROK_CURSOR_RULES_ENABLED",
-    "agents": "GROK_CURSOR_AGENTS_ENABLED",
-    "mcps": "GROK_CURSOR_MCPS_ENABLED",
-    "hooks": "GROK_CURSOR_HOOKS_ENABLED",
-}
-
 _COMPAT_CURSOR_SECTION_PATTERN = re.compile(
     r'\[compat\.cursor\]' + _SECTION_HEADER_TAIL + r'(.*?)(?=\n\s*\[|\Z)',
     re.MULTILINE | re.DOTALL
@@ -509,8 +502,14 @@ def grok_disabled_cursor_cells(
     absent, unreadable or malformed config leaves them all on. That direction is
     deliberate -- reporting a source the CLI ignores overstates a posture, while
     withholding one it reads hides an artifact that is really in use.
+
+    Read from the config file only. The ``GROK_CURSOR_*_ENABLED`` variables
+    outrank it for the CLI, but in whichever shell the developer runs the CLI
+    from -- not in this scan's environment, which is a different process and
+    often a service. Honouring ours would let a variable set for one scan drop
+    hooks the CLI really runs, and ``environ`` still locates the config because
+    ``$GROK_HOME`` is the account's own.
     """
-    env = os.environ if environ is None else environ
     cells: Dict[str, Any] = {}
     try:
         config_dir = grok_config_dir(user_home, environ)
@@ -523,27 +522,18 @@ def grok_disabled_cursor_cells(
     except Exception as e:
         logger.debug(f"Could not read {GROK_CLI_TOOL_NAME} compat settings: {e}")
 
-    disabled: Set[str] = set()
-    for cell, variable in GROK_CURSOR_COMPAT_ENV.items():
-        value = (env.get(variable) or "").strip().lower()
-        if value:
-            # A variable that is set outranks the file whatever it says, so an
-            # unrecognised value leaves the cell on rather than falling back.
-            if value == _BOOLEAN_FALSE:
-                disabled.add(cell)
-        elif cells.get(cell) is False:
-            disabled.add(cell)
-    return disabled
+    return {cell for cell, value in cells.items() if value is False}
 
 
 def grok_cursor_cells_off_for_this_scan() -> Set[str]:
     """The ``[compat.cursor]`` cells this scan can prove are off -- none unless
     it is the scanning user's own unprivileged scan.
 
-    A cell is off only if its environment variable says so, or says nothing and
-    the file does. Another home's variables are unreadable from here, so that
-    home's file cannot settle the question alone, and withholding a source on it
-    would hide one the tool really reads -- the worse error for an inventory.
+    The cells are read per home, but applied to artifacts collected machine-wide,
+    so one home's table cannot speak for the others a privileged scan walks.
+    Until each source is attributed to the home it came from, only the scanning
+    user's own scan can withhold anything, and every other scan fails open --
+    over-reporting an inactive source beats hiding a live one.
     """
     try:
         home = Path.home()

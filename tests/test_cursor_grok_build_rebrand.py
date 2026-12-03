@@ -367,6 +367,68 @@ class LinuxReadsTheVersionFromEitherLauncher(unittest.TestCase):
             executed = [c for c in calls if str(planted) in " ".join(str(a) for a in c)]
             self.assertEqual(executed, [], "the planted launcher was executed")
 
+    def test_the_renamed_launcher_resolves_to_the_binary_it_points_at(self):
+        """``grok-build`` is an ``update-alternatives`` symlink onto the
+        ``cursor`` executable, which the rename left named ``cursor``. The probe
+        resolves it, so what is executed is the real binary."""
+        import os
+        import tempfile
+        from unittest.mock import patch
+        from scripts.coding_discovery_tools.linux.cursor import cursor as mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            real = os.path.join(tmp, "cursor")
+            open(real, "w").close()
+            launcher = os.path.join(tmp, "grok-build")
+            os.symlink(real, launcher)
+
+            ran = []
+
+            def runner(command, _timeout=None):
+                ran.append(command[0])
+                return "Grok Build 3.32.24"
+
+            with patch.object(mod, "run_command", side_effect=runner):
+                version = mod.LinuxCursorDetector._version_from(launcher)
+
+        self.assertEqual("3.32.24", version)
+        # realpath, because a macOS temp dir sits under the /var -> /private/var link
+        self.assertEqual([os.path.realpath(real)], ran,
+                         "the symlink itself was executed, not its target")
+
+    def test_a_renamed_launcher_keeps_its_version_under_root(self):
+        """The whole point of resolving. The exec guard refuses a launcher whose
+        resolved name differs from its own -- it cannot tell a vendor rename from
+        an impersonation -- and with no version a 3.32 box reports as Cursor.
+
+        Ownership and permissions are not the subject here, so the guard's path
+        check is taken as passing; what is asserted is that the name no longer
+        costs the version.
+        """
+        import os
+        import tempfile
+        from unittest.mock import patch
+        from scripts.coding_discovery_tools import utils as utils_mod
+        from scripts.coding_discovery_tools.linux.cursor import cursor as mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            real = os.path.join(tmp, "cursor")
+            open(real, "w").close()
+            launcher = os.path.join(tmp, "grok-build")
+            os.symlink(real, launcher)
+
+            def fake_run(command, _timeout=None):
+                # the real guard, then the real version read
+                vetted = utils_mod.safe_exec_argv(command)
+                return "Grok Build 3.32.24" if vetted else None
+
+            with patch.object(utils_mod, "_is_safe_exec_path", return_value=True), \
+                 patch.object(utils_mod, "_running_as_root", return_value=True), \
+                 patch.object(mod, "run_command", side_effect=fake_run):
+                self.assertEqual("3.32.24", mod.LinuxCursorDetector._version_from(launcher))
+                # unresolved, the same launcher is refused outright
+                self.assertIsNone(fake_run([launcher, "--version"]))
+
     def test_the_old_launcher_still_answers_first(self):
         """Backward compatibility: an un-updated box behaves exactly as before."""
         def runner(command, _timeout=None):

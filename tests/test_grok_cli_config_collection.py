@@ -81,6 +81,12 @@ from scripts.coding_discovery_tools.toml_mcp_helpers import (  # noqa: E402
 STRICT_TOML = sys.version_info >= (3, 11)
 
 
+#: Windows has neither ``os.geteuid`` nor ``pwd``, so the POSIX half of the
+#: privilege gate cannot be exercised there -- the same marker the rest of the
+#: suite uses for POSIX-only behaviour. The six POSIX legs of CI still run them.
+POSIX_ONLY = unittest.skipIf(os.name == "nt", "no euid or pwd on Windows")
+
+
 def cells_off(*cells):
     """The cells a scan on this interpreter withholds, for a config turning
     ``cells`` off."""
@@ -401,6 +407,10 @@ class TheNativeConfigIsMergedOnTopOfCursors(unittest.TestCase):
         self.assertEqual({"from_cursor"}, self._server_names(result))
 
     def test_a_failing_native_extractor_leaves_the_cursor_half_intact(self):
+        # This path reports to Sentry, and a test must not send a real event.
+        sentry = mock.patch.object(utils_mod, "_SENTRY_DSN", "")
+        sentry.start()
+        self.addCleanup(sentry.stop)
         d = self._discovery(self.NATIVE)
         d._grok_cli_mcp_extractor.extract_mcp_config.side_effect = OSError("boom")
         result = d._process_single_tool_raw({"name": "Grok CLI", "version": "2.0.7"})
@@ -1079,7 +1089,10 @@ class SplittingThePrivilegeGateChangedNothingForItsCallers(unittest.TestCase):
             return type("P", (), {"pw_dir": str(home)})
 
         patches = [mock.patch.object(platform, "system", lambda: "Darwin"),
-                   mock.patch.object(utils_mod.os, "geteuid", lambda: euid)]
+                   # Windows ``os`` has no ``geteuid``; the gate is being told to
+                   # behave as POSIX, so the attribute has to be created there.
+                   mock.patch.object(utils_mod.os, "geteuid", lambda: euid,
+                                     create=True)]
         if utils_mod.pwd is not None:
             patches.append(mock.patch.object(utils_mod.pwd, "getpwuid", getpwuid))
         else:  # pragma: no cover - POSIX runners always have pwd
@@ -1095,40 +1108,59 @@ class SplittingThePrivilegeGateChangedNothingForItsCallers(unittest.TestCase):
 
     @contextlib.contextmanager
     def _patched(self, patches):
-        for patch in patches:
-            patch.start()
-        try:
+        """Each patch is registered for cleanup as it starts.
+
+        Starting them in a bare loop and unwinding in ``finally`` leaks every
+        patch before the one that fails: a ``platform.system`` patch that is
+        never stopped makes the whole rest of the process answer for another OS.
+        """
+        with contextlib.ExitStack() as stack:
+            for patch in patches:
+                stack.enter_context(patch)
             yield
-        finally:
-            for patch in reversed(patches):
-                patch.stop()
 
     def _gate(self, patches, user_home):
         with self._patched(patches):
             return utils_mod._is_scanning_users_own_home(user_home)
 
+    @POSIX_ONLY
     def test_posix_own_home_unprivileged_is_the_only_true(self):
         self.assertIs(True, self._gate(self._posix(), self.HOME))
         self.assertIs(False, self._gate(self._posix(), self.OTHER))
 
+    @POSIX_ONLY
     def test_posix_root_is_refused_for_every_home(self):
         for home in (self.HOME, self.OTHER):
             self.assertIs(False, self._gate(self._posix(euid=0), home), home)
 
+    @POSIX_ONLY
     def test_posix_a_failed_passwd_lookup_fails_closed(self):
         for error in (KeyError("no such uid"), OSError("nss down")):
             self.assertIs(
                 False, self._gate(self._posix(raises=error), self.HOME), error)
 
+    @contextlib.contextmanager
+    def _without_geteuid(self):
+        """``geteuid`` genuinely absent. It has to be deleted rather than patched
+        to None, because the gate asks whether the attribute exists -- and on a
+        Windows runner it is absent to begin with, so there is nothing to put
+        back."""
+        missing = object()
+        saved = getattr(utils_mod.os, "geteuid", missing)
+        if saved is not missing:
+            del utils_mod.os.geteuid
+        try:
+            yield
+        finally:
+            if saved is not missing:
+                utils_mod.os.geteuid = saved
+
+    @POSIX_ONLY
     def test_posix_without_geteuid_fails_closed(self):
         """A platform with no ``geteuid`` cannot be shown to be unprivileged."""
-        saved = utils_mod.os.geteuid
-        del utils_mod.os.geteuid
-        try:
+        with self._without_geteuid():
             with mock.patch.object(platform, "system", lambda: "Darwin"):
                 self.assertIs(False, utils_mod._is_scanning_users_own_home(self.HOME))
-        finally:
-            utils_mod.os.geteuid = saved
 
     def test_windows_an_elevated_token_is_refused_for_every_home(self):
         for home in (self.HOME, self.OTHER):
@@ -1138,10 +1170,14 @@ class SplittingThePrivilegeGateChangedNothingForItsCallers(unittest.TestCase):
         self.assertIs(True, self._gate(self._windows(False), self.HOME))
         self.assertIs(False, self._gate(self._windows(False), self.OTHER))
 
-    def test_no_home_is_refused_on_both_platforms(self):
+    @POSIX_ONLY
+    def test_posix_no_home_is_refused(self):
         self.assertIs(False, self._gate(self._posix(), None))
+
+    def test_windows_no_home_is_refused(self):
         self.assertIs(False, self._gate(self._windows(False), None))
 
+    @POSIX_ONLY
     def test_the_narrower_helper_answers_only_the_home_question(self):
         """The reason for the split: this one must stay true under root, because
         ``$GROK_HOME`` describes the account the process runs as whether or not
@@ -1150,6 +1186,7 @@ class SplittingThePrivilegeGateChangedNothingForItsCallers(unittest.TestCase):
             self.assertIs(True, utils_mod._is_own_passwd_home(self.HOME))
             self.assertIs(False, utils_mod._is_own_passwd_home(self.OTHER))
 
+    @POSIX_ONLY
     def test_the_wider_gate_still_refuses_what_the_narrower_one_allows(self):
         """So no caller of the original silently inherited the relaxation."""
         with self._patched(self._posix(euid=0)):

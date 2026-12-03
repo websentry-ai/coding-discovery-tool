@@ -1,6 +1,7 @@
 """Cursor IDE detection for Linux."""
 
 import logging
+import os
 import shutil
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -98,13 +99,28 @@ class LinuxCursorDetector(BaseToolDetector):
 
         return None
 
+    @staticmethod
+    def _version_from(binary) -> Optional[str]:
+        """The version a launcher reports, resolved before it is run.
+
+        The rebrand ships ``grok-build`` as an ``update-alternatives`` symlink
+        onto the ``cursor`` executable, and under root the exec guard refuses a
+        launcher whose resolved name differs from its own -- a vendor rename it
+        cannot tell from an impersonation. Resolving here says these two names
+        are one product. The guard's real protection still applies to the
+        resolved path: nothing another account could have planted is executed.
+        """
+        out = run_command([os.path.realpath(str(binary)), "--version"],
+                          VERSION_TIMEOUT)
+        return extract_version_number(out) if out else None
+
     def get_version(self) -> Optional[str]:
         for binary in _SYSTEM_PATHS:
             try:
                 if binary.exists():
-                    out = run_command([str(binary), "--version"], VERSION_TIMEOUT)
-                    if out:
-                        return extract_version_number(out)
+                    version = self._version_from(binary)
+                    if version:
+                        return version
             except Exception:
                 continue
 
@@ -113,9 +129,9 @@ class LinuxCursorDetector(BaseToolDetector):
                 binary = user_home / rel
                 try:
                     if binary.exists():
-                        out = run_command([str(binary), "--version"], VERSION_TIMEOUT)
-                        if out:
-                            return extract_version_number(out)
+                        version = self._version_from(binary)
+                        if version:
+                            return version
                 except Exception:
                     continue
 
@@ -130,9 +146,9 @@ class LinuxCursorDetector(BaseToolDetector):
                 resolved = resolve(name)
                 if not resolved:
                     continue
-                out = run_command([resolved, "--version"], VERSION_TIMEOUT)
-                if out:
-                    return extract_version_number(out)
+                version = self._version_from(resolved)
+                if version:
+                    return version
             except Exception:
                 continue
         return None

@@ -22,11 +22,13 @@ _INDEX_CACHE: Dict[tuple, Dict[str, List[Path]]] = {}
 _INDEX_LOCK = threading.Lock()
 
 # Project-root marker FILES recorded by the same walk that indexes hidden dirs.
-# OpenCode's primary project config is `<project>/opencode.json[c]` with no
-# `.opencode/` dir beside it, so a dir-only index would miss most projects.
+# Some tools' project config is a bare file with no directory beside it, so a
+# dir-only index would miss most of those projects: OpenCode's primary config is
+# `<project>/opencode.json[c]`, and Cursor's legacy `.cursorrules` predates
+# `.cursor/` and is still the whole of it in a repo that never migrated.
 # Costs one set lookup per entry in a walk that already happens. Stored under a
 # `file:` key so directory matchers never see them.
-INDEXED_FILE_MARKERS = frozenset({"opencode.json", "opencode.jsonc"})
+INDEXED_FILE_MARKERS = frozenset({"opencode.json", "opencode.jsonc", ".cursorrules"})
 _FILE_KEY_PREFIX = "file:"
 
 

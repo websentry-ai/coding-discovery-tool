@@ -15,7 +15,9 @@ from typing import List, Dict
 
 from ...coding_tool_base import BaseCursorRulesExtractor
 from ...constants import MAX_SEARCH_DEPTH, scan_dir_entries
-from ...cursor_rules_helpers import is_agents_md_file, extract_cursor_rules_from_dir
+from ...cursor_rules_helpers import (
+    is_agents_md_file, extract_cursor_rules_from_dir, LEGACY_RULES_MARKERS,
+)
 from ...windows_extraction_helpers import (
     add_rule_to_project,
     build_project_list,
@@ -102,6 +104,8 @@ class WindowsCursorRulesExtractor(BaseCursorRulesExtractor):
         walk_for_tool_directories(
             root_path, root_path, ".cursor",
             self._extract_rules_from_cursor_directory, projects_by_root,
+            file_marker_names=LEGACY_RULES_MARKERS,
+            extract_from_file_func=self._extract_legacy_rules_file,
         )
 
     def _extract_rules_from_cursor_directory(self, cursor_dir: Path, projects_by_root: Dict[str, List[Dict]]) -> None:
@@ -122,13 +126,17 @@ class WindowsCursorRulesExtractor(BaseCursorRulesExtractor):
             add_rule_to_project, projects_by_root, str(project_root_path), scope="project"
         )
 
-        # Check for legacy .cursorrules file in project root (project scope)
-        legacy_file = project_root_path / ".cursorrules"
-        if legacy_file.exists() and legacy_file.is_file():
-            extract_and_add_rule(
-                legacy_file, find_project_root, add_rule_to_project,
-                projects_by_root, scope="project"
-            )
+    def _extract_legacy_rules_file(self, legacy_file: Path, projects_by_root: Dict[str, List[Dict]]) -> None:
+        """One project's legacy ``.cursorrules``, found as a project-root marker.
+
+        Matched as a file in its own right, not beside a ``.cursor/`` directory:
+        the legacy format predates that directory and a repo that never migrated
+        has nothing else, so keying off the directory missed the project whole.
+        """
+        extract_and_add_rule(
+            legacy_file, find_project_root, add_rule_to_project,
+            projects_by_root, scope="project"
+        )
 
         try:
             for item in project_root_path.iterdir():

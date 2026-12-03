@@ -9,6 +9,12 @@ from pathlib import Path
 from typing import Dict, List
 
 
+#: Cursor's legacy project rules file. It predates ``.cursor/`` and a repo that
+#: never migrated has nothing else, so it has to be matched as a project-root
+#: marker in its own right rather than found beside that directory.
+LEGACY_RULES_MARKERS = frozenset({".cursorrules"})
+
+
 def is_cursor_rule_md_file(filename: str) -> bool:
     """
     Check if filename is a Cursor rule .md file.

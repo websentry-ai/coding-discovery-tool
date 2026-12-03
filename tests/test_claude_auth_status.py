@@ -1115,6 +1115,20 @@ class TestPlanDiagnosticsCarryFailureDetail(unittest.TestCase):
     @patch(f"{_MOD}._is_root", return_value=False)
     @patch(f"{_MOD}.platform.system", return_value="Linux")
     @patch(f"{_MOD}.subprocess.run")
+    def test_profile_noise_before_the_error_does_not_pick_the_code(self, mock_run, *_):
+        mock_run.return_value = self._result(
+            returncode=1,
+            stderr="/Users/alice/.zprofile:3: command not found: pyenv\nError: permission denied\n",
+        )
+        diagnostics = []
+        get_claude_subscription_type("alice", "/usr/local/bin/claude", diagnostics=diagnostics)
+        data = self._by_category(diagnostics)["direct_exec"]
+        self.assertEqual((data["rc"], data["stderr_code"]), (1, "permission_denied"))
+
+    @patch(f"{_MOD}._running_as_root", return_value=False)
+    @patch(f"{_MOD}._is_root", return_value=False)
+    @patch(f"{_MOD}.platform.system", return_value="Linux")
+    @patch(f"{_MOD}.subprocess.run")
     def test_unknown_stderr_is_sent_as_other_not_text(self, mock_run, *_):
         mock_run.return_value = self._result(
             returncode=3, stderr="proxy https://alice:s3cr3t@proxy.corp refused\n"

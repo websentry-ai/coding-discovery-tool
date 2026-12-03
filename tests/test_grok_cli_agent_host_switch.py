@@ -144,6 +144,25 @@ class SwitchedInstallIsNotTheCursorCli(unittest.TestCase):
             PRODUCT_GROK,
         )
 
+    def test_a_relocated_config_root_does_not_move_the_install(self):
+        """Measured against Grok CLI 2.0.9: ``GROK_HOME`` takes the config, docs
+        and logs, and leaves the agent host in ``~/.grok/bin`` with ``grok``
+        still pointing at it. Reading the install out of the relocated root alone
+        reported this device's switched CLI as an unswitched Cursor CLI, so the
+        Grok CLI left the inventory for anyone who sets the variable.
+        """
+        switched = _switched_home(self.home)
+        relocated = self.home / "config-elsewhere"
+        relocated.mkdir(parents=True)
+        self.assertEqual(
+            agent_command_product(
+                switched / ".local" / "bin" / "cursor-agent",
+                switched,
+                {"GROK_HOME": str(relocated)},
+            ),
+            PRODUCT_GROK,
+        )
+
 
 @unittest.skipIf(os.name == "nt", "builds POSIX symlink layouts")
 class GrokCliIsReportedHoweverItWasInstalled(unittest.TestCase):

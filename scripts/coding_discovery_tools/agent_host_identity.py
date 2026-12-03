@@ -58,7 +58,12 @@ def _real(path) -> str:
 
 
 def grok_home(user_home, environ: Optional[Mapping[str, str]] = None) -> Path:
-    """The Grok CLI's config and install root, ``$GROK_HOME`` or ``~/.grok``."""
+    """The Grok CLI's config root, ``$GROK_HOME`` or ``~/.grok``.
+
+    The config root only. ``$GROK_HOME`` does not move the install: the switch
+    leaves the agent host in ``~/.grok/bin`` and keeps the commands pointing
+    there, so use :func:`_grok_install_boundaries` to decide what a command runs.
+    """
     env = os.environ if environ is None else environ
     override = (env.get("GROK_HOME") or "").strip()
     return Path(override) if override else Path(user_home) / ".grok"
@@ -85,19 +90,35 @@ def cursor_cli_install_roots(user_home) -> List[Path]:
     ]
 
 
-def _grok_boundary(user_home, environ: Optional[Mapping[str, str]] = None) -> Optional[str]:
-    """Real path of the Grok home, or None when it is not really this user's.
+def _grok_install_boundaries(
+    user_home,
+    environ: Optional[Mapping[str, str]] = None,
+) -> List[str]:
+    """Real paths a Grok CLI install can legitimately live under.
 
-    The default ``~/.grok`` has to resolve inside the home it was built from. A
-    user can point their own at another user's, and a root scan would otherwise
-    credit that user's install, and its version, to the one who planted the link.
-    An explicit ``GROK_HOME`` is a deliberate relocation and is taken as given.
+    Both roots, because ``$GROK_HOME`` moves the config and not the install: the
+    switch leaves the agent host at ``~/.grok/bin/agent-host`` and keeps ``grok``
+    pointing there whatever the variable says. Reading the install out of the
+    relocated root alone found nothing, so a user who sets it had their switched
+    CLI reported as an unswitched Cursor CLI -- the device left the inventory
+    rather than changing which product it reported.
+
+    Each root on its own terms. The default has to resolve inside the home it was
+    built from: a user can point their own ``~/.grok`` at another user's, and a
+    root scan would otherwise credit that install, and its version, to whoever
+    planted the link. An explicit relocation is a deliberate act and is taken as
+    given.
     """
-    home = grok_home(user_home, environ)
     env = os.environ if environ is None else environ
+    roots = []
+    default = owned_boundary(user_home, Path(user_home) / ".grok")
+    if default is not None:
+        roots.append(default)
     if (env.get("GROK_HOME") or "").strip():
-        return _real(home)
-    return owned_boundary(user_home, home)
+        relocated = _real(grok_home(user_home, env))
+        if relocated not in roots:
+            roots.append(relocated)
+    return roots
 
 
 def grok_config_dir(user_home, environ: Optional[Mapping[str, str]] = None) -> Optional[Path]:
@@ -135,9 +156,9 @@ def agent_command_product(
     except (OSError, ValueError):
         return None
 
-    boundary = _grok_boundary(user_home, environ)
-    if boundary is not None and is_within(target, boundary):
-        return PRODUCT_GROK
+    for boundary in _grok_install_boundaries(user_home, environ):
+        if is_within(target, boundary):
+            return PRODUCT_GROK
     for root in cursor_cli_install_roots(user_home):
         if is_within(target, _real(root)):
             return PRODUCT_CURSOR_CLI

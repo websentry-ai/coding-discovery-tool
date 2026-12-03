@@ -124,18 +124,13 @@ def _grok_install_boundaries(
 def grok_config_dir(user_home, environ: Optional[Mapping[str, str]] = None) -> Optional[Path]:
     """One user's Grok config directory, or None when it is not theirs.
 
-    ``$GROK_HOME`` describes the account this process runs as, so it is honoured
-    for that account's own home and ignored for the other homes a privileged scan
-    walks, which would otherwise all be credited with the scanner's relocation;
-    privilege alone is no reason to ignore it, which only costs a privileged scan
-    its own config.
-
-    Each root then on its own terms, as for the install boundary. A relocation
-    this account declared is taken as given wherever it points -- measured on
-    Grok CLI 2.0.9, which loads a ``config.toml`` from a root outside the home,
-    so refusing it dropped servers the CLI really runs. The default ``~/.grok``
-    still has to resolve inside the home it was built from, because there no one
-    declared anything and a link could otherwise borrow another account's config.
+    Two rules, both needed. ``$GROK_HOME`` describes the account this process
+    runs as, so it is honoured for that account's own home and ignored for the
+    other homes a privileged scan walks, which would otherwise all be credited
+    with the scanner's relocation; privilege alone is no reason to ignore it,
+    which only costs a privileged scan its own config. And it must resolve inside
+    that user's own home, because a report carries only projects under the home
+    it belongs to.
 
     Returned as the path a reader would recognise, not resolved, because that is
     what the report keys projects by. Resolve it for a containment boundary.
@@ -143,8 +138,6 @@ def grok_config_dir(user_home, environ: Optional[Mapping[str, str]] = None) -> O
     if environ is None:
         environ = os.environ if _is_own_passwd_home(Path(user_home)) else {}
     config_dir = grok_home(user_home, environ)
-    if (environ.get("GROK_HOME") or "").strip():
-        return config_dir
     return config_dir if owned_boundary(user_home, config_dir) else None
 
 

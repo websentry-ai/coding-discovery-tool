@@ -163,13 +163,13 @@ def is_agents_md_file(filename: str) -> bool:
     return filename.lower() == "agents.md"
 
 
-def _add_contained_rule(
+def add_contained_rule(
     rule_file: Path,
     find_root_func,
     add_func,
     projects_by_root: Dict[str, List[Dict]],
-    project_root_str: str,
-    scope: str
+    project_root_str: Optional[str] = None,
+    scope: str = "project"
 ) -> None:
     """Read one rule file inside its own boundary and file it under the project.
 
@@ -181,15 +181,19 @@ def _add_contained_rule(
     The owner match is asked only of a user's own global rules, where a foreign
     owner is a real signal. Against a project directory it would drop the rules
     of a repo deployed under root while stopping nothing.
+
+    ``project_root_str`` is both that boundary and the row's key, and defaults
+    to the file's own project root.
     """
-    boundary = Path(project_root_str)
-    own_global = scope == "user"
+    root = project_root_str if project_root_str is not None else find_root_func(rule_file)
+    if not root:
+        return
     rule_info = extract_rule_file_contained(
         rule_file, find_root_func, scope=scope,
-        link_boundary=boundary, check_owner=own_global,
+        link_boundary=Path(root), check_owner=scope == "user",
     )
     if rule_info:
-        add_func(rule_info, project_root_str, projects_by_root)
+        add_func(rule_info, str(root), projects_by_root)
 
 
 def _extract_files_from_dir(
@@ -202,11 +206,11 @@ def _extract_files_from_dir(
 ) -> None:
     """Extract .mdc and .md rule files from a single directory."""
     for mdc_file in directory.glob("*.mdc"):
-        _add_contained_rule(mdc_file, find_root_func, add_func,
+        add_contained_rule(mdc_file, find_root_func, add_func,
                             projects_by_root, project_root_str, scope)
     for md_file in directory.glob("*.md"):
         if is_cursor_rule_md_file(md_file.name):
-            _add_contained_rule(md_file, find_root_func, add_func,
+            add_contained_rule(md_file, find_root_func, add_func,
                                 projects_by_root, project_root_str, scope)
 
 

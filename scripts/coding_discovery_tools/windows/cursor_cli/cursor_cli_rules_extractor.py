@@ -13,13 +13,13 @@ from ...coding_tool_base import BaseCursorCliRulesExtractor
 from ...windows_extraction_helpers import (
     add_rule_to_project,
     build_project_list,
-    extract_single_rule_file,
     find_project_root,
     walk_for_tool_directories,
     is_running_as_admin,
 )
 from ...cursor_rules_helpers import (
     PROJECT_RULES_MARKERS,
+    add_contained_rule,
     add_marker_rules_file,
     is_user_scope_rules_file,
     symlinked_legacy_rules_file,
@@ -61,18 +61,16 @@ class WindowsCursorCliRulesExtractor(BaseCursorCliRulesExtractor):
                 return
 
             for mdc_file in user_cursor_dir.glob("*.mdc"):
-                rule_info = extract_single_rule_file(mdc_file, find_project_root, scope="user")
-                if rule_info:
-                    project_root = str(user_home)
-                    add_rule_to_project(rule_info, project_root, projects_by_root)
+                add_contained_rule(mdc_file, find_project_root,
+                                   add_rule_to_project, projects_by_root,
+                                   str(user_home), "user")
 
             rules_dir = user_cursor_dir / "rules"
             if rules_dir.exists() and rules_dir.is_dir():
                 for mdc_file in rules_dir.glob("*.mdc"):
-                    rule_info = extract_single_rule_file(mdc_file, find_project_root, scope="user")
-                    if rule_info:
-                        project_root = str(user_home)
-                        add_rule_to_project(rule_info, project_root, projects_by_root)
+                    add_contained_rule(mdc_file, find_project_root,
+                                       add_rule_to_project, projects_by_root,
+                                       str(user_home), "user")
 
         if is_running_as_admin():
             users_dir = Path("C:\\Users")
@@ -109,20 +107,14 @@ class WindowsCursorCliRulesExtractor(BaseCursorCliRulesExtractor):
         Extract all rule files from a .cursor directory (project scope).
         """
         for mdc_file in cursor_dir.glob("*.mdc"):
-            rule_info = extract_single_rule_file(mdc_file, scope="project")
-            if rule_info:
-                project_root = rule_info.get('project_root')
-                if project_root:
-                    add_rule_to_project(rule_info, project_root, projects_by_root)
+            add_contained_rule(mdc_file, find_project_root,
+                               add_rule_to_project, projects_by_root)
 
         rules_dir = cursor_dir / "rules"
         if rules_dir.exists() and rules_dir.is_dir():
             for mdc_file in rules_dir.glob("*.mdc"):
-                rule_info = extract_single_rule_file(mdc_file, scope="project")
-                if rule_info:
-                    project_root = rule_info.get('project_root')
-                    if project_root:
-                        add_rule_to_project(rule_info, project_root, projects_by_root)
+                add_contained_rule(mdc_file, find_project_root,
+                                   add_rule_to_project, projects_by_root)
 
         linked_legacy = symlinked_legacy_rules_file(cursor_dir.parent)
         if linked_legacy is not None:

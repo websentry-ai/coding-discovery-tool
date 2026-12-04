@@ -1,16 +1,4 @@
-"""The Grok CLI's own global rules file, ``<grok home>/AGENTS.md``.
-
-The CLI reads two config roots at once: Cursor's files, which the Cursor CLI
-extractors collect, and its own, which they never look at. Its project rules
-arrive with the Cursor-family markers; this global one is the half that needs
-its own read, and without it a device whose instructions live there is reported
-as having none.
-
-Its rules **directories** are the other half. The vendor documents
-``$GROK_HOME/rules/`` and ``<project>/.grok/rules/`` as always scanned -- unlike
-the Cursor directories, which a compatibility setting can turn off -- and loads
-every ``*.md`` inside one whatever its name.
-"""
+"""The Grok CLI's own global rules file, ``<grok home>/AGENTS.md``."""
 
 import os
 import sys
@@ -34,8 +22,7 @@ from scripts.coding_discovery_tools.toml_mcp_helpers import (
 
 
 def fake_home():
-    """A home-shaped tree under the real home, so the ownership and containment
-    checks the reader makes see what they would on a real device."""
+    """A home-shaped tree under the real home, so the ownership and containment."""
     return tempfile.TemporaryDirectory(dir=str(Path.home()))
 
 
@@ -68,8 +55,7 @@ class TheGlobalRulesFileIsCollected(unittest.TestCase):
             self.assertEqual(collect_grok_global_rules([Path(tmp)]), [])
 
     def test_each_home_is_read_once(self):
-        """A root scan passes its own home twice -- once enumerated, once as its
-        own -- and the file must not be reported twice for it."""
+        """A root scan passes its own home twice -- once enumerated, once as its."""
         with fake_home() as tmp:
             home = Path(tmp)
             plant_global(home)
@@ -77,11 +63,7 @@ class TheGlobalRulesFileIsCollected(unittest.TestCase):
 
 
 class ARelocatedConfigRootIsStillThisUsers(unittest.TestCase):
-    """``$GROK_HOME`` moves the config root; the rules file goes with it.
-
-    Read from wherever the account pointed it, and reported against the home that
-    owns the account, since a report carries only projects under that home.
-    """
+    """``$GROK_HOME`` moves the config root; the rules file goes with it."""
 
     @unittest.skipIf(os.name == "nt", "Windows temp sits inside a home, so no real "
                                       "directory there is outside every home")
@@ -101,8 +83,7 @@ class ARelocatedConfigRootIsStillThisUsers(unittest.TestCase):
             self.assertEqual(projects[0]["rules"][0]["file_name"], "AGENTS.md")
 
     def test_a_root_pointed_into_another_home_reads_nothing(self):
-        """The override has to be honoured for the guard to be the thing under
-        test: ungated, it is discarded before the refusal is ever reached."""
+        """The override has to be honoured for the guard to be the thing under."""
         import scripts.coding_discovery_tools.agent_host_identity as ahi
         with fake_home() as tmp:
             home = Path(tmp)
@@ -116,11 +97,7 @@ class ARelocatedConfigRootIsStillThisUsers(unittest.TestCase):
 
 
 def _privileged():
-    """Enumerating another home needs privilege, so the merge tests state it.
-
-    ``create=True`` also defines ``os.getuid`` on Windows, which is what sends
-    the production check down this same branch there.
-    """
+    """Enumerating another home needs privilege, so the merge tests state it."""
     return mock.patch.object(discovery_mod.os, "getuid", lambda: 0, create=True)
 
 
@@ -144,9 +121,7 @@ class TheGlobalRulesFileReachesTheReport(unittest.TestCase):
             )
 
     def test_the_scanning_accounts_own_home_is_read_when_it_is_not_enumerated(self):
-        """``root`` is not an enumerated user, and a service account need not be.
-        The native MCP extractors add the own home for that reason; this read
-        would otherwise report a config for a tool whose rules it skipped."""
+        """``root`` is not an enumerated user, and a service account need not be."""
         with fake_home() as tmp:
             home = Path(tmp)
             plant_global(home)
@@ -296,12 +271,7 @@ class _AlienOwner(object):
 
 
 class OneConfigRootIsOneReportRow(unittest.TestCase):
-    """``config.toml`` and the rules beside it must land on the same row.
-
-    Precedence between the native and the compat config root is resolved within
-    a row, so splitting one root across two rows makes it unreachable -- and the
-    two halves of one config root would be reported as two separate places.
-    """
+    """``config.toml`` and the rules beside it must land on the same row."""
 
     def test_the_servers_and_the_rules_share_the_home_row(self):
         with fake_home() as tmp:
@@ -340,17 +310,7 @@ class AnAdminPushedGlobalRuleIsRead(unittest.TestCase):
 
 
 class TheRulesWalkSharesTheMcpWalksIndex(unittest.TestCase):
-    """Both walks look for the same ``.grok`` directories over the same tree.
-
-    They are served one subtree index only while they agree on the skip id and
-    on ``(root_path, current_dir)``. Passing the root as its own ``current_dir``
-    keys a separate index and walks the whole disk a second time.
-
-    The two walks are driven over the same ``(root, top_dir)`` pairs the shared
-    project-level helpers pass, rather than through one of those helpers: each is
-    platform-specific, and the macOS one skips ``/home`` wholesale -- so driving
-    it would test the host's layout rather than the keying.
-    """
+    """Both walks look for the same ``.grok`` directories over the same tree."""
 
     def test_the_two_walks_build_one_index_between_them(self):
         with fake_home() as tmp:
@@ -396,8 +356,7 @@ class TheProjectRulesReachTheReport(unittest.TestCase):
 
 
 class TheGrokBranchRunsBothOwnConfigReads(unittest.TestCase):
-    """Source-level, because the branch itself needs a detected install to run:
-    an own-config read that is written but never called reports nothing."""
+    """Source-level, because the branch itself needs a detected install to run:"""
 
     def test_the_rules_merge_is_wired_beside_the_mcp_one(self):
         import inspect

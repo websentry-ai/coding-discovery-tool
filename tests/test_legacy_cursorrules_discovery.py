@@ -1,20 +1,4 @@
-"""A project whose only rules file is ``.cursorrules`` must still be found.
-
-``.cursorrules`` is Cursor's original project rules file. It predates
-``.cursor/`` and a repo that adopted Cursor early and never migrated has nothing
-else -- no ``.cursor`` directory at all. Every extractor but one looked for the
-legacy file only *beside* a ``.cursor`` directory the walk had already matched,
-so those projects were invisible: the rules were in use and reported nowhere.
-
-The walk helpers already carried ``file_marker_names`` for exactly this shape --
-OpenCode uses it, because its project config is a bare ``opencode.json`` with no
-directory either -- so the fix is to pass the marker rather than to add
-machinery. The legacy read moved out of the directory callback and into the
-marker handler, so a project holding both reports the file once, not twice.
-
-Covers the Cursor editor and the Cursor CLI, and through the latter the Grok
-CLI, which runs the Cursor CLI's rules extractor.
-"""
+"""A project whose only rules file is ``.cursorrules`` must still be found."""
 
 import os
 import sys
@@ -37,15 +21,12 @@ class TheLegacyFileIsAProjectRootMarker(unittest.TestCase):
         self.assertEqual({".cursorrules"}, set(LEGACY_RULES_MARKERS))
 
     def test_the_marker_is_indexed_so_no_extra_disk_pass(self):
-        """The shared index stores only the marker names it is told about. An
-        unindexed marker still works, but only through a direct walk -- a second
-        pass over the tree for every tool that asks for it."""
+        """The shared index stores only the marker names it is told about. An."""
         self.assertIn(".cursorrules", INDEXED_FILE_MARKERS)
 
 
 class EveryWalkHelperAcceptsTheMarker(unittest.TestCase):
-    """All three platforms, by signature: Windows cannot be run from here, and it
-    was the one helper that had no file-marker support at all."""
+    """All three platforms, by signature: Windows cannot be run from here, and it."""
 
     def test_each_platforms_walk_takes_file_markers(self):
         import inspect
@@ -60,8 +41,7 @@ class EveryWalkHelperAcceptsTheMarker(unittest.TestCase):
 
 
 class EveryCursorExtractorPassesTheMarker(unittest.TestCase):
-    """Read from the source of each extractor, so a platform left unwired fails
-    here rather than silently reporting nothing on that OS."""
+    """Read from the source of each extractor, so a platform left unwired fails."""
 
     #: ``marker set``, ``handler`` expected per extractor. The editors take the
     #: legacy name alone -- they collect ``AGENTS.md`` on their own walk, so
@@ -90,8 +70,7 @@ class EveryCursorExtractorPassesTheMarker(unittest.TestCase):
                 self.assertIn(handler, src)
 
     def test_the_legacy_read_left_the_directory_callback(self):
-        """Both routes cover the same tree, so reading it in the directory
-        callback too would report the file twice for a project holding both."""
+        """Both routes cover the same tree, so reading it in the directory."""
         import inspect, importlib
         for platform, tool, module, _markers, _handler in self.EXTRACTORS:
             mod = importlib.import_module(
@@ -101,8 +80,7 @@ class EveryCursorExtractorPassesTheMarker(unittest.TestCase):
                 self.assertNotIn('legacy_file = project_root_path / ".cursorrules"', src)
 
     def test_the_linux_editor_keeps_its_own_walk(self):
-        """It already matched the bare file during its own walk, so it needs no
-        marker -- and asserting it does would be asserting a rewrite nobody asked for."""
+        """It already matched the bare file during its own walk, so it needs no."""
         import inspect
         from scripts.coding_discovery_tools.linux.cursor import cursor_rules_extractor
         self.assertIn('.cursorrules', inspect.getsource(cursor_rules_extractor))

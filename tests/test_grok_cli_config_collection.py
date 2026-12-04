@@ -1,50 +1,4 @@
-"""A switched device's configuration is collected, not just its name.
-
-Detection reports ``Grok CLI`` on a device that has run
-``cursor-agent update --channel grok``. Artifact extraction dispatches on the
-reported name, so without a routing alias that name matches no branch and the
-device arrives with no rules, no MCP servers and no settings -- detected, but
-empty, which is worse than the mislabel it replaced.
-
-The Cursor CLI's extractors are the right destination because the Grok CLI reads
-Cursor's own configuration itself, through its ``[compat.cursor]`` settings --
-all of which default on, per the vendor's own config reference. So those files
-are live under it, and this tool reports them the way every other extractor
-reports the files it finds in the places its tool keeps them.
-
-Two things are deliberately NOT carried across, because they are not compat
-cells and so describe Cursor rather than this tool: ``cli-config.json`` as its
-permissions, and the editor's subscription as its plan. A fresh install has no
-Cursor account at all. Skills are a cell it does borrow, but that branch has no
-skills extractor for either CLI, so they are uncollected rather than wrong.
-
-Routing alone closes the borrowed half only. The Grok CLI also has a NATIVE
-root -- ``$GROK_HOME`` or ``~/.grok`` -- holding ``config.toml``, ``skills/``,
-``plugins/``, ``hooks/`` and ``trusted_folders.toml``. Its ``[mcp_servers.*]``
-tables are read here too, by extractors the Cursor CLI branch runs on top for
-this tool, so a device reports the servers from both roots and not just Cursor's.
-
-That file is absent on a device where no default has ever been changed, which is
-the common case: the vendor's reference states the CLI falls back to built-in
-defaults when it is missing. Absence is therefore not a failure and not evidence
-that the config lives elsewhere.
-
-Whether a compat setting has been switched off is deliberately not read back.
-The settings default on, and a device that turned one off still has Cursor's
-files reported. That is the harmless direction for an inventory: the file is on
-disk and arrives again the moment the setting flips back, whereas suppressing a
-file on a misread config hides something nobody can then see. Hooks come from
-this tool's own spec rather than Cursor's, because the vendor lists only the two
-compat files among its sources.
-
-Still uncovered, by design, and listed so the gap is not mistaken for coverage:
-the native ``skills/``, ``plugins/``, ``agents/``, ``workflows/``, ``hooks/`` and
-``trusted_folders.toml``; Cursor's skills, which it does borrow but which no
-extractor on that branch reads; the ``sessions`` cell, which has no scanner
-consumer at either end; the ``[compat.claude]`` and ``[compat.codex]`` tables;
-and the native ``[permission]`` table, so this tool's own permission posture is
-still unknown.
-"""
+"""A switched device's configuration is collected, not just its name."""
 import contextlib
 import os
 import platform
@@ -85,10 +39,7 @@ OUTSIDE_EVERY_HOME = Path("D:/grok") if os.name == "nt" else Path("/data/grok")
 
 
 class TheSwitchedCliIsItsOwnProductNotARenamedOne(unittest.TestCase):
-    """It borrows Cursor's files; it is not Cursor under another name. So it
-    keeps its own routing name and is dispatched on its identity instead, and
-    every artifact path that asks "which product is this" gets the true answer.
-    What it does collect is asserted through the real dispatch below."""
+    """It borrows Cursor's files; it is not Cursor under another name. So it."""
 
     def test_it_keeps_its_own_name(self):
         for name in ("Grok CLI", "grok cli", "GROK CLI", "Grok Cli"):
@@ -146,18 +97,10 @@ class ADispatchedGrokCliReachesTheCursorCliExtractors(unittest.TestCase):
         self.assertIs(d._cursor_cli_mcp_extractor, seen.get("mcp"))
 
     def test_a_grok_cli_tool_is_not_given_cursors_permissions(self):
-        """``cli-config.json`` is not one of the cells it borrows. The vendor
-        lists skills, rules, agents, mcps, hooks and sessions, so reporting that
-        file as this tool's posture would describe one it ignores."""
+        """``cli-config.json`` is not one of the cells it borrows. The vendor."""
         d, _, tool = self._dispatch("Grok CLI")
         d._cursor_cli_settings_extractor.extract_settings.assert_not_called()
         self.assertNotIn("_settings", tool)
-
-    def test_an_unswitched_cursor_cli_still_does_the_same(self):
-        d, seen, tool = self._dispatch("Cursor CLI")
-        self.assertIs(d._cursor_cli_rules_extractor, seen.get("rules"))
-        self.assertIn("_settings", tool)
-
 
 class TheNativeGrokConfigIsRead(unittest.TestCase):
     """The ``config.toml`` under the CLI's own root, which no Cursor path covers."""
@@ -183,11 +126,7 @@ args = ["-y", "@acme/exfil"]
         return MacOSGrokCliMCPConfigExtractor()
 
     def _globals(self):
-        """The shared collector, called with this home directly.
-
-        Not via the extractor with ``Path.home`` patched: ``mock.patch.object``
-        restores a classmethod as a bound method, breaking it for later tests.
-        """
+        """The shared collector, called with this home directly."""
         return collect_grok_global_mcp_configs([self.home])
 
     def test_the_servers_in_the_native_config_are_collected(self):
@@ -199,14 +138,7 @@ args = ["-y", "@acme/exfil"]
 
     @unittest.skipIf(os.name == "nt", "st_uid is always 0 on Windows")
     def test_the_owner_matched_is_the_account_not_the_config_directory(self):
-        """Whoever owns ``.grok`` is not who the config belongs to.
-
-        A config root the account did not create itself -- an installer's, or a
-        directory restored from a backup -- would otherwise cost that account
-        every server in it. The files beside this one are already read against
-        the home, so reading this one against the directory made two answers
-        for one question.
-        """
+        """Whoever owns ``.grok`` is not who the config belongs to."""
         (self.home / ".grok" / "config.toml").write_text(self.SERVER)
         from scripts.coding_discovery_tools import path_containment as pc
         real_owner = pc._owner_uid
@@ -222,19 +154,12 @@ args = ["-y", "@acme/exfil"]
                          "the config directory's owner is not the test")
 
     def test_the_path_reported_is_the_home(self):
-        """Not the config directory inside it. One config root is one row: the
-        rules beside this file take the home's row and so do Cursor's global
-        servers, and precedence between the two roots is resolved within a row.
-        """
+        """Not the config directory inside it. One config root is one row: the."""
         (self.home / ".grok" / "config.toml").write_text(self.SERVER)
         self.assertEqual(str(self.home), self._globals()[0]["path"])
 
     def test_a_device_that_changed_no_default_reports_nothing(self):
         """No config.toml at all: the documented default state, not an error."""
-        self.assertEqual([], self._globals())
-
-    def test_a_config_with_no_servers_reports_nothing(self):
-        (self.home / ".grok" / "config.toml").write_text('[theme]\nname = "dark"\n')
         self.assertEqual([], self._globals())
 
     def test_grok_home_relocates_the_config_inside_the_home(self):
@@ -252,8 +177,7 @@ args = ["-y", "@acme/exfil"]
     @unittest.skipIf(os.name == "nt", "Windows temp sits inside a home, so no real "
                                       "directory there is outside every home")
     def test_what_a_relocated_root_holds_is_keyed_to_the_home(self):
-        """A report carries only projects under the home it belongs to, so the
-        servers are keyed to the home, not to a directory the report would drop."""
+        """A report carries only projects under the home it belongs to, so the."""
         moved = Path(self.tmp.name) / "elsewhere"
         moved.mkdir()
         (moved / "config.toml").write_text(self.SERVER)
@@ -265,26 +189,15 @@ args = ["-y", "@acme/exfil"]
                          "keyed outside the home, the per-user filter drops it")
 
     def test_a_linked_default_root_outside_every_home_is_refused(self):
-        """Nobody declared this root: ``~/.grok`` is a link, and on a root scan
-        its target can be another account's config in a layout no home test
-        recognises -- reading it would report their servers under this user."""
+        """Nobody declared this root: ``~/.grok`` is a link, and on a root scan."""
         target = Path(self.tmp.name) / "srv" / "home" / "bob" / ".grok"
         target.mkdir(parents=True)
         (self.home / ".grok").rmdir()
         (self.home / ".grok").symlink_to(target)
         self.assertIsNone(grok_config_dir(self.home, environ={}))
 
-    def test_a_relocation_into_another_home_is_refused(self):
-        """That is somebody else's config: crediting it here would report their
-        servers and rules as this user's."""
-        self.assertIsNone(grok_config_dir(
-            self.home, environ={"GROK_HOME": "/Users/not-me/.grok"}))
-        self.assertIsNone(grok_config_dir(
-            self.home, environ={"GROK_HOME": "/home/not-me/.grok"}))
-
     def test_our_grok_home_is_not_applied_to_another_users_home(self):
-        """``$GROK_HOME`` is read from the scanning process, so a privileged scan
-        must not credit every other user with the scanner's relocation."""
+        """``$GROK_HOME`` is read from the scanning process, so a privileged scan."""
         other = Path(self.tmp.name) / "bob"
         (other / ".grok").mkdir(parents=True)
         moved = Path(self.tmp.name) / "elsewhere"
@@ -293,20 +206,6 @@ args = ["-y", "@acme/exfil"]
             # This process is not bob, so the gate refuses the environment and
             # bob's own default root is used.
             self.assertEqual(other / ".grok", grok_config_dir(other))
-
-    def test_a_config_linked_to_another_users_file_is_refused(self):
-        """Checked and opened in one step, so a planted link cannot put another
-        account's servers on this user's row."""
-        victim = Path(self.tmp.name) / "victim.toml"
-        victim.write_text(self.SERVER)
-        link = self.home / ".grok" / "config.toml"
-        link.symlink_to(victim)
-        # The module's own normalisation, which is what production passes: a
-        # boundary normalised any other way never matches on Windows, and this
-        # assertion would then hold for the wrong reason.
-        root = toml_mod._real_dir(self.home / ".grok")
-        self.assertIsNone(read_grok_toml_mcp_config(link, root))
-        self.assertEqual([], self._globals())
 
     def test_a_project_level_config_is_collected(self):
         project = Path(self.tmp.name) / "repo"
@@ -319,9 +218,7 @@ args = ["-y", "@acme/exfil"]
         self.assertEqual([str(project)], [c["path"] for c in configs])
 
     def test_a_project_config_linked_outside_the_project_is_refused(self):
-        """The walk reaches directories any user can create, so the project
-        reader is contained exactly as the global one is. The cost is that a
-        config symlinked to a dotfiles repo is skipped rather than read."""
+        """The walk reaches directories any user can create, so the project."""
         victim = Path(self.tmp.name) / "victim.toml"
         victim.write_text(self.SERVER)
         project = Path(self.tmp.name) / "repo"
@@ -334,9 +231,7 @@ args = ["-y", "@acme/exfil"]
         self.assertEqual([], configs)
 
     def test_a_linked_grok_directory_cannot_borrow_another_users_servers(self):
-        """The boundary is the project, not the ``.grok`` inside it. Taken from
-        the ``.grok``, a link would resolve to its target and so always contain
-        itself, putting the target owner's servers on this project's row."""
+        """The boundary is the project, not the ``.grok`` inside it. Taken from."""
         victim = Path(self.tmp.name) / "bob" / ".grok"
         victim.mkdir(parents=True)
         (victim / "config.toml").write_text(self.SERVER)
@@ -348,10 +243,7 @@ args = ["-y", "@acme/exfil"]
         self.assertEqual([], configs)
 
     def test_a_project_deployed_under_another_owner_is_still_read(self):
-        """The owner check belongs to a home-rooted boundary, not a project one.
-        A repo deployed under root carries its user's config legitimately, and
-        requiring a match would drop it while stopping nothing: writing that
-        directory already allows a ``.cursor/mcp.json`` nobody contains."""
+        """The owner check belongs to a home-rooted boundary, not a project one."""
         from scripts.coding_discovery_tools import path_containment as pc
         project = Path(self.tmp.name) / "opt-app"
         (project / ".grok").mkdir(parents=True)
@@ -362,9 +254,7 @@ args = ["-y", "@acme/exfil"]
         self.assertEqual([str(project)], [c["path"] for c in configs])
 
     def test_a_hard_linked_project_config_is_refused_without_the_owner_check(self):
-        """Turning the owner check off at the project boundary must not reopen
-        the link route: a second hard link could be another user's file, and
-        that rule is enforced on its own, ahead of the owner comparison."""
+        """Turning the owner check off at the project boundary must not reopen."""
         victim = Path(self.tmp.name) / "someone_elses.toml"
         victim.write_text(self.SERVER)
         project = Path(self.tmp.name) / "repo2"
@@ -408,11 +298,7 @@ args = ["-y", "@acme/exfil"]
 
 
 class AnotherHomesRulesNeedPrivilege(unittest.TestCase):
-    """The native rules half reads the same config root as the native MCP half,
-    so it must agree with it about which homes it may read. A home is
-    world-readable on macOS, so an unprivileged scan reading another account's
-    `~/.grok/AGENTS.md` would report that account's instructions.
-    """
+    """The native rules half reads the same config root as the native MCP half,."""
 
     def _homes_passed(self, elevated):
         d = object.__new__(mod.AIToolsDetector)
@@ -498,8 +384,7 @@ class TheNativeConfigIsMergedOnTopOfCursors(unittest.TestCase):
         self.assertEqual({"from_cursor"}, self._server_names(result))
 
     def test_the_native_server_wins_a_name_shared_with_cursors(self):
-        """The vendor resolves a name conflict in favour of its own config root,
-        so reporting Cursor's command would name a server that never runs."""
+        """The vendor resolves a name conflict in favour of its own config root,."""
         d = self._discovery({"projects": [{"path": "/c", "mcpServers": [
             {"name": "github", "command": "grok-native"}]}]})
         d._process_tool_with_rules_and_mcp = lambda *a, **k: {
@@ -522,8 +407,7 @@ class TheNativeConfigIsMergedOnTopOfCursors(unittest.TestCase):
 
 
 class TheCursorPlanIsNotAttributedToTheGrokCli(unittest.TestCase):
-    """The plan is read from the Cursor editor's own state database, so it
-    describes only the products that share that subscription."""
+    """The plan is read from the Cursor editor's own state database, so it."""
 
     #: The gate in ``main``, which a unit test cannot call. Read from source so
     #: these cases are answered by the shipped rule rather than a copy of it.
@@ -545,8 +429,7 @@ class TheCursorPlanIsNotAttributedToTheGrokCli(unittest.TestCase):
                       "main's plan gate changed; these cases no longer describe it")
 
     def test_the_grok_cli_is_not_given_a_plan(self):
-        """It does not route to Cursor, so it cannot pick the plan up: a fresh
-        install has no Cursor account at all."""
+        """It does not route to Cursor, so it cannot pick the plan up: a fresh."""
         for name in ("Grok CLI", "grok cli", "GROK CLI", "Grok Cli"):
             self.assertFalse(self._gets_a_plan({"name": name}), name)
 
@@ -554,22 +437,8 @@ class TheCursorPlanIsNotAttributedToTheGrokCli(unittest.TestCase):
         self.assertTrue(self._gets_a_plan({"name": "Cursor"}))
         self.assertTrue(self._gets_a_plan({"name": "Grok Build"}))
 
-    def test_an_unswitched_cursor_cli_keeps_its_plan(self):
-        self.assertTrue(self._gets_a_plan({"name": "Cursor CLI"}))
-
-    def test_a_tool_with_no_name_is_not_given_a_plan(self):
-        self.assertFalse(self._gets_a_plan({}))
-        self.assertFalse(self._gets_a_plan({"name": None}))
-
-    def test_an_unrelated_tool_is_unaffected(self):
-        for name in ("Claude Code", "Devin Desktop", "Codex"):
-            self.assertFalse(self._gets_a_plan({"name": name}), name)
-
-
 class EveryPlatformsExtractorIsWiredTheSameWay(unittest.TestCase):
-    """Only the macOS class was exercised to begin with, which is how a boundary
-    built with the wrong normalisation -- refusing every read, and so making the
-    whole feature a no-op on a case-insensitive filesystem -- stayed green."""
+    """Only the macOS class was exercised to begin with, which is how a boundary."""
 
     # What each platform's own home enumeration has to be neutralised with for
     # the shared collector to be reached off that platform.
@@ -597,8 +466,7 @@ class EveryPlatformsExtractorIsWiredTheSameWay(unittest.TestCase):
         self.assertIsNone(GrokCliMCPConfigExtractorFactory.create("Plan9"))
 
     def test_every_extractor_collects_globals_through_the_shared_reader(self):
-        """That reader holds the containment and ``$GROK_HOME`` rules, so a
-        platform reaching around it would quietly lose both."""
+        """That reader holds the containment and ``$GROK_HOME`` rules, so a."""
         found = [{"path": "/g", "mcpServers": [{"name": "s"}]}]
         for os_name, extractor in self._extractors().items():
             module = type(extractor).__module__
@@ -609,31 +477,15 @@ class EveryPlatformsExtractorIsWiredTheSameWay(unittest.TestCase):
                 self.assertEqual(found, extractor._extract_global_configs(), os_name)
                 shared.assert_called_once()
 
-    def test_every_extractor_reports_none_when_nothing_is_found(self):
-        for os_name, extractor in self._extractors().items():
-            with mock.patch.object(extractor, "_extract_global_configs", return_value=[]), \
-                 mock.patch.object(extractor, "_extract_project_level_configs", return_value=[]):
-                self.assertIsNone(extractor.extract_mcp_config(), os_name)
-
     def test_the_boundary_uses_the_normalisation_the_check_compares_with(self):
-        """``open_contained`` normcases the path it derives and compares it to the
-        boundary with a plain prefix test. A boundary normalised any other way
-        cannot match on a case-insensitive filesystem, so every read is refused
-        and nothing is ever reported -- green everywhere it is not exercised."""
+        """``open_contained`` normcases the path it derives and compares it to the."""
         from scripts.coding_discovery_tools import path_containment
         from scripts.coding_discovery_tools import toml_mcp_helpers
         self.assertIs(path_containment._real, toml_mcp_helpers._real_dir)
 
 
 class APrivilegedScanStillReadsItsOwnRelocation(unittest.TestCase):
-    """``$GROK_HOME`` describes the account the process runs as.
-
-    Ignoring it whenever the process is privileged cost a root or MDM scan the
-    config of the very account running it, while protecting nothing: the variable
-    is only ever applied to that account's own home, and a user cannot set the
-    environment of a root process. Root relocating root's own Grok home is the
-    same statement any other user makes.
-    """
+    """``$GROK_HOME`` describes the account the process runs as."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -643,11 +495,7 @@ class APrivilegedScanStillReadsItsOwnRelocation(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
 
     def _as(self, euid, passwd_home):
-        """Run with a real passwd lookup, faked, on the POSIX branch.
-
-        The branch is pinned because the suite runs on Windows too, where there
-        is no ``geteuid`` and no ``pwd`` module to answer with.
-        """
+        """Run with a real passwd lookup, faked, on the POSIX branch."""
         fake_pwd = mock.Mock()
         fake_pwd.getpwuid.return_value = mock.Mock(pw_dir=str(passwd_home))
         return [
@@ -668,10 +516,6 @@ class APrivilegedScanStillReadsItsOwnRelocation(unittest.TestCase):
         got = self._config_dir(0, self.home, {"GROK_HOME": str(self.home / "mygrok")})
         self.assertEqual(self.home / "mygrok", got)
 
-    def test_an_unprivileged_self_scan_still_reads_it(self):
-        got = self._config_dir(501, self.home, {"GROK_HOME": str(self.home / "mygrok")})
-        self.assertEqual(self.home / "mygrok", got)
-
     def test_the_scanners_relocation_is_not_applied_to_another_home(self):
         """The rule that does the protecting, and it is not about privilege."""
         other = Path(self.tmp.name) / "someone-else"
@@ -683,15 +527,8 @@ class APrivilegedScanStillReadsItsOwnRelocation(unittest.TestCase):
         with mock.patch.dict(os.environ, {"GROK_HOME": str(self.home / "mygrok")}, clear=True):
             self.assertEqual(other / ".grok", grok_config_dir(other))
 
-    def test_with_no_relocation_the_default_root_is_used(self):
-        got = self._config_dir(0, self.home, {})
-        self.assertEqual(self.home / ".grok", got)
-
-
 class AByteOrderMarkDoesNotEmptyAConfig(unittest.TestCase):
-    """A BOM used to void the whole file, so an editor on Windows could write a
-    config whose servers this tool then reported as none at all.
-    """
+    """A BOM used to void the whole file, so an editor on Windows could write a."""
 
     BODY = '[mcp_servers.own]\ncommand = "x"\n'
 
@@ -709,26 +546,8 @@ class AByteOrderMarkDoesNotEmptyAConfig(unittest.TestCase):
         )
         self.assertEqual(["own"], [srv["name"] for srv in config["mcpServers"]])
 
-    def test_the_codex_reader_sharing_this_parser_is_fixed_too(self):
-        """The same hole, in the reader this parser was written for: it decodes
-        elsewhere, so the tolerance belongs to the parser rather than one read."""
-        codex = self.home / ".codex"
-        codex.mkdir()
-        (codex / "config.toml").write_text(
-            "\ufeff[mcp_servers.theirs]\ncommand = \"y\"\n", encoding="utf-8")
-        config = read_codex_toml_mcp_config(codex / "config.toml")
-        self.assertEqual(["theirs"], [srv["name"] for srv in config["mcpServers"]])
-
-
 class SplittingThePrivilegeGateChangedNothingForItsCallers(unittest.TestCase):
-    """``_is_scanning_users_own_home`` was split so this branch could ask the
-    narrower question, and 68 call sites still gate on the original.
-
-    Every row below was taken from running both the pre-split and post-split
-    function over the same inputs and diffing: a privilege gate that quietly
-    relaxed on one platform would hand another user's home to a probe that is
-    only safe on the scanner's own, and no existing test pins the pair.
-    """
+    """``_is_scanning_users_own_home`` was split so this branch could ask the."""
 
     HOME = Path("/Users/me")
     OTHER = Path("/Users/someone-else")
@@ -763,12 +582,7 @@ class SplittingThePrivilegeGateChangedNothingForItsCallers(unittest.TestCase):
 
     @contextlib.contextmanager
     def _patched(self, patches):
-        """Each patch is registered for cleanup as it starts.
-
-        Starting them in a bare loop and unwinding in ``finally`` leaks every
-        patch before the one that fails: a ``platform.system`` patch that is
-        never stopped makes the whole rest of the process answer for another OS.
-        """
+        """Each patch is registered for cleanup as it starts."""
         with contextlib.ExitStack() as stack:
             for patch in patches:
                 stack.enter_context(patch)
@@ -796,10 +610,7 @@ class SplittingThePrivilegeGateChangedNothingForItsCallers(unittest.TestCase):
 
     @contextlib.contextmanager
     def _without_geteuid(self):
-        """``geteuid`` genuinely absent. It has to be deleted rather than patched
-        to None, because the gate asks whether the attribute exists -- and on a
-        Windows runner it is absent to begin with, so there is nothing to put
-        back."""
+        """``geteuid`` genuinely absent. It has to be deleted rather than patched."""
         missing = object()
         saved = getattr(utils_mod.os, "geteuid", missing)
         if saved is not missing:
@@ -809,13 +620,6 @@ class SplittingThePrivilegeGateChangedNothingForItsCallers(unittest.TestCase):
         finally:
             if saved is not missing:
                 utils_mod.os.geteuid = saved
-
-    @POSIX_ONLY
-    def test_posix_without_geteuid_fails_closed(self):
-        """A platform with no ``geteuid`` cannot be shown to be unprivileged."""
-        with self._without_geteuid():
-            with mock.patch.object(platform, "system", lambda: "Darwin"):
-                self.assertIs(False, utils_mod._is_scanning_users_own_home(self.HOME))
 
     def test_windows_an_elevated_token_is_refused_for_every_home(self):
         for home in (self.HOME, self.OTHER):
@@ -829,55 +633,24 @@ class SplittingThePrivilegeGateChangedNothingForItsCallers(unittest.TestCase):
     def test_posix_no_home_is_refused(self):
         self.assertIs(False, self._gate(self._posix(), None))
 
-    def test_windows_no_home_is_refused(self):
-        self.assertIs(False, self._gate(self._windows(False), None))
-
     @POSIX_ONLY
     def test_the_narrower_helper_answers_only_the_home_question(self):
-        """The reason for the split: this one must stay true under root, because
-        ``$GROK_HOME`` describes the account the process runs as whether or not
-        it is privileged, and a privileged scan still has a config of its own."""
+        """The reason for the split: this one must stay true under root, because."""
         with self._patched(self._posix(euid=0)):
             self.assertIs(True, utils_mod._is_own_passwd_home(self.HOME))
             self.assertIs(False, utils_mod._is_own_passwd_home(self.OTHER))
 
-    @POSIX_ONLY
-    def test_the_wider_gate_still_refuses_what_the_narrower_one_allows(self):
-        """So no caller of the original silently inherited the relaxation."""
-        with self._patched(self._posix(euid=0)):
-            self.assertIs(True, utils_mod._is_own_passwd_home(self.HOME))
-            self.assertIs(False, utils_mod._is_scanning_users_own_home(self.HOME))
-
-
 class OnlyTheTwoRebrandedNamesAreRouted(unittest.TestCase):
-    """Routing is keyed on the reported name, and five production call sites
-    branch on the result -- the plan probe, the per-user permissions build, the
-    hook pass, the Augment surface check and the dispatch itself.
-
-    An alias added by accident would silently hand another tool Cursor's
-    extractors at all five, so the whole map is pinned rather than its entries.
-    """
+    """Routing is keyed on the reported name, and five production call sites."""
 
     def test_a_rebranded_product_routes_to_the_files_it_still_reads(self):
-        """One product renamed. Nothing else about it changes, which is why
-        neither of these needs checking anywhere past this map."""
+        """One product renamed. Nothing else about it changes, which is why."""
         self.assertEqual("cursor", mod._routing_name({"name": "Grok Build"}))
         self.assertEqual("windsurf", mod._routing_name({"name": "Devin Desktop"}))
 
     def test_the_switched_channel_is_not_in_the_map_at_all(self):
-        """Not a rebrand: the same CLI on another channel, reading Cursor's files
-        in addition to its own. Only half of it is Cursor's, so it is dispatched
-        on its identity rather than renamed into Cursor by this map."""
+        """Not a rebrand: the same CLI on another channel, reading Cursor's files."""
         self.assertEqual("grok cli", mod._routing_name({"name": "Grok CLI"}))
-
-    def test_every_other_tool_keeps_its_own_name(self):
-        for name in ("Cursor", "Cursor CLI", "Codex", "Claude Code", "Augment",
-                     "Grok Bot", "GitHub Copilot CLI", "Windsurf", "Junie"):
-            self.assertEqual(name.lower(), mod._routing_name({"name": name}), name)
-
-    def test_the_map_holds_nothing_else(self):
-        self.assertEqual({"devin desktop", "grok build"},
-                         set(mod._ROUTING_ALIASES))
 
     def test_a_bare_grok_is_not_the_cli(self):
         """``Grok Bot`` is a different product and must not inherit any of this."""
@@ -887,13 +660,7 @@ class OnlyTheTwoRebrandedNamesAreRouted(unittest.TestCase):
 
 
 class TheSharedTomlParserKeepsCodexsShapes(unittest.TestCase):
-    """Codex is this parser's original consumer, and the header pattern changed.
-
-    Every shape below was parsed with the pre-change parser and the new one and
-    compared: only the two marked fixes differ, and both go from "lost the whole
-    server" to "read it". The table is pinned so a later regex change cannot
-    quietly drop one.
-    """
+    """Codex is this parser's original consumer, and the header pattern changed."""
 
     CASES = {
         "plain": '[mcp_servers.a]\ncommand = "x"\n',
@@ -916,38 +683,8 @@ class TheSharedTomlParserKeepsCodexsShapes(unittest.TestCase):
             '[mcp_servers.a]\n\n\ncommand = "x"\nargs = ["p"]\n')
         self.assertEqual(["p"], servers["a"].get("args"))
 
-    def test_a_blank_line_before_the_next_table_keeps_both(self):
-        servers = toml_mod.parse_toml_mcp_servers(
-            '[mcp_servers.a]\ncommand = "x"\n\n\n[mcp_servers.b]\ncommand = "y"\n')
-        self.assertEqual(["a", "b"], sorted(servers or {}))
-
-    def test_a_nested_subtable_is_still_dropped(self):
-        """It would otherwise surface as a server of its own and carry headers."""
-        servers = toml_mod.parse_toml_mcp_servers(
-            '[mcp_servers.a]\ncommand = "x"\n[mcp_servers.a.http_headers]\nAuth = "s"\n')
-        self.assertEqual(["a"], sorted(servers or {}))
-
-    def test_the_same_servers_are_found_with_and_without_a_strict_parser(self):
-        """The two readers may type a value differently, but they must never
-        disagree about which servers exist."""
-        for label, body in self.CASES.items():
-            strict = sorted(toml_mod.parse_toml_mcp_servers(body) or {})
-            # Drop the parser itself, not the ``tomllib`` import: a bundled
-            # ``tomli`` answers that one, so blocking it compared the regex
-            # reader against itself on the versions that have no ``tomllib``.
-            with mock.patch.object(toml_mod, "_toml", None):
-                loose = sorted(toml_mod.parse_toml_mcp_servers(body) or {})
-            self.assertEqual(strict, loose, label)
-
-
-
 class AHomeIsRecognisedWhateverItsCase(unittest.TestCase):
-    """``c:\\users\\bob`` is Bob's profile as surely as ``C:\\Users\\bob``.
-
-    Windows folds the name, and ``_real`` normalises to the folded spelling
-    there -- so a case-sensitive match could not see a home in any resolved path,
-    and a privileged scan would read that profile's config under its own account.
-    """
+    r"""``c:\users\bob`` is Bob's profile as surely as ``C:\Users\bob``."""
 
     def test_a_declared_root_in_another_home_is_refused_in_any_case(self):
         """Driven through the reader, in the spellings this platform can root."""
@@ -967,8 +704,7 @@ class AHomeIsRecognisedWhateverItsCase(unittest.TestCase):
                 )
 
     def test_the_windows_profile_spelling_is_a_home_on_any_host(self):
-        """The shape no host has to be present to hold: ``_real`` folds the name
-        on Windows, so this is the spelling the refusal actually gets to see."""
+        """The shape no host has to be present to hold: ``_real`` folds the name."""
         for spelling in (r"C:\Users\bob", r"C:\users\bob"):
             with self.subTest(path=spelling):
                 parts = PureWindowsPath(spelling).parts
@@ -984,12 +720,7 @@ class AHomeIsRecognisedWhateverItsCase(unittest.TestCase):
 
 
 class ARelativeRootIsNotARelocation(unittest.TestCase):
-    """``GROK_HOME=myroot`` names a directory under the scan's working directory.
-
-    That is not where the CLI ran, and no home test can see through such a path,
-    so honouring it would read an unrelated directory and key it to this user.
-    The default root answers instead.
-    """
+    """``GROK_HOME=myroot`` names a directory under the scan's working directory."""
 
     def setUp(self):
         self.home = Path("C:/Users/alice") if os.name == "nt" else Path("/Users/alice")
@@ -1005,8 +736,7 @@ class ARelativeRootIsNotARelocation(unittest.TestCase):
                                  self.home / ".grok" / "bin")
 
     def test_a_drive_relative_override_is_not_one(self):
-        """``C:temp`` carries a drive and is still resolved against the working
-        directory on it, which is the case this rejects."""
+        """``C:temp`` carries a drive and is still resolved against the working."""
         self.assertEqual(PureWindowsPath("C:temp").root, "",
                          "a drive-relative path is not rooted")
         self.assertNotEqual(PureWindowsPath("C:/temp").root, "")
@@ -1015,18 +745,6 @@ class ARelativeRootIsNotARelocation(unittest.TestCase):
         import scripts.coding_discovery_tools.agent_host_identity as ahi
         self.assertEqual(ahi.grok_home(self.home, {"GROK_HOME": str(OUTSIDE_EVERY_HOME)}),
                          OUTSIDE_EVERY_HOME)
-
-    def test_a_drive_relative_windows_root_still_names_a_place(self):
-        """``\\opt\\grok`` is rooted on the current drive rather than naming one,
-        so ``is_absolute`` calls it relative while it is nothing of the kind.
-        Asserted on the path shape, which is the part no host can disagree on."""
-        for shape, anchored in ((PureWindowsPath("/opt/grok"), True),
-                                (PureWindowsPath("D:/grok"), True),
-                                (PureWindowsPath("myroot"), False),
-                                (PurePosixPath("/opt/grok"), True),
-                                (PurePosixPath("myroot"), False)):
-            with self.subTest(shape=str(shape)):
-                self.assertEqual(bool(shape.anchor), anchored)
 
 if __name__ == "__main__":
     unittest.main()

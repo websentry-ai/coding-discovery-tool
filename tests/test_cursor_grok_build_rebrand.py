@@ -1,10 +1,4 @@
-"""Cursor ships as Grok Build after the rebrand; both layouts must be detected.
-
-Only the application bundle was renamed. The bundle id, the executable inside
-it, ``~/.cursor`` and the ``cursor-agent`` CLI are unchanged, so this is one
-editor under a new label rather than a second tool. Nobody is forced to update,
-so every check has to accept either name.
-"""
+"""Cursor ships as Grok Build after the rebrand; both layouts must be detected."""
 import os
 import sys
 import tempfile
@@ -25,8 +19,7 @@ class TheRenameDidNotCreateASecondEditor(unittest.TestCase):
         self.assertNotIn("Grok Build", VSCODE_EDITOR_KEYS)
 
     def test_an_extension_host_row_keeps_the_stable_label(self):
-        """The user-data dir name does not rebrand, so a hosted row cannot tell an
-        updated install from an un-updated one; it keeps the stable label."""
+        """The user-data dir name does not rebrand, so a hosted row cannot tell an."""
         self.assertEqual("Cursor", VSCODE_EDITOR_DISPLAY_NAMES["Cursor"])
 
     def test_no_row_label_hardcodes_the_new_brand(self):
@@ -42,9 +35,7 @@ class DetectorsAcceptBothBundles(unittest.TestCase):
         self.assertEqual(MacOSCursorDetector.REBRANDED_APP_PATH.name, "Grok Build.app")
 
     def test_the_bundle_name_answers_when_no_version_could_be_read(self):
-        """The fallback, not the main rule: the version normally decides the brand,
-        and the bundle name answers only when the plist could not be read. A
-        failed version probe must not rename anything."""
+        """The fallback, not the main rule: the version normally decides the brand,."""
         from pathlib import Path
         from scripts.coding_discovery_tools.macos.cursor.cursor import MacOSCursorDetector
         d = MacOSCursorDetector()
@@ -136,8 +127,7 @@ class RowsWrittenBeforeTheRenameStillResolve(unittest.TestCase):
 
 
 class LinuxFindsTheRenamedLauncher(unittest.TestCase):
-    """The Linux package installs ``grok-build`` and keeps ``cursor`` only as a
-    compatibility symlink, so detection must not depend on the old name alone."""
+    """The Linux package installs ``grok-build`` and keeps ``cursor`` only as a."""
 
     def _detector(self):
         from scripts.coding_discovery_tools.linux.cursor.cursor import LinuxCursorDetector
@@ -152,11 +142,7 @@ class LinuxFindsTheRenamedLauncher(unittest.TestCase):
         self.assertIn("/usr/bin/grok-build", paths)
 
     def test_a_home_with_only_the_renamed_launcher_is_detected(self):
-        """What a machine looks like once the compatibility symlink goes away.
-
-        The real path list is used, not a patched one, so this fails when the
-        renamed launcher is missing from it.
-        """
+        """What a machine looks like once the compatibility symlink goes away."""
         from unittest.mock import patch
         from scripts.coding_discovery_tools.linux.cursor import cursor as mod
         with tempfile.TemporaryDirectory() as tmp:
@@ -184,11 +170,7 @@ class LinuxFindsTheRenamedLauncher(unittest.TestCase):
 
 
 class HooksStillReachTheRenamedEditor(unittest.TestCase):
-    """The hook spec is keyed on the product, so a rebranded row has to be routed
-    before it is looked up. Unrouted, the row matches no spec and the editor
-    reports no hooks at all — including Unbound's own, so a protected install
-    would read as unprotected.
-    """
+    """The hook spec is keyed on the product, so a rebranded row has to be routed."""
 
     def test_the_hook_spec_is_found_under_the_routed_name(self):
         from scripts.coding_discovery_tools.ai_tools_discovery import _routing_name
@@ -204,9 +186,7 @@ class HooksStillReachTheRenamedEditor(unittest.TestCase):
                          hook_files_for(_routing_name({"name": "Grok Build"})))
 
     def test_the_merge_step_looks_the_spec_up_by_routed_name(self):
-        """``_merge_hooks_into_projects`` cannot be called in isolation, so its
-        lookups are read from source. ``ArtifactExtractionStillRoutes`` covers the
-        alias itself."""
+        """``_merge_hooks_into_projects`` cannot be called in isolation, so its."""
         import ast
         path = (Path(__file__).resolve().parent.parent
                 / "scripts" / "coding_discovery_tools" / "ai_tools_discovery.py")
@@ -221,14 +201,7 @@ class HooksStillReachTheRenamedEditor(unittest.TestCase):
 
 
 class SubscriptionEnrichmentSurvivesTheRename(unittest.TestCase):
-    """Plan enrichment dispatches on the reported name, so a renamed install
-    reaches it only through the routing alias. An unrouted compare there costs a
-    rebranded Mac its plan while an un-updated one keeps it.
-
-    ``main`` cannot be called from a unit test, so the dispatch is read from its
-    source; that the routed name lands in the tuple is covered separately by
-    ``ArtifactExtractionStillRoutes``.
-    """
+    """Plan enrichment dispatches on the reported name, so a renamed install."""
 
     def _main_source(self):
         import ast
@@ -249,17 +222,10 @@ class SubscriptionEnrichmentSurvivesTheRename(unittest.TestCase):
 
 
 class LinuxReadsTheVersionFromEitherLauncher(unittest.TestCase):
-    """The PATH fallback has to try both names, not just the old one.
-
-    Once the compatibility symlink goes away, a box carrying only the renamed
-    launcher reported the install with the version "Unknown".
-    """
+    """The PATH fallback has to try both names, not just the old one."""
 
     def _version_via_path(self, which, runner, as_root=True):
-        """``get_version`` with nothing on disk, so only the PATH fallback runs.
-
-        Privileged by default, because that is the level the exec guard is for.
-        """
+        """``get_version`` with nothing on disk, so only the PATH fallback runs."""
         from unittest.mock import patch
         from scripts.coding_discovery_tools.linux.cursor import cursor as mod
 
@@ -272,13 +238,7 @@ class LinuxReadsTheVersionFromEitherLauncher(unittest.TestCase):
             return mod.LinuxCursorDetector().get_version()
 
     def test_an_unprivileged_scan_reads_a_version_the_guard_would_refuse(self):
-        """The guard stops a root scan being made to run a planted binary.
-        Unprivileged the scan already runs as the owner of the PATH it reads, so
-        there is nothing to escalate, and applying it anyway only loses the
-        version: it refuses a group-writable ancestor, the normal layout of a
-        shared store such as /nix/store, and with no version a 3.32 box reports
-        as Cursor again.
-        """
+        """The guard stops a root scan being made to run a planted binary."""
         from unittest.mock import patch
         from scripts.coding_discovery_tools.linux.cursor import cursor as mod
 
@@ -307,10 +267,7 @@ class LinuxReadsTheVersionFromEitherLauncher(unittest.TestCase):
         self.assertEqual("3.32.24", version)
 
     def test_the_path_fallback_resolves_the_name_before_running_it(self):
-        """A bare argv[0] is handed through unchecked -- ``safe_exec_argv`` only
-        vets absolute paths -- so the probe has to resolve the name itself and let
-        the guard see the real executable.
-        """
+        """A bare argv[0] is handed through unchecked -- ``safe_exec_argv`` only."""
         calls = []
 
         def runner(command, _timeout=None):
@@ -336,12 +293,7 @@ class LinuxReadsTheVersionFromEitherLauncher(unittest.TestCase):
         self.assertEqual([], calls, f"ran a refused launcher: {calls}")
 
     def test_the_renamed_launcher_in_a_home_is_never_executed(self):
-        """Detection may find it; a privileged scan must not run it.
-
-        A path under a user's home is content that user controls, so adding a
-        filename to the detection list must not also hand the scanner a new
-        thing to execute as root.
-        """
+        """Detection may find it; a privileged scan must not run it."""
         import tempfile
         from unittest.mock import patch
         from scripts.coding_discovery_tools.linux.cursor import cursor as mod
@@ -368,9 +320,7 @@ class LinuxReadsTheVersionFromEitherLauncher(unittest.TestCase):
             self.assertEqual(executed, [], "the planted launcher was executed")
 
     def test_the_renamed_launcher_resolves_to_the_binary_it_points_at(self):
-        """``grok-build`` is an ``update-alternatives`` symlink onto the
-        ``cursor`` executable, which the rename left named ``cursor``. The probe
-        resolves it, so what is executed is the real binary."""
+        """``grok-build`` is an ``update-alternatives`` symlink onto the."""
         import os
         import tempfile
         from unittest.mock import patch
@@ -399,17 +349,7 @@ class LinuxReadsTheVersionFromEitherLauncher(unittest.TestCase):
     @unittest.skipIf(os.name == "nt",
                      "safe_exec_argv is a documented no-op on Windows")
     def test_a_renamed_launcher_keeps_its_version_under_root(self):
-        """The whole point of resolving. The exec guard refuses a launcher whose
-        resolved name differs from its own -- it cannot tell a vendor rename from
-        an impersonation -- and with no version a 3.32 box reports as Cursor.
-
-        Ownership and permissions are not the subject here, so the guard's path
-        check is taken as passing; what is asserted is that the name no longer
-        costs the version. The refusal it contrasts against exists only on POSIX:
-        ``safe_exec_argv`` returns the command untouched on Windows, because
-        nothing there can refuse a path. The resolving itself is asserted on every
-        platform by the sibling test above.
-        """
+        """The whole point of resolving. The exec guard refuses a launcher whose."""
         import os
         import tempfile
         from unittest.mock import patch
@@ -437,13 +377,7 @@ class LinuxReadsTheVersionFromEitherLauncher(unittest.TestCase):
     @unittest.skipIf(os.name == "nt",
                      "safe_exec_argv is a documented no-op on Windows")
     def test_a_launcher_pointed_off_the_product_is_still_refused(self):
-        """Following the link is what lets the rename through, so it is followed
-        only onto this product's own launcher names.
-
-        A root scan reads launcher paths under every home. Were any link
-        followed, the account that planted one would choose which root-owned
-        binary runs as root.
-        """
+        """Following the link is what lets the rename through, so it is followed."""
         import os
         import tempfile
         from unittest.mock import patch
@@ -481,8 +415,7 @@ class LinuxReadsTheVersionFromEitherLauncher(unittest.TestCase):
             self.assertEqual([], ran, f"{target} was executed")
 
     def test_a_target_differing_only_by_extension_is_not_substituted(self):
-        """``cursor.sh`` is not one of this product's launcher names, so the link's
-        own path is kept and the exec guard judges that rather than the target."""
+        """``cursor.sh`` is not one of this product's launcher names, so the link's."""
         import os
         import tempfile
         from unittest.mock import patch

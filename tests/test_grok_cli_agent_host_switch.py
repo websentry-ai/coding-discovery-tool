@@ -1,12 +1,4 @@
-"""The Cursor CLI can switch itself into the Grok CLI, and must stop claiming to be one.
-
-``cursor-agent update --channel grok`` installs an agent host under the Grok
-home and repoints ``cursor-agent`` / ``agent`` / ``grok`` at it without renaming
-them, so every name-based probe still answers. These tests build real homes with
-real symlinks and pass the home in, rather than patching the paths or the
-resolver under test: a test that patches what it asserts on cannot tell the
-switch apart either.
-"""
+"""The Cursor CLI can switch itself into the Grok CLI, and must stop claiming to be one."""
 
 import os
 import sys
@@ -146,12 +138,7 @@ class SwitchedInstallIsNotTheCursorCli(unittest.TestCase):
         )
 
     def test_a_relocated_config_root_does_not_move_the_install(self):
-        """Measured against Grok CLI 2.0.9: ``GROK_HOME`` takes the config, docs
-        and logs, and leaves the agent host in ``~/.grok/bin`` with ``grok``
-        still pointing at it. Reading the install out of the relocated root alone
-        reported this device's switched CLI as an unswitched Cursor CLI, so the
-        Grok CLI left the inventory for anyone who sets the variable.
-        """
+        """Measured against Grok CLI 2.0.9: ``GROK_HOME`` takes the config, docs."""
         switched = _switched_home(self.home)
         relocated = self.home / "config-elsewhere"
         relocated.mkdir(parents=True)
@@ -194,13 +181,7 @@ class GrokCliIsReportedHoweverItWasInstalled(unittest.TestCase):
         self.assertEqual(row["name"], "Grok CLI")
 
     def test_a_fresh_install_is_reported_without_its_version(self):
-        """Its filename carries no version, and this path will not run it to ask.
-
-        ``--version`` is the only other source, and on this path the file belongs
-        to the user being scanned. The install is still reported; the version is
-        the part that is given up; a self-scan still reads it, pinned by
-        ``AScanOfYourOwnHomeStillReadsTheVersion``.
-        """
+        """Its filename carries no version, and this path will not run it to ask."""
         host = _executable(self.home / ".grok" / "downloads" / "grok-linux-x64")
         _link(self.home / ".grok" / "bin" / "grok", host)
         detector = StubGrokCliDetector()
@@ -219,12 +200,7 @@ class GrokCliIsReportedHoweverItWasInstalled(unittest.TestCase):
 
 @unittest.skipIf(os.name == "nt", "builds POSIX symlink layouts")
 class ARelocatedConfigRootDoesNotHideAFreshInstall(unittest.TestCase):
-    """``$GROK_HOME`` is the config root, which does not move the binary.
-
-    A device that installed to the default and relocated its config afterwards
-    keeps ``~/.grok/bin/grok`` where the installer put it, so enumerating only
-    the relocated bin directory drops the device out of the inventory entirely.
-    """
+    """``$GROK_HOME`` is the config root, which does not move the binary."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -264,12 +240,7 @@ class ARelocatedConfigRootDoesNotHideAFreshInstall(unittest.TestCase):
 
 
 class SwitchingBackLeavesOneInstall(unittest.TestCase):
-    """`cursor-agent update --channel cursor` is the documented reverse operation.
-
-    It restores the three commands to the Cursor build but can leave the
-    downloaded agent host behind. Counting that leftover as an install reported
-    one machine as both products at once.
-    """
+    """`cursor-agent update --channel cursor` is the documented reverse operation."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -291,10 +262,7 @@ class SwitchingBackLeavesOneInstall(unittest.TestCase):
 
 @unittest.skipIf(os.name == "nt", "builds POSIX symlink layouts")
 class AScanOfYourOwnHomeHonoursYourEnvironment(unittest.TestCase):
-    """The self-scan is the ordinary production path, and it is the scanner's own
-    environment, so ``$GROK_HOME`` is this user's own setting rather than a
-    stranger's. Ignoring it here left the very mislabel this change exists to fix.
-    """
+    """The self-scan is the ordinary production path, and it is the scanner's own."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -326,14 +294,7 @@ class AScanOfYourOwnHomeHonoursYourEnvironment(unittest.TestCase):
 
 @unittest.skipIf(os.name == "nt", "builds POSIX symlink layouts")
 class APrivilegedSelfScanStillReadsItsOwnEnvironment(unittest.TestCase):
-    """An MDM run is privileged and visits its own home among the others.
-
-    Its environment still describes its own account, so an install that lives
-    only under a relocated root is found there -- the config reader already keys
-    off the same gate, and detection disagreeing left the device reporting a
-    config for a tool it said was not installed. Running the binary stays
-    refused while privileged; only reading the environment does not.
-    """
+    """An MDM run is privileged and visits its own home among the others."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -361,9 +322,7 @@ class APrivilegedSelfScanStillReadsItsOwnEnvironment(unittest.TestCase):
 
 @unittest.skipIf(os.name == "nt", "builds POSIX symlink layouts")
 class ARelocationBelongsToTheAccountThatSetIt(unittest.TestCase):
-    """``$GROK_HOME`` describes the process, so a privileged scan walking every
-    home must not credit them all with the scanner's own relocation -- the
-    config dir reads it the same way."""
+    """``$GROK_HOME`` describes the process, so a privileged scan walking every."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -393,13 +352,7 @@ class ARelocationBelongsToTheAccountThatSetIt(unittest.TestCase):
 
 @unittest.skipIf(os.name == "nt", "builds POSIX symlink layouts")
 class ASwitchedInstallNeverLeavesTheInventory(unittest.TestCase):
-    """Suppressing the Cursor row and reporting no Grok row would lose the device.
-
-    The switch repoints whatever path the Cursor CLI already occupied, which need
-    not be one of the three `.local/bin` names -- so the two halves have to be
-    paired: anything `_detect_cursor_cli` stops reporting because it resolves into
-    the Grok home is reported here instead.
-    """
+    """Suppressing the Cursor row and reporting no Grok row would lose the device."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -426,12 +379,7 @@ class ASwitchedInstallNeverLeavesTheInventory(unittest.TestCase):
 
 @unittest.skipIf(os.name == "nt", "builds POSIX symlink layouts")
 class ASelfScanAlsoNeverDropsASwitchedInstall(unittest.TestCase):
-    """The same pairing on the path a scan of your own machine takes.
-
-    `GrokCliDetector.detect` searched only the known names, while the Cursor CLI
-    detectors already withheld anything resolving into the Grok home -- so a
-    switched command installed elsewhere was dropped by both.
-    """
+    """The same pairing on the path a scan of your own machine takes."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -506,13 +454,7 @@ class VersionComesFromTheAgentHostName(unittest.TestCase):
 
 @unittest.skipIf(os.name == "nt", "builds POSIX symlink layouts")
 class TheScannerEnvironmentDoesNotFollowItIntoOtherHomes(unittest.TestCase):
-    """A root/MDM scan reads every home, but only ever its own environment.
-
-    ``GROK_HOME`` and ``GROK_BIN_DIR`` describe the process that set them. Letting
-    them move the boundary for a *scanned* home re-targets one user's verdict with
-    another user's setting -- which is the same reasoning that keeps
-    ``cursor_cli_install_roots`` off ``LOCALAPPDATA``.
-    """
+    """A root/MDM scan reads every home, but only ever its own environment."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -542,14 +484,7 @@ class TheScannerEnvironmentDoesNotFollowItIntoOtherHomes(unittest.TestCase):
 
 
 class ScanningAnotherHomeNeverRunsWhatIsInIt(unittest.TestCase):
-    """The owner of a scanned home chooses what is in it, so nothing there runs.
-
-    A per-user scan reads other people's homes as root, or as SYSTEM on Windows.
-    A fresh-install filename carries no version, so reading one by running the
-    file would turn "owns a home" into "runs code as root". Not skipped on any
-    platform on purpose: ``safe_exec_argv`` is a POSIX gate and refuses nothing
-    on Windows, which is where these scans mostly run.
-    """
+    """The owner of a scanned home chooses what is in it, so nothing there runs."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -594,12 +529,7 @@ class ScanningAnotherHomeNeverRunsWhatIsInIt(unittest.TestCase):
 
 @unittest.skipIf(os.name == "nt", "builds POSIX symlink layouts")
 class AGrokHomeLinkedOutOfTheHomeIsNotThatUsersInstall(unittest.TestCase):
-    """One user must not be credited with another's install by planting a link.
-
-    The scanned home's own ``.grok`` is the boundary, so pointing it at someone
-    else's would otherwise file their install, and their version, under the
-    planter. ``path_containment.owned_boundary`` is the rule this reuses.
-    """
+    """One user must not be credited with another's install by planting a link."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -630,11 +560,7 @@ class AGrokHomeLinkedOutOfTheHomeIsNotThatUsersInstall(unittest.TestCase):
 
 
 class AScanOfYourOwnHomeStillReadsTheVersion(unittest.TestCase):
-    """No privilege boundary on a self-scan, so the version stays available.
-
-    ``GrokCliDetector.detect`` resolves ``Path.home()``: the scanner is the owner,
-    and running your own binary as yourself escalates nothing.
-    """
+    """No privilege boundary on a self-scan, so the version stays available."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -651,14 +577,7 @@ class AScanOfYourOwnHomeStillReadsTheVersion(unittest.TestCase):
         self.assertEqual(row["version"], "1.2.3")
 
     def test_a_relocated_install_survives_a_preserved_environment(self):
-        """``sudo -E``: the home comes from the environment, the privilege does not.
-
-        The detector resolves its home from the environment, so the same
-        environment names the account -- and the confirmation has to read it
-        there too. Deriving the account from the running process instead found
-        the relocated install and then disowned it, leaving a device that has
-        the Grok CLI out of the inventory altogether.
-        """
+        """``sudo -E``: the home comes from the environment, the privilege does not."""
         import scripts.coding_discovery_tools.agent_host_identity as ahi
 
         relocated = Path(self._tmp.name) / "elsewhere" / "grokroot"
@@ -713,9 +632,7 @@ class TheTwoCursorGroupDetectorsNeverDoubleCount(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "builds POSIX symlink layouts")
     def test_a_preserved_environment_cannot_make_one_install_two_products(self):
-        """Both detectors resolve ``Path.home()``, so both must read the same
-        environment: one reading ``$GROK_HOME`` and the other not reported the
-        same binary as Grok CLI and as Cursor CLI at once."""
+        """Both detectors resolve ``Path.home()``, so both must read the same."""
         import scripts.coding_discovery_tools.agent_host_identity as ahi
         from scripts.coding_discovery_tools.macos.cursor_cli.cursor_cli import (
             MacOSCursorCliDetector,
@@ -748,11 +665,7 @@ class TheTwoCursorGroupDetectorsNeverDoubleCount(unittest.TestCase):
 
 
 class TheGrokCliCarriesItsOwnHookSpec(unittest.TestCase):
-    """It borrows Cursor's two ``[compat.cursor]`` hook files and nothing else.
-
-    Resolving it to Cursor's spec instead would hand it Cursor's machine-wide
-    policy file, which is not one of its sources, and report a hook it never runs.
-    """
+    """It borrows Cursor's two ``[compat.cursor]`` hook files and nothing else."""
 
     def test_it_reads_the_two_compat_files(self):
         user, project, managed = hook_files_for(GROK_CLI_TOOL_NAME)

@@ -55,11 +55,16 @@ def home_for_path(path: PathLike) -> Optional[str]:
     ``/Users/<u>``, ``/home/<u>``, ``<drive>\\Users\\<u>`` and ``/root``. Only
     those, like every other home test here: nothing in a path distinguishes a
     home on another mount from an ordinary directory.
+
+    The one segment is matched whatever its case, because the filesystems that
+    carry these names fold it and ``_real`` hands back the folded spelling --
+    so a case-sensitive match could not see a home in a resolved path at all,
+    and a lowercase ``c:\\users\\bob`` passed for no one's home.
     """
     parts = Path(path).parts
-    if len(parts) >= 2 and parts[1] == "root":
+    if len(parts) >= 2 and parts[1].lower() == "root":
         return str(Path(*parts[:2]))
-    if len(parts) >= 3 and parts[1] in ("Users", "home"):
+    if len(parts) >= 3 and parts[1].lower() in ("users", "home"):
         return str(Path(*parts[:3]))
     return None
 

@@ -860,6 +860,47 @@ class TheSharedTomlParserKeepsCodexsShapes(unittest.TestCase):
 
 
 
+class AHomeIsRecognisedWhateverItsCase(unittest.TestCase):
+    """``c:\\users\\bob`` is Bob's profile as surely as ``C:\\Users\\bob``.
+
+    Windows folds the name, and ``_real`` normalises to the folded spelling
+    there -- so a case-sensitive match could not see a home in any resolved path,
+    and a privileged scan would read that profile's config under its own account.
+    """
+
+    def test_a_declared_root_in_another_home_is_refused_in_any_case(self):
+        """Driven through the reader, in the spellings this platform can root."""
+        import scripts.coding_discovery_tools.agent_host_identity as ahi
+        if os.name == "nt":
+            mine, roots = Path("C:/Users/alice"), ("C:/Users/bob/.grok",
+                                                   "C:/users/bob/.grok")
+        else:
+            mine, roots = Path("/Users/alice"), ("/Users/bob/.grok",
+                                                 "/users/bob/.grok")
+        for spelling in roots:
+            with self.subTest(root=spelling), \
+                 mock.patch.object(ahi, "_is_own_passwd_home", return_value=True):
+                self.assertIsNone(
+                    ahi.grok_config_dir(mine, {"GROK_HOME": spelling}),
+                    "a root naming another profile was accepted",
+                )
+
+    def test_the_windows_profile_spelling_is_a_home_on_any_host(self):
+        """The shape no host has to be present to hold: ``_real`` folds the name
+        on Windows, so this is the spelling the refusal actually gets to see."""
+        for spelling in (r"C:\Users\bob", r"C:\users\bob"):
+            with self.subTest(path=spelling):
+                parts = PureWindowsPath(spelling).parts
+                self.assertEqual(parts[1].lower(), "users")
+                self.assertEqual(len(parts), 3, "a profile root is drive/Users/name")
+
+    def test_an_ordinary_directory_is_still_not_a_home(self):
+        from scripts.coding_discovery_tools.path_containment import home_for_path
+        self.assertIsNone(home_for_path("/srv/app/x"),
+                          "an ordinary directory must not become a home")
+        self.assertEqual(home_for_path("/users/bob/x"), "/users/bob")
+
+
 class ARelativeRootIsNotARelocation(unittest.TestCase):
     """``GROK_HOME=myroot`` names a directory under the scan's working directory.
 

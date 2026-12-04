@@ -5,6 +5,8 @@ This module contains OS-agnostic functions used by both macOS and Windows
 Cursor rules extractors to avoid code duplication.
 """
 
+import fnmatch
+import os
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional
 
@@ -21,6 +23,64 @@ from .rule_read_helpers import extract_rule_file_contained
 #: never migrated has nothing else, so it has to be matched as a project-root
 #: marker in its own right rather than found beside that directory.
 LEGACY_RULES_MARKERS = frozenset({".cursorrules"})
+
+#: Where the Cursor CLI reads rules from inside one ``.cursor`` directory, as
+#: its own loader lists them: ``rules/`` and ``agents/`` to any depth, beside
+#: any ``*.mdc`` in the directory itself. Here so the three platforms cannot
+#: drift apart about which files the tool reads.
+CURSOR_CLI_RULES_SUBDIR = "rules"
+CURSOR_CLI_AGENTS_SUBDIR = "agents"
+CURSOR_CLI_AGENT_PATTERNS = ("*.md", "*.mdc", "*.markdown")
+
+
+def cursor_cli_rule_files(cursor_dir: Path) -> List[Path]:
+    """The rule files the CLI reads from one ``.cursor`` directory, in name order.
+
+    ``rules/`` and ``agents/`` are read to any depth, which is what the vendor's
+    globs do; reading only their top level dropped a nested rule.
+
+    Directory links are not followed, so a link cannot widen the set and the
+    result does not depend on the Python version -- ``Path.glob``'s ``**``
+    changed there. Each file is still read through the caller's containment check.
+    """
+    found: List[Path] = []
+    found += _rule_files_in(cursor_dir, ("*.mdc",), recurse=False)
+    found += _rule_files_in(cursor_dir / CURSOR_CLI_RULES_SUBDIR, ("*.mdc",),
+                            recurse=True)
+    found += _rule_files_in(cursor_dir / CURSOR_CLI_AGENTS_SUBDIR,
+                            CURSOR_CLI_AGENT_PATTERNS, recurse=True)
+
+    unique: List[Path] = []
+    seen = set()
+    for path in found:
+        if str(path) not in seen:
+            seen.add(str(path))
+            unique.append(path)
+    return unique
+
+
+def _rule_files_in(base: Path, patterns: Iterable[str], recurse: bool) -> List[Path]:
+    """Files directly in ``base``, or at any depth below it, matching ``patterns``."""
+    matches: List[Path] = []
+    try:
+        if not base.is_dir():
+            return matches
+        if recurse:
+            for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
+                dirnames.sort()
+                matches += [Path(dirpath) / n for n in sorted(filenames)
+                            if _matches_any(n, patterns)]
+        else:
+            matches += [e for e in sorted(base.iterdir(), key=lambda q: q.name)
+                        if _matches_any(e.name, patterns)]
+    except OSError:
+        pass
+    return matches
+
+
+def _matches_any(name: str, patterns: Iterable[str]) -> bool:
+    return any(fnmatch.fnmatch(name, pattern) for pattern in patterns)
+
 
 #: ``AGENTS.md`` is a project-root rules file in its own right -- no directory
 #: beside it either. The vendor documents it for the terminal agent at the repo

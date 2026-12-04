@@ -21,6 +21,7 @@ from ...cursor_rules_helpers import (
     PROJECT_RULES_MARKERS,
     add_contained_rule,
     add_marker_rules_file,
+    cursor_cli_rule_files,
     is_user_scope_rules_file,
     symlinked_legacy_rules_file,
 )
@@ -60,17 +61,10 @@ class WindowsCursorCliRulesExtractor(BaseCursorCliRulesExtractor):
             if not user_cursor_dir.exists() or not user_cursor_dir.is_dir():
                 return
 
-            for mdc_file in user_cursor_dir.glob("*.mdc"):
-                add_contained_rule(mdc_file, find_project_root,
+            for rule_file in cursor_cli_rule_files(user_cursor_dir):
+                add_contained_rule(rule_file, find_project_root,
                                    add_rule_to_project, projects_by_root,
                                    str(user_home), "user")
-
-            rules_dir = user_cursor_dir / "rules"
-            if rules_dir.exists() and rules_dir.is_dir():
-                for mdc_file in rules_dir.glob("*.mdc"):
-                    add_contained_rule(mdc_file, find_project_root,
-                                       add_rule_to_project, projects_by_root,
-                                       str(user_home), "user")
 
         if is_running_as_admin():
             users_dir = Path("C:\\Users")
@@ -106,15 +100,9 @@ class WindowsCursorCliRulesExtractor(BaseCursorCliRulesExtractor):
         """
         Extract all rule files from a .cursor directory (project scope).
         """
-        for mdc_file in cursor_dir.glob("*.mdc"):
-            add_contained_rule(mdc_file, find_project_root,
+        for rule_file in cursor_cli_rule_files(cursor_dir):
+            add_contained_rule(rule_file, find_project_root,
                                add_rule_to_project, projects_by_root)
-
-        rules_dir = cursor_dir / "rules"
-        if rules_dir.exists() and rules_dir.is_dir():
-            for mdc_file in rules_dir.glob("*.mdc"):
-                add_contained_rule(mdc_file, find_project_root,
-                                   add_rule_to_project, projects_by_root)
 
         linked_legacy = symlinked_legacy_rules_file(cursor_dir.parent)
         if linked_legacy is not None:

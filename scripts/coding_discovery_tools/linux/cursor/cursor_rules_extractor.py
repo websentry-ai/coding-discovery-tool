@@ -114,8 +114,8 @@ class LinuxCursorRulesExtractor(BaseCursorRulesExtractor):
                         )
                     elif _entry.is_file() and item.name == ".cursorrules":
                         # A home's own file is the user's, not a project's, one
-                        # in a tool's config dir is that tool's, and a link is
-                        # read only when it stays inside the home.
+                        # in another tool's config dir is that tool's, and a link
+                        # is read only when it stays inside the home.
                         if (should_process_file(item, root_path)
                                 and not is_user_level_tool_dir(item)
                                 and not is_user_scope_rules_file(item)

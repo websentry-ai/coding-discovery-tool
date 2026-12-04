@@ -209,9 +209,9 @@ class AProjectHoldingBothReportsEachFileOnce(unittest.TestCase):
 class AProjectUnderAHiddenDirectoryKeepsItsRules(unittest.TestCase):
     """``~/dev/.worktrees/app`` is a project, not a tool's config directory.
 
-    The marker route cannot tell the two apart and refuses both, so the project's
-    own ``.cursor`` directory is what says its parent is a project -- the same
-    route that read the file before this change.
+    A worktree kept under a dot-named directory, or a checkout a dotfile manager
+    keeps in ``~/.dotfiles``, is where real work lives. Only another tool's
+    config dir is refused, so these are read like any other project.
     """
 
     def test_the_legacy_file_is_reported(self):
@@ -227,6 +227,22 @@ class AProjectUnderAHiddenDirectoryKeepsItsRules(unittest.TestCase):
                               "a project under a hidden directory keeps its rules")
                 self.assertEqual(names.count(".cursorrules"), 1,
                                  "one route reads it, not both")
+
+    def test_a_standalone_file_is_reported_with_no_cursor_directory(self):
+        """The legacy-only and AGENTS.md-only repos this change exists to find,
+        in the layout the finding named."""
+        for label, drive in STANDALONE_AGENTS_EXTRACTORS:
+            with self.subTest(extractor=label), project_tree() as tmp:
+                root = Path(tmp)
+                plant(root, ".worktrees/app/AGENTS.md", "worktree body")
+                plant(root, ".worktrees/legacy/.cursorrules", "legacy body")
+
+                got = collected(drive, root)
+
+                self.assertEqual(["AGENTS.md"],
+                                 got.get(str(root / ".worktrees" / "app"), []))
+                self.assertEqual([".cursorrules"],
+                                 got.get(str(root / ".worktrees" / "legacy"), []))
 
     def test_an_ordinary_project_is_read_once(self):
         """The marker route owns this one, so the directory callback must not
@@ -454,33 +470,36 @@ class AToolsOwnConfigDirIsNotAProject(unittest.TestCase):
     Every agent keeps one in its own config dir, and the marker route reaches
     those as readily as a project's, so reporting them project-scope invents a
     project per installed tool -- and reports the Grok CLI's own global file a
-    second time, under a project root of ``~/.grok``.
+    second time, under a project root of ``~/.grok``. The line is the registry
+    of tool config dirs the rest of the walk already uses, so a dot-named
+    directory that is no tool's stays a project.
     """
 
-    def test_a_config_dirs_file_is_refused_in_any_home_layout(self):
+    def test_only_another_tools_config_dir_is_refused(self):
         for path, refused in (
             (Path.home() / ".codex" / "AGENTS.md", True),
             (Path.home() / ".claude" / "AGENTS.md", True),
             (Path("/home/someone/.grok/AGENTS.md"), True),
             (Path("C:/Users/someone/.codex/AGENTS.md"), True),
-            # root's home is not under a users dir, and an MDM scan runs as root
+            # an MDM scan runs as root, whose home is not under a users dir
             (Path("/root/.codex/AGENTS.md"), True),
             (Path("/root/repo/AGENTS.md"), False),
-            # deeper in a config dir: a plugin's or an extension's own file
+            # deeper in a config dir: a plugin's own bundled copy
             (Path("/root/.claude/plugins/marketplaces/repo/AGENTS.md"), True),
-            (Path("/root/.vscode-server/extensions/ext/AGENTS.md"), True),
             (Path.home() / ".claude/plugins/marketplaces/repo/AGENTS.md", True),
-            # the same, on a home this tool cannot recognise as one
+            # the same, on a home no layout here recognises as one
             (Path("/srv/home/alice/.codex/plugins/pkg/AGENTS.md"), True),
-            (Path("/export/home/alice/.vscode-server/extensions/e/AGENTS.md"), True),
-            # the rule a session started in the home loads: a project at the home
-            (Path("/root/AGENTS.md"), False),
-            # a home on another mount: the hidden dir is still a config dir
-            (Path("/srv/home/alice/.codex/AGENTS.md"), True),
-            (Path("/export/home/alice/.grok/AGENTS.md"), True),
+            (Path("/srv/home/alice/.grok/AGENTS.md"), True),
             (Path("/srv/home/alice/repo/AGENTS.md"), False),
-            (Path.home() / "AGENTS.md", False),             # the home as a project
-            (Path.home() / "repo" / "AGENTS.md", False),     # a real project
+            # a dot-named directory that is no tool's: a worktree, a dotfiles
+            # checkout. Refusing these dropped real projects whole.
+            (Path.home() / "dev/.worktrees/app/AGENTS.md", False),
+            (Path.home() / "dev/.worktrees/app/.cursorrules", False),
+            (Path.home() / ".dotfiles/repo/.cursorrules", False),
+            # the rule a session started in the home loads
+            (Path.home() / "AGENTS.md", False),
+            (Path("/root/AGENTS.md"), False),
+            (Path.home() / "repo" / "AGENTS.md", False),
             (Path.home() / "repo" / "svc" / "AGENTS.md", False),
         ):
             with self.subTest(path=str(path)):
@@ -488,15 +507,19 @@ class AToolsOwnConfigDirIsNotAProject(unittest.TestCase):
 
     def test_the_handler_refuses_a_real_one(self):
         """Planted and readable, so the refusal is the guard's and not the
-        file's absence. Any home-level hidden dir has the shape; this one is
-        named so it cannot collide with an installed tool's."""
+        file's absence."""
         self.assertTrue(AGENTS_HANDLER_CLASSES,
                         "this platform's CLI extractor is not covered")
-        config_dir = Path.home() / ".discovery-gate-fixture"
+        # A dir the registry names, planted only if the real tool has not.
+        config_dir = Path.home() / ".roo"
+        created = not config_dir.exists()
         config_dir.mkdir(exist_ok=True)
-        self.addCleanup(lambda: shutil.rmtree(config_dir, ignore_errors=True))
         agents = config_dir / "AGENTS.md"
+        if agents.exists():
+            self.skipTest("a real .roo/AGENTS.md is here; never clobber one")
         agents.write_text("a tool's own global rules")
+        self.addCleanup(lambda: shutil.rmtree(config_dir, ignore_errors=True)
+                        if created else agents.unlink())
 
         for label, cls, handler in AGENTS_HANDLER_CLASSES:
             with self.subTest(extractor=label):

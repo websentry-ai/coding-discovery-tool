@@ -18,7 +18,7 @@ from ...constants import MAX_SEARCH_DEPTH, scan_dir_entries
 from ...cursor_rules_helpers import (
     is_user_scope_rules_file,
     is_agents_md_file, extract_cursor_rules_from_dir, LEGACY_RULES_MARKERS,
-    legacy_rules_file_for_project_dir,
+    symlinked_legacy_rules_file,
 )
 from ...windows_extraction_helpers import (
     add_rule_to_project,
@@ -152,11 +152,9 @@ class WindowsCursorRulesExtractor(BaseCursorRulesExtractor):
         except (PermissionError, OSError):
             pass
 
-        # Collected here, not through the marker handler: this directory says
-        # its parent is a project, which that handler cannot know.
-        legacy = legacy_rules_file_for_project_dir(cursor_dir.parent)
-        if legacy is not None:
-            self._collect_rules_file(legacy, projects_by_root)
+        linked_legacy = symlinked_legacy_rules_file(cursor_dir.parent)
+        if linked_legacy is not None:
+            self._extract_legacy_rules_file(linked_legacy, projects_by_root)
 
     def _extract_legacy_rules_file(self, legacy_file: Path, projects_by_root: Dict[str, List[Dict]]) -> None:
         """One project's legacy ``.cursorrules``, found as a project-root marker.
@@ -166,18 +164,13 @@ class WindowsCursorRulesExtractor(BaseCursorRulesExtractor):
         has nothing else, so keying off the directory missed the project whole.
         """
         # A file directly in a home would invent a project rooted at the whole
-        # home, which the directory callback refuses too, and one inside a tool's
-        # config dir is that tool's. The CLI reads the home as a working
-        # directory and does collect that one.
+        # home, which the directory callback refuses too, and one in another
+        # tool's config dir is that tool's. The CLI does collect the home's own.
         if is_user_level_tool_dir(legacy_file) or is_user_scope_rules_file(legacy_file):
             return
 
-        self._collect_rules_file(legacy_file, projects_by_root)
-
-    def _collect_rules_file(self, rules_file: Path, projects_by_root: Dict[str, List[Dict]]) -> None:
-        """Read one project rules file and file it under its project root."""
         extract_and_add_rule(
-            rules_file, find_project_root, add_rule_to_project,
+            legacy_file, find_project_root, add_rule_to_project,
             projects_by_root, scope="project"
         )
 

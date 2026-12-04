@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
 from .agent_host_identity import grok_config_dir
+from .constants import traverses_other_tool_config_dir
 from .path_containment import _real, home_for_path, is_within, owned_boundary
 from .rule_read_helpers import extract_rule_file_contained
 
@@ -33,34 +34,30 @@ GROK_GLOBAL_RULES_FILENAME = "AGENTS.md"
 
 
 def is_user_scope_rules_file(rules_file: Path) -> bool:
-    """True when this project-root marker is a tool's own file, not a project's.
+    """True when this project-root marker is another tool's file, not a project's.
 
-    Every agent keeps its instructions in a hidden directory: ``~/.codex/AGENTS.md``
-    is Codex's global rules and ``~/.claude/plugins/<pkg>/AGENTS.md`` a plugin's
-    bundled copy, so a marker anywhere inside one belongs to that tool. Needs no
-    home layout, which is what makes it hold on a home sitting anywhere.
-
-    A file in a home itself is kept: it is the rule a session started there loads,
-    and the sibling extractors collect it the same way.
+    A rules file inside a tool's per-user config dir is that tool's:
+    ``~/.codex/AGENTS.md`` is Codex's global rules and
+    ``~/.claude/plugins/<pkg>/AGENTS.md`` a plugin's bundled copy. Asks the same
+    registry the rest of the walk asks, so a dot-named directory that is no
+    tool's -- ``~/dev/.worktrees/app``, a dotfiles checkout -- stays an ordinary
+    project, and no home layout has to be recognised for either answer.
     """
-    return any(part.startswith(".") for part in Path(rules_file).parts[:-1])
+    return traverses_other_tool_config_dir(Path(rules_file).parent)
 
-def legacy_rules_file_for_project_dir(project_root_path: Path) -> Optional[Path]:
-    """The project's ``.cursorrules`` where the marker route cannot reach it.
+def symlinked_legacy_rules_file(project_root_path: Path) -> Optional[Path]:
+    """The project's ``.cursorrules`` when it is a link inside the project.
 
-    A ``.cursor`` directory is evidence its parent is a project, which the marker
-    route has no way to know: it refuses a link, and refuses anything under a
-    hidden directory -- where a worktree (``~/dev/.worktrees/app``) or a dotfiles
-    checkout really lives. Only what that route refuses is read here, so a file
-    is never collected twice. A link is still read only within its own home: a
-    root scan reads every home, where a link out of one would report another
-    account's file as this project's rules.
+    The shared marker index judges the link itself, so a linked legacy file never
+    reaches the marker handler. A link to a rules file elsewhere in the same repo
+    or to one a dotfile manager keeps elsewhere in the same home is a real layout
+    and was reported before the marker route, so it still is -- but only within
+    that home: a root scan reads every home, where a link out of one would report
+    another account's file as this project's rules.
     """
     legacy = project_root_path / ".cursorrules"
     try:
-        if not legacy.is_file():
-            return None
-        if not legacy.is_symlink() and not is_user_scope_rules_file(legacy):
+        if not legacy.is_symlink():
             return None
     except OSError:
         return None

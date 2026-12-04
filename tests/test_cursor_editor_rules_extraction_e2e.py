@@ -13,6 +13,7 @@ against the shared index instead, where it is one rule on every platform.
 """
 
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -22,6 +23,9 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from scripts.coding_discovery_tools import project_dir_index
+from scripts.coding_discovery_tools.cursor_rules_helpers import (
+    is_user_scope_rules_file,
+)
 from scripts.coding_discovery_tools.macos.cursor.cursor_rules_extractor import (
     MacOSCursorRulesExtractor,
 )
@@ -103,6 +107,11 @@ HANDLER_CLASSES = {
     "win32": (("Windows", WindowsCursorRulesExtractor, "_extract_legacy_rules_file"),
               ("Windows CLI", WindowsCursorCliRulesExtractor, "_extract_project_rules_file")),
 }.get(sys.platform, ())
+
+#: The handlers that are dispatched ``AGENTS.md``: the CLI ones. The editors
+#: take the legacy name alone, so handing theirs an AGENTS.md would test a call
+#: they never receive.
+AGENTS_HANDLER_CLASSES = tuple(h for h in HANDLER_CLASSES if h[0].endswith("CLI"))
 
 POSIX_ONLY = unittest.skipIf(os.name == "nt", "creating a symlink on Windows needs privilege")
 
@@ -198,11 +207,12 @@ class AProjectHoldingBothReportsEachFileOnce(unittest.TestCase):
 
 
 class ASymlinkedLegacyFileIsStillCollected(unittest.TestCase):
-    """``.cursorrules`` kept as a link to a rules file elsewhere in the repo.
+    """``.cursorrules`` kept as a link to a rules file elsewhere.
 
-    The shared marker index judges the link itself and so never dispatches one,
-    which is what a link out of the tree deserves. A link within the project is a
-    real layout, and the project's own directory callback reads it.
+    The shared marker index judges the link itself and so never dispatches one;
+    the project's own directory callback reads it. Within the home -- the repo, or
+    wherever a dotfile manager keeps it -- is a real layout; out of the home is
+    another account's file, which a root scan must not report as this project's.
     """
 
     @POSIX_ONLY
@@ -222,20 +232,39 @@ class ASymlinkedLegacyFileIsStillCollected(unittest.TestCase):
                                  "the directory callback is the only route that reads it")
 
     @POSIX_ONLY
-    def test_a_link_out_of_the_project_is_refused(self):
-        """A root scan reads every home, so a link planted in one project would
-        otherwise report another account's file as that project's rules."""
+    def test_a_link_kept_outside_the_project_is_collected(self):
+        """The dotfile-manager layout: the repo holds the link, the real file
+        lives with the user's other dotfiles."""
         for label, drive in ALL_EXTRACTORS:
             with self.subTest(extractor=label), project_tree() as tmp:
                 root = Path(tmp)
-                plant(root, "elsewhere/secret.txt", "another account's file")
+                plant(root, "dotfiles/cursorrules", "shared across repos")
                 plant(root, "repo/.cursor/rules/house.mdc")
-                (root / "repo" / ".cursorrules").symlink_to(root / "elsewhere" / "secret.txt")
+                (root / "repo" / ".cursorrules").symlink_to(root / "dotfiles" / "cursorrules")
 
                 names = collected(drive, root).get(str(root / "repo"), [])
 
-                self.assertNotIn(".cursorrules", names,
-                                 "a link out of the project was followed")
+                self.assertIn(".cursorrules", names,
+                              "a link to the user's own file is in use")
+
+    @POSIX_ONLY
+    def test_a_link_out_of_the_home_is_refused(self):
+        """A root scan reads every home, so a link planted in one project would
+        otherwise report another account's file as that project's rules."""
+        with tempfile.TemporaryDirectory() as outside:   # not under any home
+            secret = Path(outside) / "secret.txt"
+            secret.write_text("another account's file")
+
+            for label, drive in ALL_EXTRACTORS:
+                with self.subTest(extractor=label), project_tree() as tmp:
+                    root = Path(tmp)
+                    plant(root, "repo/.cursor/rules/house.mdc")
+                    (root / "repo" / ".cursorrules").symlink_to(secret)
+
+                    names = collected(drive, root).get(str(root / "repo"), [])
+
+                    self.assertNotIn(".cursorrules", names,
+                                     "a link out of the home was followed")
 
 
 class ACaseVariantFollowsTheFilesystem(unittest.TestCase):
@@ -307,13 +336,14 @@ class AUserLevelAgentsMdIsNotAProject(unittest.TestCase):
     """
 
     def test_nothing_is_reported_for_it(self):
-        self.assertTrue(HANDLER_CLASSES, "this platform's extractors are not covered")
+        self.assertTrue(AGENTS_HANDLER_CLASSES,
+                        "this platform's CLI extractor is not covered")
         agents = Path.home() / "AGENTS.md"
         if not agents.exists():   # never clobber a real one
             agents.write_text("user level body")
             self.addCleanup(agents.unlink)
 
-        for label, cls, handler in HANDLER_CLASSES:
+        for label, cls, handler in AGENTS_HANDLER_CLASSES:
             with self.subTest(extractor=label):
                 projects = {}
                 getattr(cls(), handler)(agents, projects)
@@ -347,6 +377,48 @@ class AUserLevelLegacyFileIsNotAProject(unittest.TestCase):
                     projects, {},
                     "a home-level legacy file is not a project's rules file",
                 )
+
+
+class AToolsOwnConfigDirIsNotAProject(unittest.TestCase):
+    """``~/.codex/AGENTS.md`` is Codex's global rules file.
+
+    Every agent keeps one in its own config dir, and the marker route reaches
+    those as readily as a project's, so reporting them project-scope invents a
+    project per installed tool -- and reports the Grok CLI's own global file a
+    second time, under a project root of ``~/.grok``.
+    """
+
+    def test_the_shape_is_refused_wherever_a_home_is_laid_out_canonically(self):
+        for path, refused in (
+            (Path.home() / ".codex" / "AGENTS.md", True),
+            (Path.home() / ".claude" / "AGENTS.md", True),
+            (Path("/home/someone/.grok/AGENTS.md"), True),
+            (Path("C:/Users/someone/.codex/AGENTS.md"), True),
+            (Path.home() / "AGENTS.md", True),              # the user's own
+            (Path.home() / "repo" / "AGENTS.md", False),     # a real project
+            (Path.home() / "repo" / "svc" / "AGENTS.md", False),
+        ):
+            with self.subTest(path=str(path)):
+                self.assertIs(is_user_scope_rules_file(path), refused)
+
+    def test_the_handler_refuses_a_real_one(self):
+        """Planted and readable, so the refusal is the guard's and not the
+        file's absence. Any home-level hidden dir has the shape; this one is
+        named so it cannot collide with an installed tool's."""
+        self.assertTrue(AGENTS_HANDLER_CLASSES,
+                        "this platform's CLI extractor is not covered")
+        config_dir = Path.home() / ".discovery-gate-fixture"
+        config_dir.mkdir(exist_ok=True)
+        self.addCleanup(lambda: shutil.rmtree(config_dir, ignore_errors=True))
+        agents = config_dir / "AGENTS.md"
+        agents.write_text("a tool's own global rules")
+
+        for label, cls, handler in AGENTS_HANDLER_CLASSES:
+            with self.subTest(extractor=label):
+                projects = {}
+                getattr(cls(), handler)(agents, projects)
+                self.assertEqual(projects, {},
+                                 "a tool's own config dir is not a project")
 
 
 class TheLinuxEditorCollectsItsCursorDirectory(unittest.TestCase):

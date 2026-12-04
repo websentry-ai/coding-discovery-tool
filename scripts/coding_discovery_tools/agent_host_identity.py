@@ -107,9 +107,13 @@ def _grok_install_boundaries(
     built from: a user can point their own ``~/.grok`` at another user's, and a
     root scan would otherwise credit that install, and its version, to whoever
     planted the link. An explicit relocation is a deliberate act and is taken as
-    given.
+    given -- for the account that set it, as in :func:`grok_config_dir`: the
+    variable describes this process, so a privileged scan would otherwise credit
+    every home it walks with the scanner's own relocation.
     """
-    env = os.environ if environ is None else environ
+    if environ is None:
+        environ = os.environ if _is_own_passwd_home(Path(user_home)) else {}
+    env = environ
     roots = []
     default = owned_boundary(user_home, Path(user_home) / ".grok")
     if default is not None:

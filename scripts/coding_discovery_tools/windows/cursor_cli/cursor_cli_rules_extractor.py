@@ -19,7 +19,7 @@ from ...windows_extraction_helpers import (
     walk_for_tool_directories,
     is_running_as_admin,
 )
-from ...cursor_rules_helpers import PROJECT_RULES_MARKERS, symlinked_legacy_rules_file
+from ...cursor_rules_helpers import PROJECT_RULES_MARKERS, is_user_scope_rules_file, symlinked_legacy_rules_file
 
 logger = logging.getLogger(__name__)
 
@@ -131,10 +131,9 @@ class WindowsCursorCliRulesExtractor(BaseCursorCliRulesExtractor):
         no ``.cursor/`` directory beside them, so keying off that directory
         missed such a project whole.
         """
-        # A file sitting directly in a home is the user's own, not a project's:
-        # reporting it project-scope would invent a project rooted at the whole
-        # home.
-        if is_user_level_tool_dir(rules_file):
+        # A file in a home, or in a home-level hidden dir, is not a project's:
+        # ``~/.codex/AGENTS.md`` is Codex's global rules.
+        if is_user_scope_rules_file(rules_file):
             return
 
         rule_info = extract_single_rule_file(rules_file, scope="project")

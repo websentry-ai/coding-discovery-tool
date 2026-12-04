@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
 from .agent_host_identity import grok_config_dir
+from .mcp_extraction_helpers import is_home_dotdir_descendant
 from .path_containment import _real, is_within
 from .rule_read_helpers import extract_rule_file_contained
 
@@ -32,14 +33,38 @@ PROJECT_RULES_MARKERS = LEGACY_RULES_MARKERS | AGENTS_MD_MARKERS
 GROK_GLOBAL_RULES_FILENAME = "AGENTS.md"
 
 
+def is_user_scope_rules_file(rules_file: Path) -> bool:
+    """True when this project-root marker is not a project's file at all.
+
+    Two shapes, each of which would otherwise invent a project that does not
+    exist: a file directly in a home, which is the user's own, and one inside a
+    home-level hidden directory, which is some tool's own config --
+    ``~/.codex/AGENTS.md`` is Codex's global rules, not a Cursor project's. Only
+    the macOS walk prunes the second, so the handler all three platforms share
+    has to.
+    """
+    parts = Path(rules_file).parts
+    directly_in_a_home = len(parts) == 4 and parts[1] in ("Users", "home")
+    return directly_in_a_home or is_home_dotdir_descendant(rules_file)
+
+
+def _owning_home(path: Path) -> Optional[Path]:
+    """The home ``path`` sits under, on the canonical layouts above, or None."""
+    parts = Path(path).parts
+    if len(parts) >= 4 and parts[1] in ("Users", "home"):
+        return Path(*parts[:3])
+    return None
+
+
 def symlinked_legacy_rules_file(project_root_path: Path) -> Optional[Path]:
     """The project's ``.cursorrules`` when it is a link inside the project.
 
     The shared marker index judges the link itself, so a linked legacy file never
     reaches the marker handler. A link to a rules file elsewhere in the same repo
-    is a real layout and was reported before the marker route, so it still is --
-    but only within the project: a root scan reads every home, where a link out
-    of the tree would report another account's file as this project's rules.
+    or to one a dotfile manager keeps elsewhere in the same home is a real layout
+    and was reported before the marker route, so it still is -- but only within
+    that home: a root scan reads every home, where a link out of one would report
+    another account's file as this project's rules.
     """
     legacy = project_root_path / ".cursorrules"
     try:
@@ -53,16 +78,19 @@ def symlinked_legacy_rules_file(project_root_path: Path) -> Optional[Path]:
 def legacy_rules_file_is_readable(legacy_file: Path) -> bool:
     """True when this ``.cursorrules`` may be read for the project it sits in.
 
-    A plain file always. A link only when it resolves inside that project: a root
-    scan reads every home, so a link planted in one would otherwise report
-    another account's file as this project's rules.
+    A plain file always. A link only when it resolves inside the home that owns
+    the project: a dotfile manager keeps the real file outside the repo, which is
+    a real layout, while a root scan reads every home, where a link out of the
+    home would report another account's file as this project's rules. Off a
+    canonical layout there is no home to bound it to, so the project is.
     """
     try:
         if not legacy_file.is_file():
             return False
         if not legacy_file.is_symlink():
             return True
-        return is_within(legacy_file, _real(legacy_file.parent))
+        boundary = _owning_home(legacy_file) or legacy_file.parent
+        return is_within(legacy_file, _real(boundary))
     except OSError:
         return False
 

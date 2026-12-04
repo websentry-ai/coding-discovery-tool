@@ -259,13 +259,17 @@ class AScanOfYourOwnHomeHonoursYourEnvironment(unittest.TestCase):
     def test_a_relocated_grok_home_is_still_recognised_on_a_self_scan(self):
         from unittest.mock import patch as _patch
         import scripts.coding_discovery_tools.user_tool_detector as utd
+        import scripts.coding_discovery_tools.agent_host_identity as ahi
 
         elsewhere = self.home / "somewhere-else"
         host = _executable(elsewhere / "downloads" / "agent-host-1.0.82-linux-x64")
         for name in ("cursor-agent", "agent", "grok"):
             _link(self.home / ".local" / "bin" / name, host)
 
+        # The home is a fixture, so both gates on "is this my own home" have to
+        # be told so: the detector's, and the one the install roots read.
         with _patch.object(utd, "_is_scanning_users_own_home", return_value=True), \
+             _patch.object(ahi, "_is_own_passwd_home", return_value=True), \
              _patch.dict(os.environ, {"GROK_HOME": str(elsewhere)}):
             self.assertIsNone(_detect_cursor_cli(StubCursorCliDetector(), self.home))
             row = _detect_grok_cli(StubGrokCliDetector(), self.home)
@@ -274,6 +278,37 @@ class AScanOfYourOwnHomeHonoursYourEnvironment(unittest.TestCase):
 
 
 @unittest.skipIf(os.name == "nt", "builds POSIX symlink layouts")
+class ARelocationBelongsToTheAccountThatSetIt(unittest.TestCase):
+    """``$GROK_HOME`` describes the process, so a privileged scan walking every
+    home must not credit them all with the scanner's own relocation -- the
+    config dir reads it the same way."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        root = Path(self._tmp.name)
+        self.mine = root / "mine"
+        self.theirs = root / "theirs"
+        for home in (self.mine, self.theirs):
+            home.mkdir(parents=True)
+        self.addCleanup(self._tmp.cleanup)
+        self.relocated = self.mine / "grok-elsewhere"
+        self.host = _executable(self.relocated / "bin" / "agent-host")
+
+    def _product(self, home, own: bool):
+        from unittest.mock import patch as _patch
+        import scripts.coding_discovery_tools.agent_host_identity as ahi
+        with _patch.object(ahi, "_is_own_passwd_home", side_effect=lambda h: own), \
+             _patch.dict(os.environ, {"GROK_HOME": str(self.relocated)}):
+            return ahi.agent_command_product(self.host, home)
+
+    def test_the_account_that_set_it_gets_its_product(self):
+        self.assertEqual(self._product(self.mine, own=True), "grok")
+
+    def test_another_home_does_not_inherit_it(self):
+        self.assertIsNone(self._product(self.theirs, own=False),
+                          "the scanner's relocation was credited to another user")
+
+
 class ASwitchedInstallNeverLeavesTheInventory(unittest.TestCase):
     """Suppressing the Cursor row and reporting no Grok row would lose the device.
 

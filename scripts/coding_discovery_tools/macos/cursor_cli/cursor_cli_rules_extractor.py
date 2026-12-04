@@ -23,7 +23,12 @@ from ...macos_extraction_helpers import (
     is_running_as_root,
     scan_user_directories,
 )
-from ...cursor_rules_helpers import PROJECT_RULES_MARKERS, is_user_scope_rules_file, symlinked_legacy_rules_file
+from ...cursor_rules_helpers import (
+    PROJECT_RULES_MARKERS,
+    add_marker_rules_file,
+    is_user_scope_rules_file,
+    symlinked_legacy_rules_file,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -134,8 +139,6 @@ class MacOSCursorCliRulesExtractor(BaseCursorCliRulesExtractor):
         if is_user_scope_rules_file(rules_file):
             return
 
-        rule_info = extract_single_rule_file(rules_file, find_cursor_project_root, scope="project")
-        if rule_info:
-            project_root = rule_info.get('project_root')
-            if project_root:
-                add_rule_to_project(rule_info, project_root, projects_by_root)
+        add_marker_rules_file(rules_file, find_cursor_project_root,
+                              add_rule_to_project, projects_by_root,
+                              extract_single_rule_file)

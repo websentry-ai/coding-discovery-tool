@@ -62,6 +62,35 @@ def symlinked_legacy_rules_file(project_root_path: Path) -> Optional[Path]:
         return None
     return legacy if legacy_rules_file_is_readable(legacy) else None
 
+def add_marker_rules_file(
+    rules_file: Path,
+    find_root_func,
+    add_func,
+    projects_by_root: Dict[str, List[Dict]],
+    plain_read,
+) -> None:
+    """Read a marker the index dispatched and file it under its project root.
+
+    Read through a descriptor, as the index's other marker route already does:
+    the index judges a path and the handler reads it, so a path swapped for a
+    link in between would otherwise be followed, and a privileged scan would
+    report one account's file as another's project rules.
+
+    A marker from the index is never a link -- the index refuses those -- so
+    refusing one here costs nothing. The directory route hands this the link it
+    vetted itself, which keeps ``plain_read``, the platform's own reader.
+    """
+    if rules_file.is_symlink():
+        rule_info = plain_read(rules_file, find_root_func, scope="project")
+    else:
+        rule_info = extract_rule_file_contained(rules_file, find_root_func, scope="project")
+    if not rule_info:
+        return
+    project_root = rule_info.get("project_root")
+    if project_root:
+        add_func(rule_info, project_root, projects_by_root)
+
+
 def legacy_rules_file_is_readable(legacy_file: Path) -> bool:
     """True when this ``.cursorrules`` may be read for the project it sits in.
 

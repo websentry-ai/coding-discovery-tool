@@ -528,6 +528,41 @@ class AHomeLevelLegacyFileIsAProjectAtTheHome(unittest.TestCase):
                 )
 
 
+class AMarkerSwappedAfterTheIndexCheckedItIsNotRead(unittest.TestCase):
+    """The index judges a path, then the handler reads it.
+
+    A marker replaced by a link in between would be followed, and a privileged
+    scan would report another account's file as this project's rules. Driven by
+    telling the handler the path is no link -- what the index saw -- while on
+    disk it already is one, which is the window itself.
+    """
+
+    @POSIX_ONLY
+    def test_the_swapped_link_is_refused(self):
+        self.assertTrue(HANDLER_CLASSES, "this platform's extractors are not covered")
+        with tempfile.TemporaryDirectory() as elsewhere:
+            secret = Path(elsewhere) / "secret.txt"
+            secret.write_text("another account's file")
+
+            for label, cls, handler in HANDLER_CLASSES:
+                with self.subTest(extractor=label), project_tree() as tmp:
+                    repo = Path(tmp) / "repo"
+                    repo.mkdir()
+                    marker = repo / ".cursorrules"
+                    marker.symlink_to(secret)
+
+                    projects = {}
+                    with mock.patch.object(Path, "is_symlink", return_value=False):
+                        getattr(cls(), handler)(marker, projects)
+
+                    bodies = [r.get("content") for rules in projects.values()
+                              for r in rules]
+                    self.assertNotIn(
+                        "another account's file", bodies,
+                        "the read followed a link the index never approved",
+                    )
+
+
 class AToolsOwnConfigDirIsNotAProject(unittest.TestCase):
     """``~/.codex/AGENTS.md`` is Codex's global rules file.
 

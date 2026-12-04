@@ -291,6 +291,28 @@ class ACaseVariantFollowsTheFilesystem(unittest.TestCase):
                     legacy = [n for n in names if n.lower() == ".cursorrules"]
                     self.assertEqual(len(legacy), 1, f"collected {legacy}")
 
+    @unittest.skipIf(sys.version_info < (3, 12), "glob gained case_sensitive in 3.12")
+    def test_the_direct_walk_folds_without_the_filesystems_help(self):
+        """The route with no index to key -- a scan rooted at a home globs the
+        marker name. From 3.12 a literal name is matched by reading the
+        directory, which is what ``case_sensitive=True`` forces here on any
+        filesystem, so the name is globbed as a pattern instead.
+        """
+        with project_tree() as tmp:
+            root = Path(tmp)
+            plant(root, "repo/.CursorRules")
+            with mock.patch.object(project_dir_index, "_FOLD_MARKER_CASE", True):
+                pattern = project_dir_index.marker_glob_pattern(".cursorrules")
+
+            self.assertEqual(
+                [p.name for p in root.rglob(pattern, case_sensitive=True)],
+                [".CursorRules"],
+            )
+            self.assertEqual(
+                list(root.rglob(".cursorrules", case_sensitive=True)), [],
+                "the literal name is what stopped matching",
+            )
+
     def test_a_case_sensitive_filesystem_matches_the_name_exactly(self):
         """Asserted on the index itself: the extractors reach it through routes
         that differ per platform, while the marker rule is one rule.
@@ -400,6 +422,10 @@ class AToolsOwnConfigDirIsNotAProject(unittest.TestCase):
             (Path.home() / ".claude" / "AGENTS.md", True),
             (Path("/home/someone/.grok/AGENTS.md"), True),
             (Path("C:/Users/someone/.codex/AGENTS.md"), True),
+            # root's home is not under a users dir, and an MDM scan runs as root
+            (Path("/root/AGENTS.md"), True),
+            (Path("/root/.codex/AGENTS.md"), True),
+            (Path("/root/repo/AGENTS.md"), False),
             (Path.home() / "AGENTS.md", True),              # the user's own
             (Path.home() / "repo" / "AGENTS.md", False),     # a real project
             (Path.home() / "repo" / "svc" / "AGENTS.md", False),

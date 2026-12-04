@@ -309,6 +309,7 @@ class ARelocationBelongsToTheAccountThatSetIt(unittest.TestCase):
                           "the scanner's relocation was credited to another user")
 
 
+@unittest.skipIf(os.name == "nt", "builds POSIX symlink layouts")
 class ASwitchedInstallNeverLeavesTheInventory(unittest.TestCase):
     """Suppressing the Cursor row and reporting no Grok row would lose the device.
 

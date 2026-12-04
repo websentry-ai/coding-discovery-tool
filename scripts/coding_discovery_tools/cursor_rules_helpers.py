@@ -44,13 +44,22 @@ def is_user_scope_rules_file(rules_file: Path) -> bool:
     has to.
     """
     parts = Path(rules_file).parts
+    if len(parts) >= 3 and parts[1] == "root":
+        # The root account's home is the one that is not under a users dir, and
+        # an MDM scan runs as root.
+        return len(parts) == 3 or parts[2].startswith(".")
     directly_in_a_home = len(parts) == 4 and parts[1] in ("Users", "home")
     return directly_in_a_home or is_home_dotdir_descendant(rules_file)
 
 
 def _owning_home(path: Path) -> Optional[Path]:
-    """The home ``path`` sits under, on the canonical layouts above, or None."""
+    """The home ``path`` sits under, on the canonical layouts above, or None.
+
+    ``/root`` included: it is a home that is not under a users dir.
+    """
     parts = Path(path).parts
+    if len(parts) >= 3 and parts[1] == "root":
+        return Path(*parts[:2])
     if len(parts) >= 4 and parts[1] in ("Users", "home"):
         return Path(*parts[:3])
     return None

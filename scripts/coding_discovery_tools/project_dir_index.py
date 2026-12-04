@@ -61,6 +61,21 @@ def _marker_key(name: str) -> str:
 _MARKER_KEYS = frozenset(_marker_key(name) for name in INDEXED_FILE_MARKERS)
 
 
+def marker_glob_pattern(name: str) -> str:
+    """``name`` as a glob that matches it the way :func:`_marker_key` compares it.
+
+    From Python 3.12 ``Path.glob`` matches a literal name by reading the
+    directory, where it used to build the path and test it -- which folded on a
+    folding filesystem. A character class per letter restores that for the
+    direct-walk route, which has no index to key.
+    """
+    if _FOLD_MARKER_CASE or name.lower() in _ALWAYS_FOLDED_KEYS:
+        return "".join(
+            "[%s%s]" % (c.lower(), c.upper()) if c.isalpha() else c for c in name
+        )
+    return name
+
+
 def _is_dispatchable(path: Path) -> bool:
     """True if ``path`` still resolves to a real directory. ``stat`` follows, so a
     stowed tool folder passes; containment is ``_within_scan_root``'s job."""

@@ -275,6 +275,40 @@ class AProjectsOwnRulesDirectoryIsCollected(unittest.TestCase):
                              "the read followed a link out of the project")
 
 
+class _AlienOwner(object):
+    """A stat result whose uid belongs to nobody in the tree under test."""
+
+    def __init__(self, st):
+        self._st = st
+
+    def __getattr__(self, name):
+        return getattr(self._st, name)
+
+    @property
+    def st_uid(self):
+        return self._st.st_uid + 1
+
+
+class AnAdminPushedGlobalRuleIsRead(unittest.TestCase):
+    """Org rules arrive in a home owned by root, as the Cursor reader's do."""
+
+    def test_the_owner_match_is_not_asked_of_the_global_rules(self):
+        with fake_home() as tmp:
+            home = Path(tmp)
+            plant(home, ".grok/AGENTS.md", "the admin's agents file")
+            plant(home, ".grok/rules/org.md", "the admin's org rule")
+
+            real_fstat = os.fstat
+            with mock.patch("os.fstat", lambda fd: _AlienOwner(real_fstat(fd))):
+                projects = collect_grok_global_rules([home])
+
+            bodies = [r["content"] for p in projects for r in p["rules"]]
+            self.assertIn("the admin's agents file", bodies,
+                          "the owner match dropped an admin-pushed AGENTS.md")
+            self.assertIn("the admin's org rule", bodies,
+                          "the owner match dropped an admin-pushed rules file")
+
+
 class TheRulesWalkSharesTheMcpWalksIndex(unittest.TestCase):
     """Both walks look for the same ``.grok`` directories over the same tree.
 

@@ -12,6 +12,7 @@ layout rather than on the behaviour under test; the rule they share is asserted
 against the shared index instead, where it is one rule on every platform.
 """
 
+import contextlib
 import os
 import shutil
 import sys
@@ -22,6 +23,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+from scripts.coding_discovery_tools import cursor_rules_helpers
 from scripts.coding_discovery_tools import project_dir_index
 from scripts.coding_discovery_tools.cursor_rules_helpers import (
     is_user_scope_rules_file,
@@ -696,6 +698,30 @@ class TheLinuxEditorCollectsItsCursorDirectory(unittest.TestCase):
         self.assertIn("house.mdc", self._collected("project"))
 
 
+@contextlib.contextmanager
+def _homes_are(*trees: Path):
+    """Make each given tree its own home, for the duration of the block.
+
+    The link boundary is the home that owns a rules file, and a fixture cannot
+    plant two real homes without root -- so the rule is tested by telling the
+    boundary which trees are homes, not by weakening what it checks.
+
+    Matched on the path as written, as the real one is: resolving it first would
+    read a link's target as the home that owns the link.
+    """
+    roots = [str(t) for t in trees]
+
+    def home_for_path(path):
+        text = str(path)
+        for tree in roots:
+            if text == tree or text.startswith(tree + os.sep):
+                return tree
+        return None
+
+    with mock.patch.object(cursor_rules_helpers, "home_for_path", home_for_path):
+        yield
+
+
 class _AlienOwner(object):
     """A stat result whose uid belongs to nobody in the tree under test."""
 
@@ -720,22 +746,66 @@ class ACursorDirectoryRuleIsReadInsideItsBoundary(unittest.TestCase):
     """
 
     @POSIX_ONLY
-    def test_a_project_rule_that_links_out_of_the_project_is_refused(self):
+    def test_a_project_rule_that_links_out_of_the_home_is_refused(self):
+        """The threat a privileged scan carries: one account's file read as
+        another's rules. Each tree is made its own home, because two real ones
+        cannot be planted without root."""
         for label, drive in ALL_EXTRACTORS:
             with self.subTest(extractor=label), project_tree() as tmp, \
                     project_tree() as elsewhere:
-                root = Path(tmp)
-                secret = plant(Path(elsewhere), "victim.mdc", "another account's file")
+                root, other = Path(tmp), Path(elsewhere)
+                secret = plant(other, "victim.mdc", "another account's file")
                 plant(root, "repo/.cursor/rules/house.mdc", "the project's own rule")
-                link = root / "repo/.cursor/rules/stolen.mdc"
-                link.symlink_to(secret)
+                (root / "repo/.cursor/rules/stolen.mdc").symlink_to(secret)
                 projects = {}
-                drive(root, projects)
+                with _homes_are(root, other):
+                    drive(root, projects)
                 bodies = [r["content"] for v in projects.values() for r in v]
                 self.assertIn("the project's own rule", bodies,
                               "the project's own rule is still read")
                 self.assertNotIn("another account's file", bodies,
-                                 "the read followed a link out of the project")
+                                 "the read followed a link out of the home")
+
+    @POSIX_ONLY
+    def test_a_rule_shared_from_above_the_package_root_is_read(self):
+        """A monorepo keeps one rule file above each package and links to it.
+
+        The link stays in the account's own tree, so nothing a root scan is
+        guarding against happens -- and the legacy file reaches the identical
+        target, so refusing this one would be two limits for one threat.
+        """
+        for label, drive in ALL_EXTRACTORS:
+            with self.subTest(extractor=label), project_tree() as tmp:
+                root = Path(tmp)
+                shared = plant(root, "repo/shared/team.mdc", "the shared team rule")
+                (root / "repo/packages/app/.cursor/rules").mkdir(parents=True)
+                (root / "repo/packages/app/.cursor/rules/team.mdc").symlink_to(shared)
+                projects = {}
+                with _homes_are(root):
+                    drive(root, projects)
+                bodies = [r["content"] for v in projects.values() for r in v]
+                self.assertIn("the shared team rule", bodies,
+                              "a rule shared above the package root was dropped")
+
+    @POSIX_ONLY
+    def test_a_user_rule_an_admin_pushed_is_read(self):
+        """Org rules land in a home owned by root; the owner match dropped them
+        while the link boundary already stopped what it guards against."""
+        for label, mod, cls in (
+                ("Linux", linux_editor_mod, linux_editor_mod.LinuxCursorRulesExtractor),
+                ("Linux CLI", linux_cli_mod, linux_cli_mod.LinuxCursorCliRulesExtractor)):
+            with self.subTest(extractor=label), project_tree() as tmp:
+                home = Path(tmp)
+                plant(home, ".cursor/rules/org.mdc", "the admin's org rule")
+                projects = {}
+                real_fstat = os.fstat
+                with mock.patch.object(mod, "get_linux_user_homes", return_value=[home]), \
+                        mock.patch("os.fstat",
+                                   lambda fd: _AlienOwner(real_fstat(fd))):
+                    cls()._extract_user_level_rules(projects)
+                bodies = [r["content"] for v in projects.values() for r in v]
+                self.assertIn("the admin's org rule", bodies,
+                              "the owner match dropped an admin-pushed rule")
 
     @POSIX_ONLY
     def test_a_shared_rules_directory_inside_the_project_is_read(self):

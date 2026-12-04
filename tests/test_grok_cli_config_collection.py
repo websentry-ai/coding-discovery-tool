@@ -460,6 +460,23 @@ class TheNativeConfigIsMergedOnTopOfCursors(unittest.TestCase):
         result = d._process_single_tool_raw({"name": "Grok CLI", "version": "2.0.7"})
         self.assertEqual({"from_cursor"}, self._server_names(result))
 
+    def test_the_native_server_wins_a_name_shared_with_cursors(self):
+        """The vendor resolves a name conflict in favour of its own config root,
+        so reporting Cursor's command would name a server that never runs."""
+        d = self._discovery({"projects": [{"path": "/c", "mcpServers": [
+            {"name": "github", "command": "grok-native"}]}]})
+        d._process_tool_with_rules_and_mcp = lambda *a, **k: {
+            "/c": {"path": "/c", "mcpServers": [
+                {"name": "github", "command": "from-cursor"}],
+                "rules": [], "skills": []}
+        }
+        result = d._process_single_tool_raw({"name": "Grok CLI", "version": "2.0.7"})
+
+        commands = [s.get("command") for project in result.get("projects", [])
+                    for s in project.get("mcpServers", [])]
+        self.assertEqual(["grok-native"], commands,
+                         "the native server lost the name conflict")
+
     def test_an_os_with_no_native_extractor_still_reports_the_cursor_half(self):
         d = self._discovery(self.NATIVE)
         d._grok_cli_mcp_extractor = None

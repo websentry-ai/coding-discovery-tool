@@ -1533,6 +1533,9 @@ class AIToolsDetector:
         The CLI reads both config roots at once, so this adds to the compat half
         rather than replacing it. A device that never changed a default has no
         native config at all, which is the common case and not a failure.
+
+        Where one server name is in both roots the native one is reported: that
+        is the precedence the vendor documents, and the compat server never runs.
         """
         if not self._grok_cli_mcp_extractor:
             logger.warning(f"  ⚠ {GROK_CLI_TOOL_NAME} MCP extractor not available for this OS")
@@ -1553,7 +1556,10 @@ class AIToolsDetector:
             return
 
         logger.info(f"  ✓ Found {len(native['projects'])} own-config MCP project(s)")
-        self._merge_mcp_configs_into_projects(native["projects"], projects_dict)
+        # The vendor resolves a name conflict in favour of its own config root,
+        # so the native server is the one the CLI runs and the one to report.
+        self._merge_mcp_configs_into_projects(native["projects"], projects_dict,
+                                              incoming_wins=True)
         log_mcp_details(projects_dict, GROK_CLI_TOOL_NAME)
 
     def _merge_grok_cli_native_rules(self, projects_dict: Dict[str, Dict]) -> None:
@@ -1927,7 +1933,8 @@ class AIToolsDetector:
     def _merge_mcp_configs_into_projects(
         self,
         mcp_projects: List[Dict],
-        projects_dict: Dict[str, Dict]
+        projects_dict: Dict[str, Dict],
+        incoming_wins: bool = False
     ) -> None:
         """
         Merge MCP configs into projects dictionary.
@@ -1935,6 +1942,11 @@ class AIToolsDetector:
         Args:
             mcp_projects: List of MCP project configs
             projects_dict: Dictionary mapping project paths to project configs
+            incoming_wins: On a server-name conflict, keep the incoming server
+                rather than the one already there. For a tool that reads several
+                config roots at once and resolves a conflict in favour of the
+                later-merged one, so the inventory reports the config the tool
+                actually runs.
         """
         total_mcp_servers = 0
         merged_count = 0
@@ -1949,8 +1961,10 @@ class AIToolsDetector:
             if project_path in projects_dict:
                 # Merge (union) MCP config into existing project so a second
                 # source for the same path can't overwrite the first's servers.
-                projects_dict[project_path]["mcpServers"] = self._union_mcp_servers(
-                    projects_dict[project_path].get("mcpServers", []), mcp_servers
+                kept = projects_dict[project_path].get("mcpServers", [])
+                projects_dict[project_path]["mcpServers"] = (
+                    self._union_mcp_servers(mcp_servers, kept) if incoming_wins
+                    else self._union_mcp_servers(kept, mcp_servers)
                 )
                 merged_count += 1
                 logger.info(f"  Merged MCP config into existing project: {project_path} ({num_servers} MCP servers)")

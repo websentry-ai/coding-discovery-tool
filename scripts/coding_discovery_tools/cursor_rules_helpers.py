@@ -70,15 +70,20 @@ def symlinked_legacy_rules_file(project_root_path: Path) -> Optional[Path]:
         return None
     return legacy if legacy_rules_file_is_readable(legacy) else None
 
-def legacy_link_boundary(legacy_file: Path) -> Path:
-    """How far out of its project a vetted ``.cursorrules`` link may point.
+def rules_link_boundary(rules_file: Path, fallback: Path) -> Path:
+    """How far out of its project a vetted rules link may point.
 
-    The home that owns the project, or the project itself where no canonical
-    layout names one. One definition, so the check and the read that follows it
-    cannot disagree about how far the link may reach.
+    The home that owns the file, so a link that stays in one account's tree is
+    read: a dotfile manager keeps a rule outside the config dir, and a repo
+    shares one above a package root. A link out of one home into another is
+    still refused, which is the threat a root scan carries. ``fallback`` bounds
+    a file no canonical layout names a home for.
+
+    One definition for every rules route, so they cannot disagree about how far
+    a link may reach.
     """
-    home = home_for_path(legacy_file)
-    return Path(home) if home is not None else legacy_file.parent
+    home = home_for_path(rules_file)
+    return Path(home) if home is not None else fallback
 
 
 def add_marker_rules_file(
@@ -107,7 +112,8 @@ def add_marker_rules_file(
     """
     rule_info = extract_rule_file_contained(
         rules_file, find_root_func, scope="project",
-        link_boundary=legacy_link_boundary(rules_file) if vetted_link else None,
+        link_boundary=(rules_link_boundary(rules_file, rules_file.parent)
+                       if vetted_link else None),
         check_owner=False,
     )
     if not rule_info:
@@ -137,7 +143,8 @@ def legacy_rules_file_is_readable(legacy_file: Path) -> bool:
             return False
         if not legacy_file.is_symlink():
             return True
-        return is_within(legacy_file, _real(legacy_link_boundary(legacy_file)))
+        return is_within(legacy_file,
+                         _real(rules_link_boundary(legacy_file, legacy_file.parent)))
     except OSError:
         return False
 
@@ -191,19 +198,24 @@ def add_contained_rule(
     inside the boundary is read: a dotfile manager keeps a global rule outside
     the config dir, and a shared rules directory is an ordinary repo layout.
 
-    The owner match is asked only of a user's own global rules, where a foreign
-    owner is a real signal. Against a project directory it would drop the rules
-    of a repo deployed under root while stopping nothing.
+    The owner match is not asked, as on the marker route: an admin pushes org
+    rules into a home owned by root, and dropping them stops nothing a link
+    boundary does not already stop.
 
-    ``project_root_str`` is both that boundary and the row's key, and defaults
-    to the file's own project root.
+    ``project_root_str`` is the row's key, and defaults to the file's own
+    project root.
     """
     root = project_root_str if project_root_str is not None else find_root_func(rule_file)
     if not root:
         return
+    # Bounded by the home that owns the file, the same limit the marker route
+    # takes. A user-scope read is already bounded by the home the caller
+    # enumerated, which states that limit more precisely than the path can.
+    boundary = (Path(root) if scope == "user"
+                else rules_link_boundary(rule_file, Path(root)))
     rule_info = extract_rule_file_contained(
         rule_file, find_root_func, scope=scope,
-        link_boundary=Path(root), check_owner=scope == "user",
+        link_boundary=boundary, check_owner=False,
     )
     if rule_info:
         add_func(rule_info, str(root), projects_by_root)
@@ -298,7 +310,8 @@ def _grok_global_rules_file(config_dir: Path, home: Path, boundary: Path) -> Lis
     except OSError:
         return []
     rule_info = extract_rule_file_contained(
-        rules_file, lambda _f, root=home: root, scope="user", user_home=boundary
+        rules_file, lambda _f, root=home: root, scope="user",
+        user_home=boundary, check_owner=False,
     )
     return [rule_info] if rule_info else []
 
@@ -314,6 +327,10 @@ def collect_grok_rules_dir(
     The vendor loads each file whatever its name and does not descend, so
     neither the ``.cursor`` reader's name filter nor a recursive walk applies.
     Read in name order, which is the order the CLI loads them in.
+
+    The owner match is not asked, as on every other rules route: an admin pushes
+    org rules into a home owned by root, and the boundary already stops the link
+    out of it that a root scan would otherwise follow.
     """
     collected: List[Dict] = []
     try:
@@ -325,7 +342,7 @@ def collect_grok_rules_dir(
     for md_file in names:
         rule_info = extract_rule_file_contained(
             md_file, lambda _f, root=project_root: root, scope=scope,
-            link_boundary=boundary, check_owner=scope == "user",
+            link_boundary=boundary, check_owner=False,
         )
         if rule_info:
             collected.append(rule_info)

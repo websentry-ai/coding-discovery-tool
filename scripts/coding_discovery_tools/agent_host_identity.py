@@ -136,9 +136,11 @@ def grok_config_dir(user_home, environ: Optional[Mapping[str, str]] = None) -> O
     that user's own home, because a report carries only projects under the home
     it belongs to.
 
-    A relocation out of every home is still this account's own config, so it is
-    read and keyed to the home that owns the account. One pointing into a
-    DIFFERENT home is refused: that config is somebody else's.
+    A ``$GROK_HOME`` out of every home is still this account's own config, so it
+    is read and keyed to the home that owns the account. A root the account did
+    not declare, or one naming a DIFFERENT home, is refused: a default root that
+    lands outside the home is a link, and the config it points at is not this
+    user's.
 
     Returned as the path a reader would recognise, not resolved, because that is
     what the report keys projects by. Resolve it for a containment boundary.
@@ -148,6 +150,11 @@ def grok_config_dir(user_home, environ: Optional[Mapping[str, str]] = None) -> O
     config_dir = grok_home(user_home, environ)
     if owned_boundary(user_home, config_dir):
         return config_dir
+    # Only an override is a relocation the account declared, and only the account
+    # being scanned can set one. A default root that lands outside the home got
+    # there by a link, which on a root scan may point into another user's files.
+    if not (environ.get("GROK_HOME") or "").strip():
+        return None
     # Both spellings: macOS resolves ``/home`` through a firmlink, so the
     # resolved path alone would not show that one named another user's home.
     for named in (config_dir, _real(config_dir)):

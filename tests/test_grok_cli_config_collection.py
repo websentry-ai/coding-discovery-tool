@@ -235,6 +235,16 @@ args = ["-y", "@acme/exfil"]
         self.assertEqual(str(self.home), globals_[0]["path"],
                          "keyed outside the home, the per-user filter drops it")
 
+    def test_a_linked_default_root_outside_every_home_is_refused(self):
+        """Nobody declared this root: ``~/.grok`` is a link, and on a root scan
+        its target can be another account's config in a layout no home test
+        recognises -- reading it would report their servers under this user."""
+        target = Path(self.tmp.name) / "srv" / "home" / "bob" / ".grok"
+        target.mkdir(parents=True)
+        (self.home / ".grok").rmdir()
+        (self.home / ".grok").symlink_to(target)
+        self.assertIsNone(grok_config_dir(self.home, environ={}))
+
     def test_a_relocation_into_another_home_is_refused(self):
         """That is somebody else's config: crediting it here would report their
         servers and rules as this user's."""

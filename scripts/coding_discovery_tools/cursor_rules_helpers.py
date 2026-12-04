@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
 from .agent_host_identity import grok_config_dir
-from .mcp_extraction_helpers import is_home_dotdir_descendant
 from .path_containment import _real, home_for_path, is_within, owned_boundary
 from .rule_read_helpers import extract_rule_file_contained
 
@@ -36,29 +35,23 @@ GROK_GLOBAL_RULES_FILENAME = "AGENTS.md"
 def is_user_scope_rules_file(rules_file: Path) -> bool:
     """True when this project-root marker is not a project's file at all.
 
-    Two shapes, each of which would otherwise invent a project that does not
-    exist: a file directly in a home, which is the user's own, and one inside a
-    hidden directory, which is some tool's own config -- ``~/.codex/AGENTS.md``
-    is Codex's global rules, not a Cursor project's. Only the macOS walk prunes
-    the second, so the handler all three platforms share has to.
+    Two layouts are the user's own rather than a project's: a file directly in a
+    home, and one anywhere inside a hidden directory under that home, which is
+    some tool's own config -- ``~/.codex/AGENTS.md`` is Codex's global rules and
+    ``~/.claude/plugins/<pkg>/AGENTS.md`` a plugin's, neither a project's.
 
-    A file sitting directly in a home laid out some other way (``/srv/home/<u>``)
-    is still taken for a project rooted at that home: there is nothing in the
-    path to tell a home from a project, and every guard in this codebase draws
-    that line at the canonical layouts.
+    A file in a home laid out some other way (``/srv/home/<u>``) is still taken
+    for a project rooted there: nothing in a path tells a home from a directory.
     """
     path = Path(rules_file)
-    # Inside a hidden directory: somebody's config dir whatever the home layout,
-    # which is the shape that does not depend on recognising the home at all.
-    # The second check catches the same thing further down a canonical home.
-    if path.parent.name.startswith(".") or is_home_dotdir_descendant(path):
+    if path.parent.name.startswith("."):
         return True
-    # Directly in a home. ``/root`` is one, and an MDM scan runs as root.
-    parts = path.parts
-    if len(parts) >= 3 and parts[1] == "root":
-        return len(parts) == 3
-    return len(parts) == 4 and parts[1] in ("Users", "home")
-
+    home = home_for_path(path)
+    if home is None:
+        return False
+    inside = path.relative_to(home).parts
+    # Directly in the home, or below one of its hidden directories.
+    return len(inside) == 1 or any(part.startswith(".") for part in inside[:-1])
 
 def symlinked_legacy_rules_file(project_root_path: Path) -> Optional[Path]:
     """The project's ``.cursorrules`` when it is a link inside the project.

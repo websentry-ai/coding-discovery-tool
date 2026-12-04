@@ -426,6 +426,10 @@ class AToolsOwnConfigDirIsNotAProject(unittest.TestCase):
             (Path("/root/AGENTS.md"), True),
             (Path("/root/.codex/AGENTS.md"), True),
             (Path("/root/repo/AGENTS.md"), False),
+            # deeper in a config dir: a plugin's or an extension's own file
+            (Path("/root/.claude/plugins/marketplaces/repo/AGENTS.md"), True),
+            (Path("/root/.vscode-server/extensions/ext/AGENTS.md"), True),
+            (Path.home() / ".claude/plugins/marketplaces/repo/AGENTS.md", True),
             # a home on another mount: the hidden dir is still a config dir
             (Path("/srv/home/alice/.codex/AGENTS.md"), True),
             (Path("/export/home/alice/.grok/AGENTS.md"), True),

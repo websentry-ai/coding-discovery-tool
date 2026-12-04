@@ -155,9 +155,11 @@ class WindowsCursorRulesExtractor(BaseCursorRulesExtractor):
 
         linked_legacy = symlinked_legacy_rules_file(cursor_dir.parent)
         if linked_legacy is not None:
-            self._extract_legacy_rules_file(linked_legacy, projects_by_root)
+            self._extract_legacy_rules_file(linked_legacy, projects_by_root,
+                                            vetted_link=True)
 
-    def _extract_legacy_rules_file(self, legacy_file: Path, projects_by_root: Dict[str, List[Dict]]) -> None:
+    def _extract_legacy_rules_file(self, legacy_file: Path, projects_by_root: Dict[str, List[Dict]],
+                                   vetted_link: bool = False) -> None:
         """One project's legacy ``.cursorrules``, found as a project-root marker.
 
         Matched as a file in its own right, not beside a ``.cursor/`` directory:
@@ -172,7 +174,7 @@ class WindowsCursorRulesExtractor(BaseCursorRulesExtractor):
 
         add_marker_rules_file(legacy_file, find_project_root,
                               add_rule_to_project, projects_by_root,
-                              extract_single_rule_file)
+                              vetted_link=vetted_link)
 
     def _walk_for_agents_md(
         self,

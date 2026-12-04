@@ -216,18 +216,24 @@ def extract_rule_file_contained(
     find_project_root_func: Callable[[Path], Optional[Path]],
     scope: str = "project",
     user_home: Optional[Path] = None,
+    link_boundary: Optional[Path] = None,
 ) -> Optional[Dict]:
     """``extract_single_rule_file`` shape, read through ``read_rule_file_contained``.
 
     Project-scope files are read strictly (no symlink, single link, owned by the
     project root). ``scope="user"`` files (the user's own global config) may be a
     symlink from a dotfile manager, but must resolve inside ``user_home`` and be
-    owned by that user. ``.json``/``.jsonc`` content passes through
-    ``redact_secret_values``. Returns None when the read is refused.
+    owned by that user. ``link_boundary`` is that same allowance for a file the
+    caller has already decided may be a link, while it stays a project's: the
+    link is followed and the opened descriptor contained to that boundary.
+    ``.json``/``.jsonc`` content passes through ``redact_secret_values``.
+    Returns None when the read is refused.
     """
     try:
         project_root = find_project_root_func(rule_file)
-        if scope == "user" and user_home is not None:
+        if link_boundary is not None:
+            contained = read_rule_file_contained(rule_file, link_boundary, allow_symlink=True)
+        elif scope == "user" and user_home is not None:
             contained = read_rule_file_contained(rule_file, user_home, allow_symlink=True)
         else:
             contained = read_rule_file_contained(rule_file, project_root, allow_symlink=False)

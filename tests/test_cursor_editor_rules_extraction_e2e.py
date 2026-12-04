@@ -532,13 +532,14 @@ class AMarkerSwappedAfterTheIndexCheckedItIsNotRead(unittest.TestCase):
     """The index judges a path, then the handler reads it.
 
     A marker replaced by a link in between would be followed, and a privileged
-    scan would report another account's file as this project's rules. Driven by
-    telling the handler the path is no link -- what the index saw -- while on
-    disk it already is one, which is the window itself.
+    scan would report another account's file as this project's rules. The
+    handler does not re-ask the file whether it is a link -- that is the index's
+    own check and open to the same swap -- so the dispatched read refuses one
+    outright, whatever the path has become by the time it is opened.
     """
 
     @POSIX_ONLY
-    def test_the_swapped_link_is_refused(self):
+    def test_a_dispatched_marker_that_is_a_link_is_refused(self):
         self.assertTrue(HANDLER_CLASSES, "this platform's extractors are not covered")
         with tempfile.TemporaryDirectory() as elsewhere:
             secret = Path(elsewhere) / "secret.txt"
@@ -552,14 +553,49 @@ class AMarkerSwappedAfterTheIndexCheckedItIsNotRead(unittest.TestCase):
                     marker.symlink_to(secret)
 
                     projects = {}
-                    with mock.patch.object(Path, "is_symlink", return_value=False):
-                        getattr(cls(), handler)(marker, projects)
+                    getattr(cls(), handler)(marker, projects)
 
-                    bodies = [r.get("content") for rules in projects.values()
-                              for r in rules]
                     self.assertNotIn(
-                        "another account's file", bodies,
-                        "the read followed a link the index never approved",
+                        "another account's file",
+                        [r.get("content") for rules in projects.values() for r in rules],
+                        "the dispatched read followed a link",
+                    )
+
+    @POSIX_ONLY
+    def test_a_vetted_link_is_still_read_but_only_into_its_boundary(self):
+        """The directory route's own link: read when it stays in the home that
+        owns the project, refused when it reaches past it, and both decided on
+        the opened descriptor rather than on the path."""
+        self.assertTrue(HANDLER_CLASSES, "this platform's extractors are not covered")
+        with tempfile.TemporaryDirectory() as elsewhere:
+            outside = Path(elsewhere) / "secret.txt"
+            outside.write_text("another account's file")
+
+            for label, cls, handler in HANDLER_CLASSES:
+                with self.subTest(extractor=label), project_tree() as tmp:
+                    repo = Path(tmp) / "repo"
+                    (repo / "shared").mkdir(parents=True)
+                    inside = repo / "shared" / "rules.md"
+                    inside.write_text("house rules")
+
+                    kept = repo / ".cursorrules"
+                    kept.symlink_to(inside)
+                    projects = {}
+                    getattr(cls(), handler)(kept, projects, vetted_link=True)
+                    self.assertIn(
+                        "house rules",
+                        [r.get("content") for rules in projects.values() for r in rules],
+                        "a link the directory route vetted must still be read",
+                    )
+
+                    kept.unlink()
+                    kept.symlink_to(outside)
+                    projects = {}
+                    getattr(cls(), handler)(kept, projects, vetted_link=True)
+                    self.assertNotIn(
+                        "another account's file",
+                        [r.get("content") for rules in projects.values() for r in rules],
+                        "a vetted link still may not reach out of its boundary",
                     )
 
 

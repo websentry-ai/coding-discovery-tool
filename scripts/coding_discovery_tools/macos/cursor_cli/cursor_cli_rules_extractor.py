@@ -125,9 +125,11 @@ class MacOSCursorCliRulesExtractor(BaseCursorCliRulesExtractor):
 
         linked_legacy = symlinked_legacy_rules_file(cursor_dir.parent)
         if linked_legacy is not None:
-            self._extract_project_rules_file(linked_legacy, projects_by_root)
+            self._extract_project_rules_file(linked_legacy, projects_by_root,
+                                             vetted_link=True)
 
-    def _extract_project_rules_file(self, rules_file: Path, projects_by_root: Dict[str, List[Dict]]) -> None:
+    def _extract_project_rules_file(self, rules_file: Path, projects_by_root: Dict[str, List[Dict]],
+                                    vetted_link: bool = False) -> None:
         """One project's rules file, found as a project-root marker.
 
         ``.cursorrules`` and ``AGENTS.md`` are each read at a project root with
@@ -141,4 +143,4 @@ class MacOSCursorCliRulesExtractor(BaseCursorCliRulesExtractor):
 
         add_marker_rules_file(rules_file, find_cursor_project_root,
                               add_rule_to_project, projects_by_root,
-                              extract_single_rule_file)
+                              vetted_link=vetted_link)

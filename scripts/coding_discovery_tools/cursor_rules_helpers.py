@@ -62,12 +62,23 @@ def symlinked_legacy_rules_file(project_root_path: Path) -> Optional[Path]:
         return None
     return legacy if legacy_rules_file_is_readable(legacy) else None
 
+def legacy_link_boundary(legacy_file: Path) -> Path:
+    """How far out of its project a vetted ``.cursorrules`` link may point.
+
+    The home that owns the project, or the project itself where no canonical
+    layout names one. One definition, so the check and the read that follows it
+    cannot disagree about how far the link may reach.
+    """
+    home = home_for_path(legacy_file)
+    return Path(home) if home is not None else legacy_file.parent
+
+
 def add_marker_rules_file(
     rules_file: Path,
     find_root_func,
     add_func,
     projects_by_root: Dict[str, List[Dict]],
-    plain_read,
+    vetted_link: bool = False,
 ) -> None:
     """Read a marker the index dispatched and file it under its project root.
 
@@ -76,14 +87,16 @@ def add_marker_rules_file(
     link in between would otherwise be followed, and a privileged scan would
     report one account's file as another's project rules.
 
-    A marker from the index is never a link -- the index refuses those -- so
-    refusing one here costs nothing. The directory route hands this the link it
-    vetted itself, which keeps ``plain_read``, the platform's own reader.
+    Whether a link is allowed is the caller's answer, not the file's. The index
+    never dispatches one, so its markers are read with links refused; asking the
+    file would just repeat the index's own check, open to the same swap. The
+    directory route sets ``vetted_link``, and even then the link is followed
+    only into the boundary it was vetted against, enforced on the descriptor.
     """
-    if rules_file.is_symlink():
-        rule_info = plain_read(rules_file, find_root_func, scope="project")
-    else:
-        rule_info = extract_rule_file_contained(rules_file, find_root_func, scope="project")
+    rule_info = extract_rule_file_contained(
+        rules_file, find_root_func, scope="project",
+        link_boundary=legacy_link_boundary(rules_file) if vetted_link else None,
+    )
     if not rule_info:
         return
     project_root = rule_info.get("project_root")
@@ -111,9 +124,7 @@ def legacy_rules_file_is_readable(legacy_file: Path) -> bool:
             return False
         if not legacy_file.is_symlink():
             return True
-        home = home_for_path(legacy_file)
-        boundary = Path(home) if home is not None else legacy_file.parent
-        return is_within(legacy_file, _real(boundary))
+        return is_within(legacy_file, _real(legacy_link_boundary(legacy_file)))
     except OSError:
         return False
 

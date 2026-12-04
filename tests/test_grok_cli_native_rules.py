@@ -70,6 +70,8 @@ class ARelocatedConfigRootIsStillThisUsers(unittest.TestCase):
     owns the account, since a report carries only projects under that home.
     """
 
+    @unittest.skipIf(os.name == "nt", "Windows temp sits inside a home, so no real "
+                                      "directory there is outside every home")
     def test_the_rules_file_is_read_from_the_relocated_root(self):
         import scripts.coding_discovery_tools.agent_host_identity as ahi
         with fake_home() as tmp, tempfile.TemporaryDirectory() as moved:

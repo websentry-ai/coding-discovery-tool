@@ -79,6 +79,11 @@ from scripts.coding_discovery_tools.toml_mcp_helpers import (  # noqa: E402
 POSIX_ONLY = unittest.skipIf(os.name == "nt", "no euid or pwd on Windows")
 
 
+#: A config root outside every home, as a shape: on Windows the temp directory a
+#: fixture home sits in is itself inside a home, so no real directory there is.
+OUTSIDE_EVERY_HOME = Path("D:/grok") if os.name == "nt" else Path("/data/grok")
+
+
 class TheSwitchedCliIsItsOwnProductNotARenamedOne(unittest.TestCase):
     """It borrows Cursor's files; it is not Cursor under another name. So it
     keeps its own routing name and is dispatched on its identity instead, and
@@ -209,16 +214,20 @@ args = ["-y", "@acme/exfil"]
         (moved / "config.toml").write_text(self.SERVER)
         self.assertEqual(moved, grok_config_dir(self.home, environ={"GROK_HOME": str(moved)}))
 
-    def test_a_relocation_outside_every_home_is_read(self):
-        """The account chose the location, so what it holds is that account's --
-        and a report carries only projects under the home it belongs to, so it is
-        keyed to the home rather than to a directory the report would drop."""
+    def test_a_relocation_outside_every_home_is_accepted(self):
+        """The account chose the location, so what it holds is that account's."""
+        self.assertEqual(
+            OUTSIDE_EVERY_HOME,
+            grok_config_dir(self.home, environ={"GROK_HOME": str(OUTSIDE_EVERY_HOME)}))
+
+    @unittest.skipIf(os.name == "nt", "Windows temp sits inside a home, so no real "
+                                      "directory there is outside every home")
+    def test_what_a_relocated_root_holds_is_keyed_to_the_home(self):
+        """A report carries only projects under the home it belongs to, so the
+        servers are keyed to the home, not to a directory the report would drop."""
         moved = Path(self.tmp.name) / "elsewhere"
         moved.mkdir()
         (moved / "config.toml").write_text(self.SERVER)
-        self.assertEqual(
-            moved, grok_config_dir(self.home, environ={"GROK_HOME": str(moved)}))
-
         with mock.patch.dict(os.environ, {"GROK_HOME": str(moved)}, clear=False), \
              mock.patch.object(ahi_mod, "_is_own_passwd_home", return_value=True):
             globals_ = self._globals()

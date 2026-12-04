@@ -119,10 +119,11 @@ class ADispatchedGrokCliReachesTheCursorCliExtractors(unittest.TestCase):
             {"path": "~/.cursor/cli-config.json", "content": {}}
         ]
         d.extract_all_cursor_cli_rules = mock.Mock(name="rules_func")
-        # Present and empty-handed: the real __init__ always sets it, and the
+        # Present and empty-handed: the real __init__ always sets both, and the
         # dispatch must not reach for an attribute that may be None on an OS
         # with no extractor.
         d._grok_cli_mcp_extractor = None
+        d._grok_cli_rules_extractor = None
         return d
 
     def _dispatch(self, tool_name):
@@ -391,6 +392,8 @@ class TheNativeConfigIsMergedOnTopOfCursors(unittest.TestCase):
         d.extract_all_cursor_cli_rules = mock.Mock()
         d._grok_cli_mcp_extractor = mock.Mock()
         d._grok_cli_mcp_extractor.extract_mcp_config.return_value = native
+        d._grok_cli_rules_extractor = mock.Mock()
+        d._grok_cli_rules_extractor.extract_all_grok_cli_rules.return_value = []
         d._process_tool_with_rules_and_mcp = lambda *a, **k: {
             "/c": {"path": "/c", "mcpServers": [{"name": "from_cursor"}],
                    "rules": [], "skills": []}

@@ -113,6 +113,7 @@ try:
         CursorCliSettingsExtractorFactory,
         CursorCliMCPConfigExtractorFactory,
         GrokCliMCPConfigExtractorFactory,
+        GrokCliRulesExtractorFactory,
         CursorCliRulesExtractorFactory,
         CursorSkillsExtractorFactory,
         ClineSkillsExtractorFactory,
@@ -882,6 +883,7 @@ class AIToolsDetector:
             # The Grok CLI's own config, which the Cursor CLI extractors above do
             # not cover. Both run for it: it reads both roots at once.
             self._grok_cli_mcp_extractor = GrokCliMCPConfigExtractorFactory.create(self.system)
+            self._grok_cli_rules_extractor = GrokCliRulesExtractorFactory.create(self.system)
         except ValueError as e:
             logger.error(f"Failed to initialize detectors: {e}")
             raise
@@ -1577,6 +1579,33 @@ class AIToolsDetector:
             return
 
         logger.info(f"  ✓ Found {len(rules_projects)} own-config rules file(s)")
+        self._merge_rules_into_projects(rules_projects, projects_dict)
+
+    def _merge_grok_cli_native_project_rules(self, projects_dict: Dict[str, Dict]) -> None:
+        """Add ``<project>/.grok/rules/*.md`` to a report built from Cursor's files.
+
+        Its own rules directory, which the Cursor extractors never look in. The
+        walk is served by the index the native MCP walk already builds.
+        """
+        if not self._grok_cli_rules_extractor:
+            logger.warning(f"  ⚠ {GROK_CLI_TOOL_NAME} rules extractor not available for this OS")
+            return
+
+        logger.info(f"  Extracting {GROK_CLI_TOOL_NAME} project rules from its own directory...")
+        try:
+            rules_projects = self._grok_cli_rules_extractor.extract_all_grok_cli_rules()
+        except Exception as e:
+            logger.error(f"Error extracting {GROK_CLI_TOOL_NAME} project rules: {e}", exc_info=True)
+            report_to_sentry(
+                e, {"phase": "extract", "tool_name": GROK_CLI_TOOL_NAME}, level="warning"
+            )
+            return
+
+        if not rules_projects:
+            logger.info(f"  ℹ No {GROK_CLI_TOOL_NAME} project rules directories")
+            return
+
+        logger.info(f"  ✓ Found {len(rules_projects)} own-directory rules project(s)")
         self._merge_rules_into_projects(rules_projects, projects_dict)
 
     def _merge_desktop_surface_claudeai_connectors(self, projects_dict: Dict[str, Dict]) -> None:
@@ -3794,6 +3823,7 @@ class AIToolsDetector:
             )
             self._merge_grok_cli_native_mcp(projects_dict)
             self._merge_grok_cli_native_rules(projects_dict)
+            self._merge_grok_cli_native_project_rules(projects_dict)
 
         elif tool_name.lower() == "cursor cli":
             projects_dict = self._process_tool_with_rules_and_mcp(

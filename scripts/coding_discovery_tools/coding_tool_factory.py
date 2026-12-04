@@ -1452,6 +1452,32 @@ class CodexRulesExtractorFactory:
             return None
 
 
+class GrokCliRulesExtractorFactory:
+    """Factory for creating OS-specific Grok CLI rules extractors.
+
+    This reads the CLI's own ``<project>/.grok/rules/`` files. The Cursor
+    directories it also reads come from the Cursor CLI extractors, and its
+    global rules are collected beside its global ``AGENTS.md``.
+    """
+
+    @staticmethod
+    def create(os_name: Optional[str] = None):
+        if os_name is None:
+            os_name = platform.system()
+
+        if os_name == "Darwin":
+            from .macos.grok_cli.rules_extractor import MacOSGrokCliRulesExtractor
+            return MacOSGrokCliRulesExtractor()
+        elif os_name == "Windows":
+            from .windows.grok_cli.rules_extractor import WindowsGrokCliRulesExtractor
+            return WindowsGrokCliRulesExtractor()
+        elif os_name == "Linux":
+            from .linux.grok_cli.rules_extractor import LinuxGrokCliRulesExtractor
+            return LinuxGrokCliRulesExtractor()
+        else:
+            return None
+
+
 class GrokCliMCPConfigExtractorFactory:
     """Factory for creating OS-specific Grok CLI MCP config extractors."""
 

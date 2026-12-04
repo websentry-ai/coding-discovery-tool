@@ -5,6 +5,11 @@ extractors collect, and its own, which they never look at. Its project rules
 arrive with the Cursor-family markers; this global one is the half that needs
 its own read, and without it a device whose instructions live there is reported
 as having none.
+
+Its rules **directories** are the other half. The vendor documents
+``$GROK_HOME/rules/`` and ``<project>/.grok/rules/`` as always scanned -- unlike
+the Cursor directories, which a compatibility setting can turn off -- and loads
+every ``*.md`` inside one whatever its name.
 """
 
 import os
@@ -17,7 +22,16 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from scripts.coding_discovery_tools import ai_tools_discovery as discovery_mod
-from scripts.coding_discovery_tools.cursor_rules_helpers import collect_grok_global_rules
+from scripts.coding_discovery_tools import project_dir_index
+from scripts.coding_discovery_tools.cursor_rules_helpers import (
+    collect_grok_global_rules,
+    collect_grok_project_rules,
+)
+from scripts.coding_discovery_tools.mcp_extraction_helpers import (
+    _MCP_PROJECT_SKIP_ID,
+    is_home_dotdir_descendant,
+)
+from scripts.coding_discovery_tools.project_dir_index import dispatch_matches
 
 
 def fake_home():
@@ -156,6 +170,119 @@ class TheGlobalRulesFileReachesTheReport(unittest.TestCase):
                 sorted(r["file_name"] for r in projects[str(home)]["rules"]),
                 [".cursorrules", "AGENTS.md"],
             )
+
+
+def plant(root: Path, rel: str, body: str) -> Path:
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body)
+    return path
+
+
+def project_rules(home: Path, own_dir=None):
+    """One real run of the project-rules walk over ``home``."""
+    project_dir_index.clear_cache()
+    return collect_grok_project_rules(
+        home, lambda _p: False, is_home_dotdir_descendant,
+        dispatch_matches, _MCP_PROJECT_SKIP_ID, own_dir,
+    )
+
+
+class TheOwnRulesDirectoryIsCollected(unittest.TestCase):
+    """``<grok home>/rules/*.md``, which no Cursor extractor looks in."""
+
+    def test_every_markdown_file_is_read_whatever_its_name(self):
+        with fake_home() as tmp:
+            home = Path(tmp)
+            plant(home, ".grok/rules/zzz-style.md", "rule Z")
+            plant(home, ".grok/rules/aaa-tone.md", "rule A")
+
+            with mock.patch("scripts.coding_discovery_tools.cursor_rules_helpers"
+                            ".grok_config_dir", lambda h: Path(h) / ".grok"):
+                projects = collect_grok_global_rules([home])
+
+            names = [r["file_name"] for p in projects for r in p["rules"]]
+            self.assertEqual(names, ["aaa-tone.md", "zzz-style.md"],
+                             "every name is a rule, in the order the CLI loads them")
+
+    def test_a_file_that_is_not_markdown_is_not_a_rule(self):
+        with fake_home() as tmp:
+            home = Path(tmp)
+            plant(home, ".grok/rules/notes.txt", "not a rule")
+
+            with mock.patch("scripts.coding_discovery_tools.cursor_rules_helpers"
+                            ".grok_config_dir", lambda h: Path(h) / ".grok"):
+                projects = collect_grok_global_rules([home])
+
+            self.assertEqual(projects, [])
+
+    def test_a_home_with_both_reports_the_agents_file_and_the_directory(self):
+        with fake_home() as tmp:
+            home = Path(tmp)
+            plant_global(home, "the global agents file")
+            plant(home, ".grok/rules/house.md", "a directory rule")
+
+            with mock.patch("scripts.coding_discovery_tools.cursor_rules_helpers"
+                            ".grok_config_dir", lambda h: Path(h) / ".grok"):
+                projects = collect_grok_global_rules([home])
+
+            names = sorted(r["file_name"] for p in projects for r in p["rules"])
+            self.assertEqual(names, ["AGENTS.md", "house.md"])
+            self.assertEqual({p["project_root"] for p in projects}, {str(home)},
+                             "both belong to the home that owns them")
+
+
+class AProjectsOwnRulesDirectoryIsCollected(unittest.TestCase):
+    """``<project>/.grok/rules/*.md``, keyed to the project that holds it."""
+
+    def test_it_is_reported_against_the_project(self):
+        with fake_home() as tmp:
+            home = Path(tmp)
+            plant(home, "repo/.grok/rules/house.md", "the project's rule")
+
+            found = project_rules(home)
+
+            self.assertEqual(
+                {k: [r["file_name"] for r in v] for k, v in found.items()},
+                {str(home / "repo"): ["house.md"]})
+
+    def test_the_config_root_the_global_pass_read_is_not_reported_twice(self):
+        with fake_home() as tmp:
+            home = Path(tmp)
+            plant(home, ".grok/rules/house.md", "a home rule")
+
+            self.assertEqual(project_rules(home, home / ".grok"), {},
+                             "the global pass owns this directory")
+            self.assertIn(str(home), project_rules(home),
+                          "and without the exclusion the walk does reach it")
+
+    @unittest.skipIf(os.name == "nt", "creating a symlink on Windows needs privilege")
+    def test_a_rule_linked_out_of_the_project_is_refused(self):
+        with fake_home() as tmp, fake_home() as elsewhere:
+            home = Path(tmp)
+            secret = plant(Path(elsewhere), "victim.md", "another account's file")
+            plant(home, "repo/.grok/rules/house.md", "the project's rule")
+            (home / "repo/.grok/rules/stolen.md").symlink_to(secret)
+
+            found = project_rules(home)
+
+            bodies = [r["content"] for v in found.values() for r in v]
+            self.assertIn("the project's rule", bodies)
+            self.assertNotIn("another account's file", bodies,
+                             "the read followed a link out of the project")
+
+
+class TheProjectRulesReachTheReport(unittest.TestCase):
+    """Source-level for the same reason as the class below."""
+
+    def test_the_grok_branch_merges_them(self):
+        import inspect
+        wired = (
+            "self._merge_grok_cli_native_rules(projects_dict)\n"
+            "            self._merge_grok_cli_native_project_rules(projects_dict)"
+        ) in inspect.getsource(discovery_mod)
+        self.assertTrue(wired, "the branch reads its own global rules but not its "
+                               "own rules directories")
 
 
 class TheGrokBranchRunsBothOwnConfigReads(unittest.TestCase):

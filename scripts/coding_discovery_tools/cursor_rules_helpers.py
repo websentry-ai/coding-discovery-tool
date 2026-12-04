@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
 from .agent_host_identity import grok_config_dir
+from .toml_mcp_helpers import GROK_DIR_NAME
 from .constants import traverses_other_tool_config_dir
 from .path_containment import _real, home_for_path, is_within, owned_boundary
 from .rule_read_helpers import extract_rule_file_contained
@@ -31,6 +32,11 @@ PROJECT_RULES_MARKERS = LEGACY_RULES_MARKERS | AGENTS_MD_MARKERS
 #: The Grok CLI's own global rules file, beside its ``config.toml`` in the config
 #: root the Cursor extractors never read.
 GROK_GLOBAL_RULES_FILENAME = "AGENTS.md"
+
+#: The Grok CLI's own rules directory, under its config root and under a
+#: project's ``.grok``. The vendor documents both as always scanned -- unlike the
+#: Cursor directories it reads, which a compatibility setting can turn off.
+GROK_RULES_DIR_NAME = "rules"
 
 
 def is_user_scope_rules_file(rules_file: Path) -> bool:
@@ -251,11 +257,13 @@ def extract_cursor_rules_from_dir(
 
 
 def collect_grok_global_rules(user_homes: Iterable[Path]) -> List[Dict]:
-    """Each given user's own ``<grok home>/AGENTS.md``, de-duplicated by path.
+    """Each given user's own global rules, de-duplicated by config root.
 
-    The vendor documents it as the global rules file, read in every project the
-    CLI runs in, so it is reported against the home that owns it. A user who
-    never wrote one has none, which is the common case and not a failure.
+    Two files the vendor documents as read in every project the CLI runs in, so
+    both are reported against the home that owns them: ``AGENTS.md`` in the
+    config root, and every ``*.md`` in the ``rules/`` directory beside it. Each
+    is read on its own -- a user may keep either, both or neither, and neither
+    is a failure. Two homes resolving to one config root are reported once.
     """
     projects: List[Dict] = []
     seen = set()
@@ -263,23 +271,99 @@ def collect_grok_global_rules(user_homes: Iterable[Path]) -> List[Dict]:
         config_dir = grok_config_dir(user_home)
         if config_dir is None:
             continue
-        rules_file = config_dir / GROK_GLOBAL_RULES_FILENAME
-        try:
-            if not rules_file.is_file():
-                continue
-        except OSError:
-            continue
-        key = _real(rules_file)
+        key = _real(config_dir)
         if key in seen:
             continue
         seen.add(key)
         home = Path(user_home)
-        # Bounded by the root the file sits in: a relocated root is outside the
-        # home, so bounding to the home would refuse the file it points at.
+        # Bounded by the root the files sit in: a relocated root is outside the
+        # home, so bounding to the home would refuse what it points at.
         boundary = home if owned_boundary(home, config_dir) else Path(config_dir)
+        rules = _grok_global_rules_file(config_dir, home, boundary)
+        rules.extend(collect_grok_rules_dir(config_dir / GROK_RULES_DIR_NAME,
+                                            home, boundary, scope="user"))
+        if rules:
+            projects.append({"project_root": str(home), "rules": rules})
+    return projects
+
+
+def _grok_global_rules_file(config_dir: Path, home: Path, boundary: Path) -> List[Dict]:
+    """``<grok home>/AGENTS.md`` as a one-item list, or an empty one."""
+    rules_file = Path(config_dir) / GROK_GLOBAL_RULES_FILENAME
+    try:
+        if not rules_file.is_file():
+            return []
+    except OSError:
+        return []
+    rule_info = extract_rule_file_contained(
+        rules_file, lambda _f, root=home: root, scope="user", user_home=boundary
+    )
+    return [rule_info] if rule_info else []
+
+
+def collect_grok_rules_dir(
+    rules_dir: Path,
+    project_root: Path,
+    boundary: Path,
+    scope: str = "project",
+) -> List[Dict]:
+    """Every ``*.md`` directly inside one Grok rules directory.
+
+    The vendor loads each file whatever its name and does not descend, so
+    neither the ``.cursor`` reader's name filter nor a recursive walk applies.
+    Read in name order, which is the order the CLI loads them in.
+    """
+    collected: List[Dict] = []
+    try:
+        if not rules_dir.is_dir():
+            return collected
+        names = sorted(rules_dir.glob("*.md"))
+    except OSError:
+        return collected
+    for md_file in names:
         rule_info = extract_rule_file_contained(
-            rules_file, lambda _f, root=home: root, scope="user", user_home=boundary
+            md_file, lambda _f, root=project_root: root, scope=scope,
+            link_boundary=boundary, check_owner=scope == "user",
         )
         if rule_info:
-            projects.append({"project_root": str(home), "rules": [rule_info]})
-    return projects
+            collected.append(rule_info)
+    return collected
+
+
+def collect_grok_project_rules(
+    root_path: Path,
+    should_skip_func,
+    prune_func,
+    dispatch_func,
+    skip_id: str,
+    global_grok_dir: Optional[Path] = None,
+) -> Dict[str, List[Dict]]:
+    """``<project>/.grok/rules/*.md`` across a subtree, keyed by project root.
+
+    Served by the same shared index, under the same skip id, as the walk that
+    reads ``<project>/.grok/config.toml``: the prune is the one that walk
+    passes, so this adds a reader rather than another pass over the disk.
+
+    ``global_grok_dir`` is this user's own config root, skipped because the
+    global pass already read it. Another user's is pruned already, the walk
+    skipping every home-level hidden directory -- the same split the native MCP
+    walk makes.
+    """
+    projects_by_root: Dict[str, List[Dict]] = {}
+    own = _real(global_grok_dir) if global_grok_dir is not None else None
+
+    def prune(item: Path) -> bool:
+        return should_skip_func(item) or prune_func(item)
+
+    def take(grok_dir: Path) -> None:
+        if own is not None and _real(grok_dir) == own:
+            return
+        project_root = grok_dir.parent
+        rules = collect_grok_rules_dir(grok_dir / GROK_RULES_DIR_NAME,
+                                       project_root, project_root)
+        if rules:
+            projects_by_root.setdefault(str(project_root), []).extend(rules)
+
+    dispatch_func(root_path, root_path, prune, skip_id,
+                  lambda name: name.lower() == GROK_DIR_NAME, take)
+    return projects_by_root

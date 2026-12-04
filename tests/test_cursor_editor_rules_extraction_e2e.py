@@ -320,18 +320,36 @@ class ASymlinkedLegacyFileIsStillCollected(unittest.TestCase):
                                      "a link out of the home was followed")
 
 
-class ALinkedLegacyFileOffACanonicalHomeIsStillRead(unittest.TestCase):
+class ALinkedLegacyFileOffACanonicalHomeIsContained(unittest.TestCase):
     """A repo kept outside every home -- ``C:\\dev\\app``, ``/srv/app``.
 
-    The link is bounded by the home that owns the project, so that a root scan
-    cannot report one account's file as another's rules. No home owns a project
-    off a canonical layout, so there is no account to credit it to and the
-    bound has nothing to do -- the walk read these before and still must.
+    No canonical layout names a home for such a path, and homes on other mounts
+    look like ordinary directories, so the project itself is the bound there. A
+    link within the repo still reads; one reaching out of it does not, because
+    that reach is also how a scan of every home would read one account's file as
+    another's rules.
     """
 
     @POSIX_ONLY
-    def test_a_project_outside_every_home_keeps_its_linked_rules(self):
+    def test_a_link_within_the_project_is_read(self):
         with tempfile.TemporaryDirectory() as outside:   # not under any home
+            repo = Path(outside) / "srv" / "app"
+            (repo / "shared").mkdir(parents=True)
+            real = repo / "shared" / "rules.md"
+            real.write_text("house rules")
+            legacy = repo / ".cursorrules"
+            legacy.symlink_to(real)
+
+            self.assertTrue(
+                legacy_rules_file_is_readable(legacy),
+                "a link to a file in the same repo is the common shape and is in use",
+            )
+
+    @POSIX_ONLY
+    def test_a_link_reaching_out_of_the_project_is_refused(self):
+        """What the bound gives up: a dotfile manager's file kept outside a repo
+        that is itself outside every home."""
+        with tempfile.TemporaryDirectory() as outside:
             repo = Path(outside) / "srv" / "app"
             repo.mkdir(parents=True)
             dotfiles = Path(tempfile.mkdtemp(dir=str(Path.home())))
@@ -341,9 +359,9 @@ class ALinkedLegacyFileOffACanonicalHomeIsStillRead(unittest.TestCase):
             legacy = repo / ".cursorrules"
             legacy.symlink_to(real)
 
-            self.assertTrue(
+            self.assertFalse(
                 legacy_rules_file_is_readable(legacy),
-                "a dotfile-managed rules file in a repo off a canonical home is in use",
+                "no home answers for this project, so the project is the bound",
             )
 
     @POSIX_ONLY

@@ -7,6 +7,7 @@ gating on ``cursor`` mislabelled the IDE launcher as the CLI.
 """
 
 import logging
+import os
 from pathlib import Path
 from typing import Optional, Dict
 
@@ -45,7 +46,9 @@ class MacOSCursorCliDetector(BaseToolDetector):
 
         # ``cursor-agent update --channel grok`` repoints this very name at the
         # Grok CLI's agent host, so the name alone cannot tell the two apart.
-        if agent_command_product(install_path, Path.home()) == PRODUCT_GROK:
+        # The environment answers for the home resolved out of it, as it does in
+        # ``GrokCliDetector``: disagree and one install reports as both products.
+        if agent_command_product(install_path, Path.home(), os.environ) == PRODUCT_GROK:
             logger.debug(f"{install_path} runs the Grok CLI, not the Cursor CLI")
             return None
 

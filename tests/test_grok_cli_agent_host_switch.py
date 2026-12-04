@@ -666,6 +666,32 @@ class TheTwoCursorGroupDetectorsNeverDoubleCount(unittest.TestCase):
                 self.assertEqual(named, [expected])
 
     @unittest.skipIf(os.name == "nt", "builds POSIX symlink layouts")
+    def test_a_preserved_environment_cannot_make_one_install_two_products(self):
+        """Both detectors resolve ``Path.home()``, so both must read the same
+        environment: one reading ``$GROK_HOME`` and the other not reported the
+        same binary as Grok CLI and as Cursor CLI at once."""
+        import scripts.coding_discovery_tools.agent_host_identity as ahi
+        from scripts.coding_discovery_tools.macos.cursor_cli.cursor_cli import (
+            MacOSCursorCliDetector,
+        )
+
+        relocated = Path(self._tmp.name) / "elsewhere" / "grokroot"
+        binary = _executable(relocated / "bin" / "grok")
+
+        with patch(f"{_HOME}.home", return_value=self.home), \
+                patch.dict(os.environ, {"GROK_HOME": str(relocated)}), \
+                patch.object(ahi, "_is_own_passwd_home", return_value=False), \
+                patch(f"{_GROK_MOD}.run_command", return_value="grok 1.2.3"), \
+                patch.object(MacOSCursorCliDetector, "_check_cursor_command",
+                             return_value=str(binary)):
+            grok_row = GrokCliDetector().detect()
+            cursor_row = MacOSCursorCliDetector().detect()
+
+        named = [r["name"] for r in (grok_row, cursor_row) if r]
+        self.assertEqual(named, ["Grok CLI"],
+                         "one install reported under both brands")
+
+    @unittest.skipIf(os.name == "nt", "builds POSIX symlink layouts")
     def test_both_products_installed_side_by_side_report_separately(self):
         """Two real installs are two rows; that is not double counting."""
         _unswitched_home(self.home)

@@ -68,9 +68,14 @@ def legacy_rules_file_is_readable(legacy_file: Path) -> bool:
     A plain file always. A link only within the home that owns the project: a
     dotfile manager keeps the real file outside the repo, which is a real layout,
     while a root scan reads every home, where a link out of one would report
-    another account's file as this project's rules. Off a canonical layout --
-    ``/srv/app``, ``C:\\dev\\app`` -- no home owns the project, so there is no
-    account to credit it to and the link is read, as the walk read it before.
+    another account's file as this project's rules.
+
+    No canonical layout names a home for every path, and a home on another mount
+    is nothing but an ordinary directory to look at -- so where no home answers,
+    the project itself is the bound. That keeps a link within the repo, the
+    common shape, and gives up only a link reaching out of a repo kept outside
+    every home, because there the same reach is how one account's file would be
+    read as another's.
     """
     try:
         if not legacy_file.is_file():
@@ -78,9 +83,8 @@ def legacy_rules_file_is_readable(legacy_file: Path) -> bool:
         if not legacy_file.is_symlink():
             return True
         home = home_for_path(legacy_file)
-        if home is None:
-            return True
-        return is_within(legacy_file, _real(home))
+        boundary = Path(home) if home is not None else legacy_file.parent
+        return is_within(legacy_file, _real(boundary))
     except OSError:
         return False
 

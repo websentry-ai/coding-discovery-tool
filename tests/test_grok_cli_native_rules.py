@@ -88,10 +88,17 @@ class ARelocatedConfigRootIsStillThisUsers(unittest.TestCase):
             self.assertEqual(projects[0]["rules"][0]["file_name"], "AGENTS.md")
 
     def test_a_root_pointed_into_another_home_reads_nothing(self):
+        """The override has to be honoured for the guard to be the thing under
+        test: ungated, it is discarded before the refusal is ever reached."""
+        import scripts.coding_discovery_tools.agent_host_identity as ahi
         with fake_home() as tmp:
             home = Path(tmp)
-            with mock.patch.dict(os.environ, {"GROK_HOME": "/Users/not-me/.grok"},
-                                 clear=False):
+            other = Path("/Users/not-me/.grok")
+            with mock.patch.dict(os.environ, {"GROK_HOME": str(other)},
+                                 clear=False), \
+                 mock.patch.object(ahi, "_is_own_passwd_home", return_value=True):
+                self.assertIsNone(ahi.grok_config_dir(home),
+                                  "a declared root naming another home was accepted")
                 self.assertEqual(collect_grok_global_rules([home]), [])
 
 

@@ -57,6 +57,20 @@ def _real(path) -> str:
     return os.path.normcase(os.path.realpath(str(path)))
 
 
+def _absolute_override(env: Mapping[str, str], name: str) -> Optional[Path]:
+    """An override directory, counted only when it is absolute.
+
+    A relative one names whatever sits under the scan's own working directory,
+    which is not where the CLI ran, and no home test can see through it -- so an
+    unrelated directory would be read and keyed to this user.
+    """
+    value = (env.get(name) or "").strip()
+    if not value:
+        return None
+    candidate = Path(value)
+    return candidate if candidate.is_absolute() else None
+
+
 def grok_home(user_home, environ: Optional[Mapping[str, str]] = None) -> Path:
     """The Grok CLI's config root, ``$GROK_HOME`` or ``~/.grok``.
 
@@ -65,15 +79,15 @@ def grok_home(user_home, environ: Optional[Mapping[str, str]] = None) -> Path:
     there, so use :func:`_grok_install_boundaries` to decide what a command runs.
     """
     env = os.environ if environ is None else environ
-    override = (env.get("GROK_HOME") or "").strip()
-    return Path(override) if override else Path(user_home) / ".grok"
+    override = _absolute_override(env, "GROK_HOME")
+    return override if override is not None else Path(user_home) / ".grok"
 
 
 def grok_bin_dir(user_home, environ: Optional[Mapping[str, str]] = None) -> Path:
     """Where a fresh install puts ``grok``, ``$GROK_BIN_DIR`` or ``<grok home>/bin``."""
     env = os.environ if environ is None else environ
-    override = (env.get("GROK_BIN_DIR") or "").strip()
-    return Path(override) if override else grok_home(user_home, env) / "bin"
+    override = _absolute_override(env, "GROK_BIN_DIR")
+    return override if override is not None else grok_home(user_home, env) / "bin"
 
 
 def cursor_cli_install_roots(user_home) -> List[Path]:

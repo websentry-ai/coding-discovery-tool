@@ -15,6 +15,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -218,15 +219,16 @@ class ASymlinkedLegacyFileIsStillCollected(unittest.TestCase):
                                  "a link out of the project was followed")
 
 
-class ACaseVariantOfTheLegacyFileIsFound(unittest.TestCase):
-    """``.CursorRules`` is the same file to Windows and to APFS.
+class ACaseVariantFollowsTheFilesystem(unittest.TestCase):
+    """``.CursorRules`` is the same file to Windows and APFS, another to Linux.
 
-    The read this replaced built the path and called ``exists()``, which matched
-    whatever the filesystem matched; the marker index compares names itself, so
-    it has to fold case to find what that read found.
+    The read this route replaced built the path and called ``exists()``, matching
+    whatever the filesystem matched, so the index folds case exactly where that
+    read did. Both semantics are driven here rather than left to whichever
+    platform happens to run the suite.
     """
 
-    def test_it_is_collected_once(self):
+    def test_a_folding_filesystem_collects_it_once(self):
         for label, cls in EDITOR_EXTRACTORS + CLI_EXTRACTORS:
             for name in (".CursorRules", ".CURSORRULES"):
                 with self.subTest(extractor=label, spelling=name), project_tree() as tmp:
@@ -234,11 +236,30 @@ class ACaseVariantOfTheLegacyFileIsFound(unittest.TestCase):
                     root = Path(tmp)
                     plant(root, "repo/.cursor/rules/house.mdc")
                     plant(root, f"repo/{name}")
-
-                    names = collected(cls, root).get(str(root / "repo"), [])
+                    with mock.patch.object(project_dir_index, "_FOLD_MARKER_CASE", True):
+                        names = collected(cls, root).get(str(root / "repo"), [])
                     legacy = [n for n in names if n.lower() == ".cursorrules"]
-
                     self.assertEqual(len(legacy), 1, f"collected {legacy}")
+
+    def test_a_case_sensitive_filesystem_matches_the_name_exactly(self):
+        """Asserted on the index itself: the extractors reach it through routes
+        that differ per platform, while the marker rule is one rule.
+        """
+        for name, folded, dispatched in ((".cursorrules", False, True),
+                                         (".CursorRules", False, False),
+                                         ("OpenCode.json", False, False),
+                                         ("opencode.json", False, True)):
+            with self.subTest(spelling=name), project_tree() as tmp:
+                project_dir_index.clear_cache()
+                root = Path(tmp)
+                plant(root, f"repo/{name}")
+                seen = []
+                with mock.patch.object(project_dir_index, "_FOLD_MARKER_CASE", folded):
+                    project_dir_index.dispatch_file_matches(
+                        root, root, lambda p: False, "case-test",
+                        {".cursorrules", "opencode.json"}, seen.append,
+                    )
+                self.assertEqual(bool(seen), dispatched, f"{name} -> {seen}")
 
 
 class AUserLevelLegacyFileIsNotAProject(unittest.TestCase):

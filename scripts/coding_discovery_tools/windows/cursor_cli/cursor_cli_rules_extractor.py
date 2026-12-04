@@ -133,7 +133,7 @@ class WindowsCursorCliRulesExtractor(BaseCursorCliRulesExtractor):
         """
         # A legacy file sitting directly in a home is the user's own, not a
         # project's: reporting it project-scope would invent a project rooted at
-        # the whole home. The directory callback refuses the same shape.
+        # the whole home.
         if is_user_level_tool_dir(legacy_file):
             return
 

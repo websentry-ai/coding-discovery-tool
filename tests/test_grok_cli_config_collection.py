@@ -29,12 +29,13 @@ the common case: the vendor's reference states the CLI falls back to built-in
 defaults when it is missing. Absence is therefore not a failure and not evidence
 that the config lives elsewhere.
 
-A cell switched off is read too, so a source the CLI ignores is not reported as
-live. The cells resolve from the environment before the file, and both describe
-the account the scan runs as, so that is honoured on a self-scan only. Each cell
-stands alone: one rules walk collects two cells' files, told apart afterwards by
-where each sits. Hooks come from this tool's own spec rather than Cursor's,
-because the vendor lists only the two compat files among its sources.
+Whether a compat setting has been switched off is deliberately not read back.
+The settings default on, and a device that turned one off still has Cursor's
+files reported. That is the harmless direction for an inventory: the file is on
+disk and arrives again the moment the setting flips back, whereas suppressing a
+file on a misread config hides something nobody can then see. Hooks come from
+this tool's own spec rather than Cursor's, because the vendor lists only the two
+compat files among its sources.
 
 Still uncovered, by design, and listed so the gap is not mistaken for coverage:
 the native ``skills/``, ``plugins/``, ``agents/``, ``workflows/``, ``hooks/`` and

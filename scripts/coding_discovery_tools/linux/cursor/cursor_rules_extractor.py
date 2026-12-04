@@ -110,7 +110,9 @@ class LinuxCursorRulesExtractor(BaseCursorRulesExtractor):
                             root_path, item, projects_by_root, current_depth + 1
                         )
                     elif _entry.is_file() and item.name == ".cursorrules":
-                        if should_process_file(item, root_path):
+                        # A home's own file is the user's, not a project's.
+                        if (should_process_file(item, root_path)
+                                and not is_user_level_tool_dir(item)):
                             extract_and_add_rule(
                                 item, find_cursor_project_root, add_rule_to_project,
                                 projects_by_root, scope="project",

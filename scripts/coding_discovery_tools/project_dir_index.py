@@ -4,6 +4,7 @@ is walked once into a ``basename -> [dirs]`` map instead of once per tool."""
 import logging
 import os
 import stat
+import sys
 import threading
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
@@ -27,11 +28,20 @@ _INDEX_LOCK = threading.Lock()
 # `<project>/opencode.json[c]`, and Cursor's legacy `.cursorrules` predates
 # `.cursor/` and is still the whole of it in a repo that never migrated.
 # Costs one set lookup per entry in a walk that already happens. Stored under a
-# lowercased `file:` key so directory matchers never see them: the construct-and-
-# `exists()` read this replaced matched case-insensitively on APFS and NTFS, and
-# tool directories are already matched without regard to case.
+# `file:` key so directory matchers never see them.
 INDEXED_FILE_MARKERS = frozenset({"opencode.json", "opencode.jsonc", ".cursorrules"})
 _FILE_KEY_PREFIX = "file:"
+
+# The construct-and-``exists()`` read this route replaced matched whatever the
+# filesystem matched, so fold case where the default filesystem folds it and
+# compare exactly where it does not: on Linux ``OpenCode.json`` is a different
+# file and is not this tool's config.
+_FOLD_MARKER_CASE = os.name == "nt" or sys.platform == "darwin"
+
+
+def _marker_key(name: str) -> str:
+    """``name`` as the marker set keys it on this platform."""
+    return name.lower() if _FOLD_MARKER_CASE else name
 
 
 def _is_dispatchable(path: Path) -> bool:
@@ -80,10 +90,10 @@ def _collect(root_path: Path, current_dir: Path,
                     if len(item.relative_to(root_path).parts) > MAX_SEARCH_DEPTH:
                         continue
                     if not entry.is_dir():  # follows symlinks, like Path.is_dir()
-                        if (entry.name.lower() in INDEXED_FILE_MARKERS
+                        if (_marker_key(entry.name) in INDEXED_FILE_MARKERS
                                 and not entry.is_symlink() and entry.is_file()):
                             index.setdefault(
-                                _FILE_KEY_PREFIX + entry.name.lower(), []).append(item)
+                                _FILE_KEY_PREFIX + _marker_key(entry.name), []).append(item)
                         continue
                     if entry.name.startswith("."):
                         index.setdefault(entry.name, []).append(item)
@@ -236,7 +246,7 @@ def _walk_direct_files(root_path: Path, current_dir: Path, file_names,
                         if not entry.is_symlink():
                             _walk_direct_files(root_path, item, file_names, on_match, should_skip)
                         continue
-                    if entry.name.lower() in file_names and _is_plain_file(item) \
+                    if _marker_key(entry.name) in file_names and _is_plain_file(item) \
                             and _within_scan_root(item, root_real):
                         on_match(item)
                 except (PermissionError, OSError, ValueError):
@@ -253,7 +263,7 @@ def dispatch_file_matches(root_path: Path, current_dir: Path,
                           file_names, on_match: Callable[[Path], None]) -> None:
     """Dispatch project-root marker FILES (must be in ``INDEXED_FILE_MARKERS``)
     to ``on_match`` via the shared index, falling back to a direct walk."""
-    file_names = {name.lower() for name in file_names}
+    file_names = {_marker_key(name) for name in file_names}
     unknown = file_names - INDEXED_FILE_MARKERS
     if unknown:
         # Not in the index; the direct walk is the only route that can find them.

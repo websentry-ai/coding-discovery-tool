@@ -11,7 +11,6 @@ from typing import List, Dict
 
 from ...coding_tool_base import BaseCursorCliRulesExtractor
 from ...windows_extraction_helpers import (
-    is_user_level_tool_dir,
     add_rule_to_project,
     build_project_list,
     extract_single_rule_file,

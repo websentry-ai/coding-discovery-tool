@@ -41,9 +41,19 @@ _FILE_KEY_PREFIX = "file:"
 _FOLD_MARKER_CASE = os.name == "nt" or sys.platform == "darwin"
 
 
+#: Markers matched case-insensitively on every platform, because the tool that
+#: reads them does: the agent host probes ``Agents.md`` beside ``AGENTS.md``, and
+#: ``is_agents_md_file`` -- the rule every other AGENTS.md route follows -- ignores
+#: case. The rest stay as the filesystem has them.
+_ALWAYS_FOLDED_KEYS = frozenset({"agents.md"})
+
+
 def _marker_key(name: str) -> str:
     """``name`` as the marker set keys it on this platform."""
-    return name.lower() if _FOLD_MARKER_CASE else name
+    lowered = name.lower()
+    if _FOLD_MARKER_CASE or lowered in _ALWAYS_FOLDED_KEYS:
+        return lowered
+    return name
 
 
 #: The marker names keyed that same way, so both sides of every comparison are

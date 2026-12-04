@@ -270,6 +270,9 @@ class ASymlinkedLegacyFileIsStillCollected(unittest.TestCase):
 class ACaseVariantFollowsTheFilesystem(unittest.TestCase):
     """``.CursorRules`` is the same file to Windows and APFS, another to Linux.
 
+    ``AGENTS.md`` is the one marker that does not follow the filesystem: see
+    ``_ALWAYS_FOLDED_KEYS``.
+
     The read this route replaced built the path and called ``exists()``, matching
     whatever the filesystem matched, so the index folds case exactly where that
     read did. Both semantics are driven here rather than left to whichever
@@ -293,7 +296,10 @@ class ACaseVariantFollowsTheFilesystem(unittest.TestCase):
         that differ per platform, while the marker rule is one rule.
         """
         for name, dispatched in ((".cursorrules", True), (".CursorRules", False),
-                                 ("opencode.json", True), ("OpenCode.json", False)):
+                                 ("opencode.json", True), ("OpenCode.json", False),
+                                 # AGENTS.md is the exception: the agent reads it
+                                 # whatever its case, so the index does too.
+                                 ("AGENTS.md", True), ("Agents.md", True)):
             with self.subTest(spelling=name), project_tree() as tmp:
                 project_dir_index.clear_cache()
                 root = Path(tmp)
@@ -302,7 +308,7 @@ class ACaseVariantFollowsTheFilesystem(unittest.TestCase):
                 with mock.patch.object(project_dir_index, "_FOLD_MARKER_CASE", False):
                     project_dir_index.dispatch_file_matches(
                         root, root, lambda p: False, "case-test",
-                        {".cursorrules", "opencode.json"}, seen.append,
+                        {".cursorrules", "opencode.json", "AGENTS.md"}, seen.append,
                     )
                 self.assertEqual(bool(seen), dispatched, f"{name} -> {seen}")
 

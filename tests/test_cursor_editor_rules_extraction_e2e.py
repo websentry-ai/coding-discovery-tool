@@ -206,6 +206,42 @@ class AProjectHoldingBothReportsEachFileOnce(unittest.TestCase):
                 )
 
 
+class AProjectUnderAHiddenDirectoryKeepsItsRules(unittest.TestCase):
+    """``~/dev/.worktrees/app`` is a project, not a tool's config directory.
+
+    The marker route cannot tell the two apart and refuses both, so the project's
+    own ``.cursor`` directory is what says its parent is a project -- the same
+    route that read the file before this change.
+    """
+
+    def test_the_legacy_file_is_reported(self):
+        for label, drive in ALL_EXTRACTORS:
+            with self.subTest(extractor=label), project_tree() as tmp:
+                root = Path(tmp)
+                plant(root, ".worktrees/app/.cursor/rules/house.mdc")
+                plant(root, ".worktrees/app/.cursorrules", "worktree body")
+
+                names = collected(drive, root).get(str(root / ".worktrees" / "app"), [])
+
+                self.assertIn(".cursorrules", names,
+                              "a project under a hidden directory keeps its rules")
+                self.assertEqual(names.count(".cursorrules"), 1,
+                                 "one route reads it, not both")
+
+    def test_an_ordinary_project_is_read_once(self):
+        """The marker route owns this one, so the directory callback must not
+        read it a second time."""
+        for label, drive in ALL_EXTRACTORS:
+            with self.subTest(extractor=label), project_tree() as tmp:
+                root = Path(tmp)
+                plant(root, "repo/.cursor/rules/house.mdc")
+                plant(root, "repo/.cursorrules", "plain body")
+
+                names = collected(drive, root).get(str(root / "repo"), [])
+
+                self.assertEqual(names.count(".cursorrules"), 1, names)
+
+
 class ASymlinkedLegacyFileIsStillCollected(unittest.TestCase):
     """``.cursorrules`` kept as a link to a rules file elsewhere.
 

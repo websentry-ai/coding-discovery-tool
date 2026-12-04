@@ -113,6 +113,25 @@ class TheGlobalRulesFileReachesTheReport(unittest.TestCase):
                 [r["file_name"] for r in projects[str(home)]["rules"]], ["AGENTS.md"],
             )
 
+    def test_the_scanning_accounts_own_home_is_read_when_it_is_not_enumerated(self):
+        """``root`` is not an enumerated user, and a service account need not be.
+        The native MCP extractors add the own home for that reason; this read
+        would otherwise report a config for a tool whose rules it skipped."""
+        with fake_home() as tmp:
+            home = Path(tmp)
+            plant_global(home)
+            detector = object.__new__(discovery_mod.AIToolsDetector)
+            projects = {}
+
+            with mock.patch.object(discovery_mod, "_scan_user_homes", return_value=[]), \
+                 mock.patch.object(discovery_mod.Path, "home", staticmethod(lambda: home)):
+                detector._merge_grok_cli_native_rules(projects)
+
+            self.assertEqual(
+                [r["file_name"] for r in projects.get(str(home), {}).get("rules", [])],
+                ["AGENTS.md"],
+            )
+
     def test_it_keeps_the_rules_already_collected_from_cursors_files(self):
         """The CLI reads both roots, so this adds to the compat half."""
         with fake_home() as tmp:

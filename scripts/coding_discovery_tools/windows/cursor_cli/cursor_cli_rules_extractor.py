@@ -18,7 +18,7 @@ from ...windows_extraction_helpers import (
     walk_for_tool_directories,
     is_running_as_admin,
 )
-from ...cursor_rules_helpers import PROJECT_RULES_MARKERS, is_user_scope_rules_file, symlinked_legacy_rules_file
+from ...cursor_rules_helpers import PROJECT_RULES_MARKERS, is_user_scope_rules_file, legacy_rules_file_for_project_dir
 
 logger = logging.getLogger(__name__)
 
@@ -119,9 +119,11 @@ class WindowsCursorCliRulesExtractor(BaseCursorCliRulesExtractor):
                     if project_root:
                         add_rule_to_project(rule_info, project_root, projects_by_root)
 
-        linked_legacy = symlinked_legacy_rules_file(cursor_dir.parent)
-        if linked_legacy is not None:
-            self._extract_project_rules_file(linked_legacy, projects_by_root)
+        # Collected here, not through the marker handler: this directory says
+        # its parent is a project, which that handler cannot know.
+        legacy = legacy_rules_file_for_project_dir(cursor_dir.parent)
+        if legacy is not None:
+            self._collect_rules_file(legacy, projects_by_root)
 
     def _extract_project_rules_file(self, rules_file: Path, projects_by_root: Dict[str, List[Dict]]) -> None:
         """One project's rules file, found as a project-root marker.
@@ -135,6 +137,10 @@ class WindowsCursorCliRulesExtractor(BaseCursorCliRulesExtractor):
         if is_user_scope_rules_file(rules_file):
             return
 
+        self._collect_rules_file(rules_file, projects_by_root)
+
+    def _collect_rules_file(self, rules_file: Path, projects_by_root: Dict[str, List[Dict]]) -> None:
+        """Read one project rules file and file it under its project root."""
         rule_info = extract_single_rule_file(rules_file, scope="project")
         if rule_info:
             project_root = rule_info.get('project_root')

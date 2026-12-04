@@ -34,6 +34,19 @@ def plant_global(home: Path, body: str = "# global rules") -> Path:
 
 class TheGlobalRulesFileIsCollected(unittest.TestCase):
 
+    def test_the_other_spelling_of_the_name_is_read(self):
+        """The agent host probes ``Agents.md``, so the global route folds it too."""
+        with fake_home() as tmp:
+            home = Path(tmp)
+            (home / ".grok").mkdir(parents=True)
+            (home / ".grok" / "Agents.md").write_text("the other spelling")
+            out = collect_grok_global_rules([home])
+            # The content, not the spelling: a folding filesystem resolves the
+            # exact probe itself, so only the read proves the fold.
+            self.assertEqual(["the other spelling"],
+                             [r.get("content") for p in out for r in p["rules"]],
+                             "the global probe did not fold the name")
+
     def test_it_is_reported_against_the_home_that_owns_it(self):
         with fake_home() as tmp:
             home = Path(tmp)

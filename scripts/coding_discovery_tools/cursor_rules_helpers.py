@@ -314,13 +314,31 @@ def collect_grok_global_rules(user_homes: Iterable[Path]) -> List[Dict]:
     return projects
 
 
+def _named_whatever_its_case(directory: Path, filename: str) -> Optional[Path]:
+    """The file in ``directory`` called ``filename``, in any case, or ``None``.
+
+    The agent host probes ``Agents.md`` beside ``AGENTS.md``, which is why the
+    project route folds this one name on every platform; the global route has
+    to agree with it or a Linux user keeping the other spelling loses the file.
+    """
+    exact = directory / filename
+    try:
+        if exact.is_file():
+            return exact
+        wanted = filename.lower()
+        for entry in sorted(directory.iterdir()):
+            if entry.name.lower() == wanted and entry.is_file():
+                return entry
+    except OSError:
+        return None
+    return None
+
+
 def _grok_global_rules_file(config_dir: Path, home: Path, boundary: Path) -> List[Dict]:
     """``<grok home>/AGENTS.md`` as a one-item list, or an empty one."""
-    rules_file = Path(config_dir) / GROK_GLOBAL_RULES_FILENAME
-    try:
-        if not rules_file.is_file():
-            return []
-    except OSError:
+    rules_file = _named_whatever_its_case(Path(config_dir),
+                                          GROK_GLOBAL_RULES_FILENAME)
+    if rules_file is None:
         return []
     rule_info = extract_rule_file_contained(
         rules_file, lambda _f, root=home: root, scope="user",

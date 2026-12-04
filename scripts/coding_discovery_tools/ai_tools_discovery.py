@@ -1571,9 +1571,14 @@ class AIToolsDetector:
         """
         logger.info(f"  Extracting {GROK_CLI_TOOL_NAME} rules from its own config...")
         try:
-            # Own home included, as the native MCP extractors include it: the
-            # scanning account need not be an enumerated user, and root is not.
-            rules_projects = collect_grok_global_rules(_scan_user_homes() + [Path.home()])
+            # Another user's home only when privileged, as the native MCP
+            # half of this config root requires: a home is world-readable on
+            # macOS. Own home always -- the scanning account need not be an
+            # enumerated user, and root is not.
+            elevated = (os.getuid() == 0 if hasattr(os, "getuid")
+                        else _windows_process_is_elevated())
+            homes = (_scan_user_homes() if elevated else []) + [Path.home()]
+            rules_projects = collect_grok_global_rules(homes)
         except Exception as e:
             logger.error(f"Error extracting {GROK_CLI_TOOL_NAME} rules: {e}", exc_info=True)
             report_to_sentry(

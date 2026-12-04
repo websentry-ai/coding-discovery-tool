@@ -22,6 +22,7 @@ from scripts.coding_discovery_tools.agent_host_identity import (  # noqa: E402
     PRODUCT_CURSOR_CLI,
     PRODUCT_GROK,
     agent_command_product,
+    find_grok_cli_binary_for_user,
     grok_bin_dir,
     grok_home,
     version_from_agent_host_link,
@@ -217,6 +218,51 @@ class GrokCliIsReportedHoweverItWasInstalled(unittest.TestCase):
 
 
 @unittest.skipIf(os.name == "nt", "builds POSIX symlink layouts")
+class ARelocatedConfigRootDoesNotHideAFreshInstall(unittest.TestCase):
+    """``$GROK_HOME`` is the config root, which does not move the binary.
+
+    A device that installed to the default and relocated its config afterwards
+    keeps ``~/.grok/bin/grok`` where the installer put it, so enumerating only
+    the relocated bin directory drops the device out of the inventory entirely.
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self._tmp.name) / "home"
+        self.home.mkdir(parents=True)
+        self.addCleanup(self._tmp.cleanup)
+
+    def _install_default(self):
+        bin_dir = self.home / ".grok" / "bin"
+        bin_dir.mkdir(parents=True)
+        binary = bin_dir / "grok"
+        binary.write_text("#!/bin/sh\nexit 0\n")
+        os.chmod(binary, 0o755)
+        return binary
+
+    @unittest.skipIf(os.name == "nt", "POSIX executable bit")
+    def test_the_default_install_is_still_found(self):
+        binary = self._install_default()
+        env = {"GROK_HOME": str(Path(self._tmp.name) / "relocated")}
+
+        self.assertEqual(str(binary),
+                         find_grok_cli_binary_for_user(self.home, env),
+                         "a relocated config root hid the install")
+
+    @unittest.skipIf(os.name == "nt", "POSIX executable bit")
+    def test_a_relocated_install_is_preferred_when_both_exist(self):
+        self._install_default()
+        moved = Path(self._tmp.name) / "relocated" / "bin"
+        moved.mkdir(parents=True)
+        (moved / "grok").write_text("#!/bin/sh\nexit 0\n")
+        os.chmod(moved / "grok", 0o755)
+
+        self.assertEqual(str(moved / "grok"),
+                         find_grok_cli_binary_for_user(
+                             self.home, {"GROK_HOME": str(moved.parent)}),
+                         "the declared root should win when it has an install")
+
+
 class SwitchingBackLeavesOneInstall(unittest.TestCase):
     """`cursor-agent update --channel cursor` is the documented reverse operation.
 

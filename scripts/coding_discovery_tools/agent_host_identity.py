@@ -222,9 +222,17 @@ def grok_cli_candidates(
     three of those commands at it, so it is already reachable through them --
     while switching back restores the commands and leaves the agent host behind,
     where treating it as an install reported the device as both products at once.
+
+    Both ``~/.grok/bin`` and any relocated bin directory are tried, because
+    ``$GROK_HOME`` moves the config root and not an install already in the
+    default one.
     """
     bin_dir = grok_bin_dir(user_home, environ)
-    candidates = [bin_dir / "grok", bin_dir / "grok.exe"]
+    bin_dirs = [bin_dir]
+    default_bin = Path(user_home) / ".grok" / "bin"
+    if _real(default_bin) != _real(bin_dir):
+        bin_dirs.append(default_bin)
+    candidates = [d / name for d in bin_dirs for name in ("grok", "grok.exe")]
     local_bin = Path(user_home) / ".local" / "bin"
     candidates += [local_bin / name for name in SWITCHABLE_COMMANDS]
     return candidates

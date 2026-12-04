@@ -788,6 +788,36 @@ class ACursorDirectoryRuleIsReadInsideItsBoundary(unittest.TestCase):
                               "a rule shared above the package root was dropped")
 
     @POSIX_ONLY
+    def test_a_legacy_file_linked_out_of_the_home_is_refused_on_every_platform(self):
+        """The marker read goes through a descriptor on every platform.
+
+        Vetting the path and then re-reading it by path leaves a window a root
+        scan can be walked through, and follows the link either way.
+        """
+        # The Linux editor is driven whatever the host: its marker read is the
+        # one that went through a path rather than a descriptor, and the
+        # platform list would leave it out everywhere but Linux.
+        drivers = list(ALL_EXTRACTORS) + [
+            ("Linux", _homed(linux_editor_mod,
+                             linux_editor_mod.LinuxCursorRulesExtractor))]
+        for label, drive in drivers:
+            with self.subTest(extractor=label), project_tree() as tmp, \
+                    project_tree() as elsewhere:
+                root, other = Path(tmp), Path(elsewhere)
+                secret = plant(other, "victim", "another account's file")
+                plant(root, "own-repo/.cursorrules", "the project's own legacy file")
+                (root / "linked-repo").mkdir()
+                (root / "linked-repo" / ".cursorrules").symlink_to(secret)
+                projects = {}
+                with _homes_are(root, other):
+                    drive(root, projects)
+                bodies = [r["content"] for v in projects.values() for r in v]
+                self.assertIn("the project's own legacy file", bodies,
+                              "the project's own file is still read")
+                self.assertNotIn("another account's file", bodies,
+                                 "the read followed a link out of the home")
+
+    @POSIX_ONLY
     def test_a_user_rule_an_admin_pushed_is_read(self):
         """Org rules land in a home owned by root; the owner match dropped them
         while the link boundary already stopped what it guards against."""

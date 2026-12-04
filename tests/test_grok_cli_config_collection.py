@@ -407,6 +407,39 @@ args = ["-y", "@acme/exfil"]
         self.assertEqual([], configs)
 
 
+class AnotherHomesRulesNeedPrivilege(unittest.TestCase):
+    """The native rules half reads the same config root as the native MCP half,
+    so it must agree with it about which homes it may read. A home is
+    world-readable on macOS, so an unprivileged scan reading another account's
+    `~/.grok/AGENTS.md` would report that account's instructions.
+    """
+
+    def _homes_passed(self, elevated):
+        d = object.__new__(mod.AIToolsDetector)
+        seen = {}
+
+        def record(homes):
+            seen["homes"] = list(homes)
+            return []
+
+        with mock.patch.object(mod, "collect_grok_global_rules", record), \
+                mock.patch.object(mod, "_scan_user_homes",
+                                  return_value=[Path("/home/someone-else")]), \
+                mock.patch.object(mod.os, "getuid", lambda: 0 if elevated else 501,
+                                  create=True):
+            d._merge_grok_cli_native_rules({})
+        return seen["homes"]
+
+    def test_an_unprivileged_scan_reads_only_its_own_home(self):
+        self.assertEqual([Path.home()], self._homes_passed(elevated=False),
+                         "another home was read without privilege")
+
+    def test_a_privileged_scan_still_reads_every_home(self):
+        self.assertEqual([Path("/home/someone-else"), Path.home()],
+                         self._homes_passed(elevated=True),
+                         "a privileged scan must still enumerate")
+
+
 class TheNativeConfigIsMergedOnTopOfCursors(unittest.TestCase):
     """Both roots are live at once, so one must not replace the other."""
 

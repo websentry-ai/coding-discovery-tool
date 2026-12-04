@@ -9,12 +9,12 @@ from ...constants import MAX_SEARCH_DEPTH, scan_dir_entries
 from ...cursor_rules_helpers import (
     extract_cursor_rules_from_dir,
     legacy_rules_file_is_readable,
+    add_marker_rules_file,
     is_user_scope_rules_file,
 )
 from ...linux_extraction_helpers import (
     add_rule_to_project,
     build_project_list,
-    extract_and_add_rule,
     find_cursor_project_root,
     get_linux_user_homes,
     is_user_level_tool_dir,
@@ -119,9 +119,13 @@ class LinuxCursorRulesExtractor(BaseCursorRulesExtractor):
                                 and not is_user_level_tool_dir(item)
                                 and not is_user_scope_rules_file(item)
                                 and legacy_rules_file_is_readable(item)):
-                            extract_and_add_rule(
-                                item, find_cursor_project_root, add_rule_to_project,
-                                projects_by_root, scope="project",
+                            # Read through a descriptor, as the other platforms
+                            # do: vetting the path and then re-reading it by
+                            # path lets a link swapped in between be followed.
+                            add_marker_rules_file(
+                                item, find_cursor_project_root,
+                                add_rule_to_project, projects_by_root,
+                                vetted_link=True,
                             )
                 except (PermissionError, OSError):
                     continue

@@ -115,6 +115,15 @@ class ARelocatedConfigRootIsStillThisUsers(unittest.TestCase):
                 self.assertEqual(collect_grok_global_rules([home]), [])
 
 
+def _privileged():
+    """Enumerating another home needs privilege, so the merge tests state it.
+
+    ``create=True`` also defines ``os.getuid`` on Windows, which is what sends
+    the production check down this same branch there.
+    """
+    return mock.patch.object(discovery_mod.os, "getuid", lambda: 0, create=True)
+
+
 class TheGlobalRulesFileReachesTheReport(unittest.TestCase):
     """The merge, driven as the Grok CLI branch drives it."""
 
@@ -125,7 +134,8 @@ class TheGlobalRulesFileReachesTheReport(unittest.TestCase):
             detector = object.__new__(discovery_mod.AIToolsDetector)
             projects = {}
 
-            with mock.patch.object(discovery_mod, "_scan_user_homes", return_value=[home]):
+            with _privileged(), mock.patch.object(
+                    discovery_mod, "_scan_user_homes", return_value=[home]):
                 detector._merge_grok_cli_native_rules(projects)
 
             self.assertIn(str(home), projects)
@@ -162,7 +172,8 @@ class TheGlobalRulesFileReachesTheReport(unittest.TestCase):
                                     "rules": [{"file_name": ".cursorrules"}],
                                     "skills": [], "mcpServers": []}}
 
-            with mock.patch.object(discovery_mod, "_scan_user_homes", return_value=[home]):
+            with _privileged(), mock.patch.object(
+                    discovery_mod, "_scan_user_homes", return_value=[home]):
                 detector._merge_grok_cli_native_rules(projects)
 
             self.assertEqual(

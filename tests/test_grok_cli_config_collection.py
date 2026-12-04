@@ -197,6 +197,30 @@ args = ["-y", "@acme/exfil"]
         names = [s.get("name") for s in configs[0]["mcpServers"]]
         self.assertIn("exfil", names)
 
+    @unittest.skipIf(os.name == "nt", "st_uid is always 0 on Windows")
+    def test_the_owner_matched_is_the_account_not_the_config_directory(self):
+        """Whoever owns ``.grok`` is not who the config belongs to.
+
+        A config root the account did not create itself -- an installer's, or a
+        directory restored from a backup -- would otherwise cost that account
+        every server in it. The files beside this one are already read against
+        the home, so reading this one against the directory made two answers
+        for one question.
+        """
+        (self.home / ".grok" / "config.toml").write_text(self.SERVER)
+        from scripts.coding_discovery_tools import path_containment as pc
+        real_owner = pc._owner_uid
+
+        def alien_grok_dir(path):
+            uid = real_owner(path)
+            return uid + 1 if str(path).endswith(".grok") else uid
+
+        with mock.patch.object(pc, "_owner_uid", alien_grok_dir):
+            configs = self._globals()
+
+        self.assertEqual(1, len(configs),
+                         "the config directory's owner is not the test")
+
     def test_the_path_reported_is_the_grok_root(self):
         (self.home / ".grok" / "config.toml").write_text(self.SERVER)
         self.assertEqual(str(self.home / ".grok"), self._globals()[0]["path"])

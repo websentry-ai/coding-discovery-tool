@@ -429,6 +429,13 @@ def collect_grok_global_mcp_configs(user_homes: Iterable[Path]) -> List[Dict]:
 
     A root scan reads every home and its own: root runs the tool like any other
     user, and nothing else would report its config.
+
+    Bounded by the home when the config root is inside it, so the owner the file
+    is matched against is the account rather than whoever owns the config
+    directory -- the same choice ``collect_grok_global_rules`` makes over the
+    files beside this one. A relocated root is outside the home, so there it
+    falls back to the root itself; bounding to the home would refuse the file
+    the account declared.
     """
     configs: List[Dict] = []
     seen = set()
@@ -436,17 +443,19 @@ def collect_grok_global_mcp_configs(user_homes: Iterable[Path]) -> List[Dict]:
         config_dir = grok_config_dir(user_home)
         if config_dir is None:
             continue
-        boundary = _real_dir(config_dir)
-        if boundary in seen:
+        in_home = owned_boundary(user_home, config_dir)
+        key = _real_dir(config_dir)
+        if key in seen:
             continue
-        seen.add(boundary)
+        seen.add(key)
+        boundary = _real_dir(user_home) if in_home else key
         try:
             config = read_grok_toml_mcp_config(config_dir / GROK_CONFIG_FILENAME, boundary)
         except Exception as e:  # one unreadable home must not cost the others theirs
             logger.warning(f"Skipping {GROK_CLI_TOOL_NAME} config under {user_home}: {e}")
             continue
         if config:
-            if owned_boundary(user_home, config_dir) is None:
+            if in_home is None:
                 # A relocated root is outside the home, and the per-user filter
                 # keeps only what the home owns -- so key it to the home.
                 config["path"] = str(user_home)

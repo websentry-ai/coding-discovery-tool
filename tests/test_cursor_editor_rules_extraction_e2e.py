@@ -416,7 +416,7 @@ class AToolsOwnConfigDirIsNotAProject(unittest.TestCase):
     second time, under a project root of ``~/.grok``.
     """
 
-    def test_the_shape_is_refused_wherever_a_home_is_laid_out_canonically(self):
+    def test_a_config_dirs_file_is_refused_in_any_home_layout(self):
         for path, refused in (
             (Path.home() / ".codex" / "AGENTS.md", True),
             (Path.home() / ".claude" / "AGENTS.md", True),
@@ -426,6 +426,10 @@ class AToolsOwnConfigDirIsNotAProject(unittest.TestCase):
             (Path("/root/AGENTS.md"), True),
             (Path("/root/.codex/AGENTS.md"), True),
             (Path("/root/repo/AGENTS.md"), False),
+            # a home on another mount: the hidden dir is still a config dir
+            (Path("/srv/home/alice/.codex/AGENTS.md"), True),
+            (Path("/export/home/alice/.grok/AGENTS.md"), True),
+            (Path("/srv/home/alice/repo/AGENTS.md"), False),
             (Path.home() / "AGENTS.md", True),              # the user's own
             (Path.home() / "repo" / "AGENTS.md", False),     # a real project
             (Path.home() / "repo" / "svc" / "AGENTS.md", False),

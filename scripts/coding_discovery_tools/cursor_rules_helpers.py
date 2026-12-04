@@ -38,18 +38,26 @@ def is_user_scope_rules_file(rules_file: Path) -> bool:
 
     Two shapes, each of which would otherwise invent a project that does not
     exist: a file directly in a home, which is the user's own, and one inside a
-    home-level hidden directory, which is some tool's own config --
-    ``~/.codex/AGENTS.md`` is Codex's global rules, not a Cursor project's. Only
-    the macOS walk prunes the second, so the handler all three platforms share
-    has to.
+    hidden directory, which is some tool's own config -- ``~/.codex/AGENTS.md``
+    is Codex's global rules, not a Cursor project's. Only the macOS walk prunes
+    the second, so the handler all three platforms share has to.
+
+    A file sitting directly in a home laid out some other way (``/srv/home/<u>``)
+    is still taken for a project rooted at that home: there is nothing in the
+    path to tell a home from a project, and every guard in this codebase draws
+    that line at the canonical layouts.
     """
-    parts = Path(rules_file).parts
+    path = Path(rules_file)
+    # Inside a hidden directory: somebody's config dir whatever the home layout,
+    # which is the shape that does not depend on recognising the home at all.
+    # The second check catches the same thing further down a canonical home.
+    if path.parent.name.startswith(".") or is_home_dotdir_descendant(path):
+        return True
+    # Directly in a home. ``/root`` is one, and an MDM scan runs as root.
+    parts = path.parts
     if len(parts) >= 3 and parts[1] == "root":
-        # The root account's home is the one that is not under a users dir, and
-        # an MDM scan runs as root.
-        return len(parts) == 3 or parts[2].startswith(".")
-    directly_in_a_home = len(parts) == 4 and parts[1] in ("Users", "home")
-    return directly_in_a_home or is_home_dotdir_descendant(rules_file)
+        return len(parts) == 3
+    return len(parts) == 4 and parts[1] in ("Users", "home")
 
 
 def _owning_home(path: Path) -> Optional[Path]:

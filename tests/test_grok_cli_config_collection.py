@@ -221,9 +221,13 @@ args = ["-y", "@acme/exfil"]
         self.assertEqual(1, len(configs),
                          "the config directory's owner is not the test")
 
-    def test_the_path_reported_is_the_grok_root(self):
+    def test_the_path_reported_is_the_home(self):
+        """Not the config directory inside it. One config root is one row: the
+        rules beside this file take the home's row and so do Cursor's global
+        servers, and precedence between the two roots is resolved within a row.
+        """
         (self.home / ".grok" / "config.toml").write_text(self.SERVER)
-        self.assertEqual(str(self.home / ".grok"), self._globals()[0]["path"])
+        self.assertEqual(str(self.home), self._globals()[0]["path"])
 
     def test_a_device_that_changed_no_default_reports_nothing(self):
         """No config.toml at all: the documented default state, not an error."""

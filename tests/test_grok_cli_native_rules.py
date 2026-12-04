@@ -33,6 +33,7 @@ from scripts.coding_discovery_tools.macos_extraction_helpers import (
 )
 from scripts.coding_discovery_tools.toml_mcp_helpers import (
     GROK_DIR_NAME,
+    collect_grok_global_mcp_configs,
     extract_grok_mcp_from_dir,
     walk_for_grok_toml_mcp_configs,
 )
@@ -287,6 +288,30 @@ class _AlienOwner(object):
     @property
     def st_uid(self):
         return self._st.st_uid + 1
+
+
+class OneConfigRootIsOneReportRow(unittest.TestCase):
+    """``config.toml`` and the rules beside it must land on the same row.
+
+    Precedence between the native and the compat config root is resolved within
+    a row, so splitting one root across two rows makes it unreachable -- and the
+    two halves of one config root would be reported as two separate places.
+    """
+
+    def test_the_servers_and_the_rules_share_the_home_row(self):
+        with fake_home() as tmp:
+            home = Path(tmp)
+            plant(home, ".grok/config.toml", '[mcp_servers.github]\ncommand = "x"\n')
+            plant(home, ".grok/AGENTS.md", "global agents")
+            plant(home, ".grok/rules/org.md", "org rule")
+
+            mcp_rows = {c["path"] for c in collect_grok_global_mcp_configs([home])}
+            rule_rows = {p["project_root"] for p in collect_grok_global_rules([home])}
+
+            self.assertEqual({str(home)}, mcp_rows,
+                             "the global servers are not on the home's row")
+            self.assertEqual(mcp_rows, rule_rows,
+                             "one config root was split across two rows")
 
 
 class AnAdminPushedGlobalRuleIsRead(unittest.TestCase):

@@ -425,17 +425,21 @@ def _read_all(fd: int, limit: int) -> bytes:
 
 
 def collect_grok_global_mcp_configs(user_homes: Iterable[Path]) -> List[Dict]:
-    """Each given user's own ``config.toml``, de-duplicated by path.
+    """Each given user's own ``config.toml``, reported against that home.
 
     A root scan reads every home and its own: root runs the tool like any other
     user, and nothing else would report its config.
 
+    Keyed to the home wherever the config root sits, so one root is one row --
+    the row the rules beside this file take, and the row Cursor's global servers
+    take, which is what lets the native half take precedence over the compat
+    half. De-duplicated by config root, so two homes sharing one are read once.
+
     Bounded by the home when the config root is inside it, so the owner the file
     is matched against is the account rather than whoever owns the config
-    directory -- the same choice ``collect_grok_global_rules`` makes over the
-    files beside this one. A relocated root is outside the home, so there it
-    falls back to the root itself; bounding to the home would refuse the file
-    the account declared.
+    directory. A relocated root is outside the home, so there it falls back to
+    the root itself; bounding to the home would refuse the file the account
+    declared.
     """
     configs: List[Dict] = []
     seen = set()
@@ -455,10 +459,11 @@ def collect_grok_global_mcp_configs(user_homes: Iterable[Path]) -> List[Dict]:
             logger.warning(f"Skipping {GROK_CLI_TOOL_NAME} config under {user_home}: {e}")
             continue
         if config:
-            if in_home is None:
-                # A relocated root is outside the home, and the per-user filter
-                # keeps only what the home owns -- so key it to the home.
-                config["path"] = str(user_home)
+            # Keyed to the home, as every tool's global config is and as the
+            # rules beside this file are: one config root belongs on one row.
+            # It is also what lets the native half take precedence over the
+            # compat half, which is resolved within a row.
+            config["path"] = str(user_home)
             configs.append(config)
     return configs
 

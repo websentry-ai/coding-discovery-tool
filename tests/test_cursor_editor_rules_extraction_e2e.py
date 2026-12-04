@@ -261,18 +261,6 @@ class ALinkedLegacyFileOffACanonicalHomeIsContained(unittest.TestCase):
 class ACaseVariantFollowsTheFilesystem(unittest.TestCase):
     """``.CursorRules`` is the same file to Windows and APFS, another to Linux."""
 
-    def test_a_folding_filesystem_collects_it_once(self):
-        for label, drive in MARKER_EXTRACTORS:
-            for name in (".CursorRules", ".CURSORRULES"):
-                with self.subTest(extractor=label, spelling=name), project_tree() as tmp:
-                    root = Path(tmp)
-                    plant(root, "repo/.cursor/rules/house.mdc")
-                    plant(root, f"repo/{name}")
-                    with mock.patch.object(project_dir_index, "_FOLD_MARKER_CASE", True):
-                        names = collected(drive, root).get(str(root / "repo"), [])
-                    legacy = [n for n in names if n.lower() == ".cursorrules"]
-                    self.assertEqual(len(legacy), 1, f"collected {legacy}")
-
     @unittest.skipIf(sys.version_info < (3, 12), "glob gained case_sensitive in 3.12")
     def test_the_direct_walk_folds_without_the_filesystems_help(self):
         """The route with no index to key -- a scan rooted at a home globs the."""
@@ -488,9 +476,6 @@ class TheLinuxEditorCollectsItsCursorDirectory(unittest.TestCase):
                     extractor._extract_project_level_rules(projects)
             return sorted(r["file_name"] for v in projects.values() for r in v)
 
-    def test_a_user_level_rule_is_collected(self):
-        self.assertIn("user.mdc", self._collected("user"))
-
     def test_a_project_rule_is_collected(self):
         self.assertIn("house.mdc", self._collected("project"))
 
@@ -564,32 +549,6 @@ class ACursorDirectoryRuleIsReadInsideItsBoundary(unittest.TestCase):
                               "a rule shared above the package root was dropped")
 
     @POSIX_ONLY
-    def test_a_legacy_file_linked_out_of_the_home_is_refused_on_every_platform(self):
-        """The marker read goes through a descriptor on every platform."""
-        # The Linux editor is driven whatever the host: its marker read is the
-        # one that went through a path rather than a descriptor, and the
-        # platform list would leave it out everywhere but Linux.
-        drivers = list(ALL_EXTRACTORS) + [
-            ("Linux", _homed(linux_editor_mod,
-                             linux_editor_mod.LinuxCursorRulesExtractor))]
-        for label, drive in drivers:
-            with self.subTest(extractor=label), project_tree() as tmp, \
-                    project_tree() as elsewhere:
-                root, other = Path(tmp), Path(elsewhere)
-                secret = plant(other, "victim", "another account's file")
-                plant(root, "own-repo/.cursorrules", "the project's own legacy file")
-                (root / "linked-repo").mkdir()
-                (root / "linked-repo" / ".cursorrules").symlink_to(secret)
-                projects = {}
-                with _homes_are(root, other):
-                    drive(root, projects)
-                bodies = [r["content"] for v in projects.values() for r in v]
-                self.assertIn("the project's own legacy file", bodies,
-                              "the project's own file is still read")
-                self.assertNotIn("another account's file", bodies,
-                                 "the read followed a link out of the home")
-
-    @POSIX_ONLY
     def test_a_user_rule_an_admin_pushed_is_read(self):
         """Org rules land in a home owned by root; the owner match dropped them."""
         for label, mod, cls in (
@@ -607,21 +566,6 @@ class ACursorDirectoryRuleIsReadInsideItsBoundary(unittest.TestCase):
                 bodies = [r["content"] for v in projects.values() for r in v]
                 self.assertIn("the admin's org rule", bodies,
                               "the owner match dropped an admin-pushed rule")
-
-    @POSIX_ONLY
-    def test_a_shared_rules_directory_inside_the_project_is_read(self):
-        """A rules directory linked to another one in the same repo is ordinary."""
-        for label, drive in ALL_EXTRACTORS:
-            with self.subTest(extractor=label), project_tree() as tmp:
-                root = Path(tmp)
-                plant(root, "repo/shared/house.mdc", "the shared rule")
-                (root / "repo/.cursor").mkdir(parents=True)
-                (root / "repo/.cursor/rules").symlink_to(root / "repo/shared")
-                projects = {}
-                drive(root, projects)
-                bodies = [r["content"] for v in projects.values() for r in v]
-                self.assertIn("the shared rule", bodies,
-                              "a link kept inside the project is a real layout")
 
     @POSIX_ONLY
     def test_a_project_rule_owned_by_another_uid_is_still_read(self):

@@ -898,7 +898,8 @@ class AHomeIsRecognisedWhateverItsCase(unittest.TestCase):
         from scripts.coding_discovery_tools.path_containment import home_for_path
         self.assertIsNone(home_for_path("/srv/app/x"),
                           "an ordinary directory must not become a home")
-        self.assertEqual(home_for_path("/users/bob/x"), "/users/bob")
+        # Built the way the function builds it, so the separator is this host's.
+        self.assertEqual(home_for_path("/users/bob/x"), str(Path("/users/bob")))
 
 
 class ARelativeRootIsNotARelocation(unittest.TestCase):
@@ -921,6 +922,13 @@ class ARelativeRootIsNotARelocation(unittest.TestCase):
                                  "a cwd-relative root was taken as a relocation")
                 self.assertEqual(ahi.grok_bin_dir(self.home, {"GROK_BIN_DIR": value}),
                                  self.home / ".grok" / "bin")
+
+    def test_a_drive_relative_override_is_not_one(self):
+        """``C:temp`` carries a drive and is still resolved against the working
+        directory on it, which is the case this rejects."""
+        self.assertEqual(PureWindowsPath("C:temp").root, "",
+                         "a drive-relative path is not rooted")
+        self.assertNotEqual(PureWindowsPath("C:/temp").root, "")
 
     def test_a_rooted_override_is_one(self):
         import scripts.coding_discovery_tools.agent_host_identity as ahi

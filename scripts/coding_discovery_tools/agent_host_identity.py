@@ -62,15 +62,18 @@ def _rooted_override(env: Mapping[str, str], name: str) -> Optional[Path]:
 
     A working-directory-relative one names whatever sits under the scan's own
     cwd, which is not where the CLI ran, and no home test can see through it --
-    so an unrelated directory would be read and keyed to this user. Anchored is
-    the test, not ``is_absolute``: a Windows path may be rooted on the current
-    drive rather than naming one, and that still names a fixed location.
+    so an unrelated directory would be read and keyed to this user.
+
+    Rooted is the test. ``is_absolute`` is too strict, calling ``\\opt\\grok``
+    relative because it is rooted on the current drive rather than naming one;
+    ``anchor`` is too loose, accepting ``C:temp``, which has a drive and is still
+    resolved against the working directory on it.
     """
     value = (env.get(name) or "").strip()
     if not value:
         return None
     candidate = Path(value)
-    return candidate if candidate.anchor else None
+    return candidate if candidate.root else None
 
 
 def grok_home(user_home, environ: Optional[Mapping[str, str]] = None) -> Path:

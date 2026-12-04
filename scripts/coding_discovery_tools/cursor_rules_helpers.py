@@ -174,13 +174,19 @@ def _add_contained_rule(
     """Read one rule file inside its own boundary and file it under the project.
 
     A root scan reads every home, so a rules file that is a link out of one
-    would report another account's file as this user's rules. A project's file
-    is read strictly; a user's own global rules may be a link inside their home,
-    where a dotfile manager keeps them.
+    would report another account's file as this user's rules. A link that stays
+    inside the boundary is read: a dotfile manager keeps a global rule outside
+    the config dir, and a shared rules directory is an ordinary repo layout.
+
+    The owner match is asked only of a user's own global rules, where a foreign
+    owner is a real signal. Against a project directory it would drop the rules
+    of a repo deployed under root while stopping nothing.
     """
+    boundary = Path(project_root_str)
+    own_global = scope == "user"
     rule_info = extract_rule_file_contained(
         rule_file, find_root_func, scope=scope,
-        user_home=Path(project_root_str) if scope == "user" else None,
+        link_boundary=boundary, check_owner=own_global,
     )
     if rule_info:
         add_func(rule_info, project_root_str, projects_by_root)

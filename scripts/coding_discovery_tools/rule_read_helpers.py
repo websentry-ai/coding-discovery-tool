@@ -217,26 +217,32 @@ def extract_rule_file_contained(
     scope: str = "project",
     user_home: Optional[Path] = None,
     link_boundary: Optional[Path] = None,
+    check_owner: bool = True,
 ) -> Optional[Dict]:
     """``extract_single_rule_file`` shape, read through ``read_rule_file_contained``.
 
-    Project-scope files are read strictly (no symlink, single link, owned by the
-    project root). ``scope="user"`` files (the user's own global config) may be a
-    symlink from a dotfile manager, but must resolve inside ``user_home`` and be
-    owned by that user. ``link_boundary`` is that same allowance for a file the
-    caller has already decided may be a link, while it stays a project's: the
-    link is followed and the opened descriptor contained to that boundary.
+    By default a project-scope file is read strictly (no symlink, single link,
+    owned by the project root), and a ``scope="user"`` file -- the user's own
+    global config -- may be a dotfile-manager symlink that resolves inside
+    ``user_home``. ``link_boundary`` is that same allowance for any file the
+    caller has decided may be a link: it is followed and the opened descriptor
+    contained to that boundary, whether the boundary is a home or a project.
+    ``check_owner=False`` drops the owner match, which a home-rooted boundary
+    wants and a project directory does not (see ``read_grok_toml_mcp_config``).
     ``.json``/``.jsonc`` content passes through ``redact_secret_values``.
     Returns None when the read is refused.
     """
     try:
         project_root = find_project_root_func(rule_file)
         if link_boundary is not None:
-            contained = read_rule_file_contained(rule_file, link_boundary, allow_symlink=True)
+            contained = read_rule_file_contained(rule_file, link_boundary,
+                                                 allow_symlink=True, check_owner=check_owner)
         elif scope == "user" and user_home is not None:
-            contained = read_rule_file_contained(rule_file, user_home, allow_symlink=True)
+            contained = read_rule_file_contained(rule_file, user_home,
+                                                 allow_symlink=True, check_owner=check_owner)
         else:
-            contained = read_rule_file_contained(rule_file, project_root, allow_symlink=False)
+            contained = read_rule_file_contained(rule_file, project_root,
+                                                 allow_symlink=False, check_owner=check_owner)
         if contained is None:
             return None
         content, truncated, size, last_modified = contained
@@ -389,7 +395,7 @@ def _open_contained(rule_file, root, allow_symlink, *, extra_flags: int = 0) -> 
     return fd
 
 
-def _open_checked(rule_file: Path, containment_root, allow_symlink: bool):
+def _open_checked(rule_file: Path, containment_root, allow_symlink: bool, check_owner: bool = True):
     """(fd, stat) of a contained regular file owned by the root's owner, or None. The caller closes fd."""
     if containment_root is None:
         logger.info(f"Refusing rule file {rule_file}: no containment root")
@@ -406,7 +412,7 @@ def _open_checked(rule_file: Path, containment_root, allow_symlink: bool):
             logger.info(f"Refusing rule file {rule_file}: multiply-linked (nlink={st.st_nlink})")
             refuse = True
         # A file owned by a different uid is not this owner's, even in-tree.
-        if not refuse and st.st_uid != os.stat(str(containment_root)).st_uid:
+        if not refuse and check_owner and st.st_uid != os.stat(str(containment_root)).st_uid:
             logger.info(f"Refusing rule file {rule_file}: owned by uid {st.st_uid}, root owner differs")
             refuse = True
     except OSError:
@@ -438,7 +444,8 @@ def sha256_file_contained(rule_file: Path, containment_root, *, allow_symlink: b
 
 
 def read_rule_file_contained(
-    rule_file: Path, containment_root, *, allow_symlink: bool = False, max_size: int = MAX_CONFIG_FILE_SIZE
+    rule_file: Path, containment_root, *, allow_symlink: bool = False,
+    check_owner: bool = True, max_size: int = MAX_CONFIG_FILE_SIZE
 ) -> Optional[Tuple[str, bool, int, str]]:
     """Read a rule file's text through the safe boundary, or None if refused.
 
@@ -447,11 +454,11 @@ def read_rule_file_contained(
     component from the root with ``O_NOFOLLOW`` and refuses a multiply-linked file;
     ``allow_symlink=True`` (the user's own global rules) follows the link so a dotfile
     manager works, then contains the resolved descriptor to the home. The file must be
-    a regular file owned by the root's owner. Never raises.
+    a regular file, and the root's owner unless ``check_owner=False``. Never raises.
     """
     fd = None
     try:
-        opened = _open_checked(rule_file, containment_root, allow_symlink)
+        opened = _open_checked(rule_file, containment_root, allow_symlink, check_owner)
         if opened is None:
             return None
         fd, st = opened

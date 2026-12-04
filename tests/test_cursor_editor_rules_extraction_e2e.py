@@ -700,6 +700,20 @@ class TheLinuxEditorCollectsItsCursorDirectory(unittest.TestCase):
         self.assertIn("house.mdc", self._collected("project"))
 
 
+class _AlienOwner(object):
+    """A stat result whose uid belongs to nobody in the tree under test."""
+
+    def __init__(self, st):
+        self._st = st
+
+    def __getattr__(self, name):
+        return getattr(self._st, name)
+
+    @property
+    def st_uid(self):
+        return self._st.st_uid + 1
+
+
 class ACursorDirectoryRuleIsReadInsideItsBoundary(unittest.TestCase):
     """A ``.cursor`` rule file is read only from within its own boundary.
 
@@ -726,6 +740,41 @@ class ACursorDirectoryRuleIsReadInsideItsBoundary(unittest.TestCase):
                               "the project's own rule is still read")
                 self.assertNotIn("another account's file", bodies,
                                  "the read followed a link out of the project")
+
+    @POSIX_ONLY
+    def test_a_shared_rules_directory_inside_the_project_is_read(self):
+        """A rules directory linked to another one in the same repo is ordinary."""
+        for label, drive in EDITOR_EXTRACTORS:
+            with self.subTest(extractor=label), project_tree() as tmp:
+                root = Path(tmp)
+                plant(root, "repo/shared/house.mdc", "the shared rule")
+                (root / "repo/.cursor").mkdir(parents=True)
+                (root / "repo/.cursor/rules").symlink_to(root / "repo/shared")
+                projects = {}
+                drive(root, projects)
+                bodies = [r["content"] for v in projects.values() for r in v]
+                self.assertIn("the shared rule", bodies,
+                              "a link kept inside the project is a real layout")
+
+    @POSIX_ONLY
+    def test_a_project_rule_owned_by_another_uid_is_still_read(self):
+        """A repo deployed under root carries its user's rules legitimately.
+
+        Owner-matching a project directory would drop them while stopping
+        nothing, which is why the Grok config reader asks for no match either.
+        """
+        for label, drive in EDITOR_EXTRACTORS:
+            with self.subTest(extractor=label), project_tree() as tmp:
+                root = Path(tmp)
+                plant(root, "repo/.cursor/rules/house.mdc", "the project's own rule")
+                projects = {}
+                real_fstat = os.fstat
+                with mock.patch("os.fstat",
+                                lambda fd: _AlienOwner(real_fstat(fd))):
+                    drive(root, projects)
+                bodies = [r["content"] for v in projects.values() for r in v]
+                self.assertIn("the project's own rule", bodies,
+                              "the owner match was asked of a project directory")
 
     @POSIX_ONLY
     def test_a_user_rule_that_links_out_of_the_home_is_refused(self):

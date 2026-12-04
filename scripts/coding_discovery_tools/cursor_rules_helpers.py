@@ -51,9 +51,8 @@ def symlinked_legacy_rules_file(project_root_path: Path) -> Optional[Path]:
     The shared marker index judges the link itself, so a linked legacy file never
     reaches the marker handler. A link to a rules file elsewhere in the same repo
     or to one a dotfile manager keeps elsewhere in the same home is a real layout
-    and was reported before the marker route, so it still is -- but only within
-    that home: a root scan reads every home, where a link out of one would report
-    another account's file as this project's rules.
+    and was reported before the marker route, so it still is. See
+    ``legacy_rules_file_is_readable`` for how far out of the project it may point.
     """
     legacy = project_root_path / ".cursorrules"
     try:
@@ -66,11 +65,12 @@ def symlinked_legacy_rules_file(project_root_path: Path) -> Optional[Path]:
 def legacy_rules_file_is_readable(legacy_file: Path) -> bool:
     """True when this ``.cursorrules`` may be read for the project it sits in.
 
-    A plain file always. A link only when it resolves inside the home that owns
-    the project: a dotfile manager keeps the real file outside the repo, which is
-    a real layout, while a root scan reads every home, where a link out of the
-    home would report another account's file as this project's rules. Off a
-    canonical layout there is no home to bound it to, so the project is.
+    A plain file always. A link only within the home that owns the project: a
+    dotfile manager keeps the real file outside the repo, which is a real layout,
+    while a root scan reads every home, where a link out of one would report
+    another account's file as this project's rules. Off a canonical layout --
+    ``/srv/app``, ``C:\\dev\\app`` -- no home owns the project, so there is no
+    account to credit it to and the link is read, as the walk read it before.
     """
     try:
         if not legacy_file.is_file():
@@ -78,8 +78,9 @@ def legacy_rules_file_is_readable(legacy_file: Path) -> bool:
         if not legacy_file.is_symlink():
             return True
         home = home_for_path(legacy_file)
-        boundary = Path(home) if home is not None else legacy_file.parent
-        return is_within(legacy_file, _real(boundary))
+        if home is None:
+            return True
+        return is_within(legacy_file, _real(home))
     except OSError:
         return False
 

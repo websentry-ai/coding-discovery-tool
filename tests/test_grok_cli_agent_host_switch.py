@@ -604,6 +604,29 @@ class AScanOfYourOwnHomeStillReadsTheVersion(unittest.TestCase):
         self.assertEqual(row["name"], "Grok CLI")
         self.assertEqual(row["version"], "1.2.3")
 
+    def test_a_relocated_install_survives_a_preserved_environment(self):
+        """``sudo -E``: the home comes from the environment, the privilege does not.
+
+        The detector resolves its home from the environment, so the same
+        environment names the account -- and the confirmation has to read it
+        there too. Deriving the account from the running process instead found
+        the relocated install and then disowned it, leaving a device that has
+        the Grok CLI out of the inventory altogether.
+        """
+        import scripts.coding_discovery_tools.agent_host_identity as ahi
+
+        relocated = Path(self._tmp.name) / "elsewhere" / "grokroot"
+        _executable(relocated / "bin" / "grok")
+
+        with patch(f"{_HOME}.home", return_value=self.home), \
+                patch.dict(os.environ, {"GROK_HOME": str(relocated)}), \
+                patch.object(ahi, "_is_own_passwd_home", return_value=False), \
+                patch(f"{_GROK_MOD}.run_command", return_value="grok 1.2.3"):
+            row = GrokCliDetector().detect()
+
+        self.assertIsNotNone(row, "a relocated install the environment declared was dropped")
+        self.assertEqual(row["install_path"], str(relocated / "bin" / "grok"))
+
 
 class TheTwoCursorGroupDetectorsNeverDoubleCount(unittest.TestCase):
     """Both register under the ``cursor`` group id, so this pins what that means."""

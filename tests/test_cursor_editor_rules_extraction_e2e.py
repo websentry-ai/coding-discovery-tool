@@ -25,6 +25,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from scripts.coding_discovery_tools import project_dir_index
 from scripts.coding_discovery_tools.cursor_rules_helpers import (
     is_user_scope_rules_file,
+    legacy_rules_file_is_readable,
 )
 from scripts.coding_discovery_tools.macos.cursor.cursor_rules_extractor import (
     MacOSCursorRulesExtractor,
@@ -317,6 +318,51 @@ class ASymlinkedLegacyFileIsStillCollected(unittest.TestCase):
 
                     self.assertNotIn(".cursorrules", names,
                                      "a link out of the home was followed")
+
+
+class ALinkedLegacyFileOffACanonicalHomeIsStillRead(unittest.TestCase):
+    """A repo kept outside every home -- ``C:\\dev\\app``, ``/srv/app``.
+
+    The link is bounded by the home that owns the project, so that a root scan
+    cannot report one account's file as another's rules. No home owns a project
+    off a canonical layout, so there is no account to credit it to and the
+    bound has nothing to do -- the walk read these before and still must.
+    """
+
+    @POSIX_ONLY
+    def test_a_project_outside_every_home_keeps_its_linked_rules(self):
+        with tempfile.TemporaryDirectory() as outside:   # not under any home
+            repo = Path(outside) / "srv" / "app"
+            repo.mkdir(parents=True)
+            dotfiles = Path(tempfile.mkdtemp(dir=str(Path.home())))
+            self.addCleanup(shutil.rmtree, dotfiles, ignore_errors=True)
+            real = dotfiles / "cursorrules"
+            real.write_text("shared across repos")
+            legacy = repo / ".cursorrules"
+            legacy.symlink_to(real)
+
+            self.assertTrue(
+                legacy_rules_file_is_readable(legacy),
+                "a dotfile-managed rules file in a repo off a canonical home is in use",
+            )
+
+    @POSIX_ONLY
+    def test_a_link_out_of_the_projects_own_home_is_still_refused(self):
+        """The guard the case above must not undo."""
+        with tempfile.TemporaryDirectory() as outside:
+            secret = Path(outside) / "secret.txt"
+            secret.write_text("another account's file")
+
+            with project_tree() as tmp:
+                repo = Path(tmp) / "repo"
+                repo.mkdir()
+                legacy = repo / ".cursorrules"
+                legacy.symlink_to(secret)
+
+                self.assertFalse(
+                    legacy_rules_file_is_readable(legacy),
+                    "a link out of the home that owns the project was followed",
+                )
 
 
 class ACaseVariantFollowsTheFilesystem(unittest.TestCase):

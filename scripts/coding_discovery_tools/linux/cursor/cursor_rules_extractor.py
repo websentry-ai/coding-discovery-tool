@@ -9,6 +9,7 @@ from ...constants import MAX_SEARCH_DEPTH, scan_dir_entries
 from ...cursor_rules_helpers import (
     extract_cursor_rules_from_dir,
     legacy_rules_file_is_readable,
+    is_user_scope_rules_file,
 )
 from ...linux_extraction_helpers import (
     add_rule_to_project,
@@ -112,10 +113,12 @@ class LinuxCursorRulesExtractor(BaseCursorRulesExtractor):
                             root_path, item, projects_by_root, current_depth + 1
                         )
                     elif _entry.is_file() and item.name == ".cursorrules":
-                        # A home's own file is the user's, not a project's, and a
-                        # link is read only when it stays inside the project.
+                        # A home's own file is the user's, not a project's, one
+                        # in a tool's config dir is that tool's, and a link is
+                        # read only when it stays inside the home.
                         if (should_process_file(item, root_path)
                                 and not is_user_level_tool_dir(item)
+                                and not is_user_scope_rules_file(item)
                                 and legacy_rules_file_is_readable(item)):
                             extract_and_add_rule(
                                 item, find_cursor_project_root, add_rule_to_project,

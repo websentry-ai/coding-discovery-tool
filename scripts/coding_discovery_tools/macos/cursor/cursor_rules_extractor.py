@@ -16,6 +16,7 @@ from typing import List, Dict
 from ...coding_tool_base import BaseCursorRulesExtractor
 from ...constants import MAX_SEARCH_DEPTH, scan_dir_entries
 from ...cursor_rules_helpers import (
+    is_user_scope_rules_file,
     is_cursor_rule_md_file, is_agents_md_file, extract_cursor_rules_from_dir,
     LEGACY_RULES_MARKERS,
     symlinked_legacy_rules_file,
@@ -176,10 +177,11 @@ class MacOSCursorRulesExtractor(BaseCursorRulesExtractor):
         the legacy format predates that directory and a repo that never migrated
         has nothing else, so keying off the directory missed the project whole.
         """
-        # A legacy file sitting directly in a home is the user's own, not a
-        # project's: reporting it project-scope would invent a project rooted at
-        # the whole home. The directory callback refuses the same shape.
-        if is_user_level_tool_dir(legacy_file):
+        # A file directly in a home would invent a project rooted at the whole
+        # home, which the directory callback refuses too, and one inside a tool's
+        # config dir is that tool's. The CLI reads the home as a working
+        # directory and does collect that one.
+        if is_user_level_tool_dir(legacy_file) or is_user_scope_rules_file(legacy_file):
             return
 
         extract_and_add_rule(

@@ -266,14 +266,50 @@ class AScanOfYourOwnHomeHonoursYourEnvironment(unittest.TestCase):
         for name in ("cursor-agent", "agent", "grok"):
             _link(self.home / ".local" / "bin" / name, host)
 
-        # The home is a fixture, so both gates on "is this my own home" have to
-        # be told so: the detector's, and the one the install roots read.
+        # The home is a fixture, so every gate on "is this my own home" has to be
+        # told so: the detector's two, and the one the install roots read.
         with _patch.object(utd, "_is_scanning_users_own_home", return_value=True), \
+             _patch.object(utd, "_is_own_passwd_home", return_value=True), \
              _patch.object(ahi, "_is_own_passwd_home", return_value=True), \
              _patch.dict(os.environ, {"GROK_HOME": str(elsewhere)}):
             self.assertIsNone(_detect_cursor_cli(StubCursorCliDetector(), self.home))
             row = _detect_grok_cli(StubGrokCliDetector(), self.home)
         self.assertIsNotNone(row)
+        self.assertEqual(row["version"], "1.0.82")
+
+
+@unittest.skipIf(os.name == "nt", "builds POSIX symlink layouts")
+class APrivilegedSelfScanStillReadsItsOwnEnvironment(unittest.TestCase):
+    """An MDM run is privileged and visits its own home among the others.
+
+    Its environment still describes its own account, so an install that lives
+    only under a relocated root is found there -- the config reader already keys
+    off the same gate, and detection disagreeing left the device reporting a
+    config for a tool it said was not installed. Running the binary stays
+    refused while privileged; only reading the environment does not.
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self._tmp.name) / "root"
+        self.home.mkdir(parents=True)
+        self.addCleanup(self._tmp.cleanup)
+
+    def test_the_relocated_install_is_detected(self):
+        from unittest.mock import patch as _patch
+        import scripts.coding_discovery_tools.user_tool_detector as utd
+        import scripts.coding_discovery_tools.agent_host_identity as ahi
+
+        moved = self.home / "srv" / "grok"
+        host = _executable(moved / "bin" / "agent-host-1.0.82-linux-x64")
+        _link(moved / "bin" / "grok", host)
+
+        with _patch.object(utd, "_is_scanning_users_own_home", return_value=False), \
+             _patch.object(utd, "_is_own_passwd_home", return_value=True), \
+             _patch.object(ahi, "_is_own_passwd_home", return_value=True), \
+             _patch.dict(os.environ, {"GROK_HOME": str(moved)}):
+            row = _detect_grok_cli(StubGrokCliDetector(), self.home)
+        self.assertIsNotNone(row, "a privileged self-scan lost its own install")
         self.assertEqual(row["version"], "1.0.82")
 
 

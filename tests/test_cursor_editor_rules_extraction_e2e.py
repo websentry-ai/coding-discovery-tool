@@ -356,14 +356,14 @@ class AnAgentsMdOnlyProjectIsFound(unittest.TestCase):
                 )
 
 
-class AUserLevelAgentsMdIsNotAProject(unittest.TestCase):
-    """``~/AGENTS.md`` is the user's own file, not a project's.
+class AHomeLevelAgentsMdIsAProjectAtTheHome(unittest.TestCase):
+    """``~/AGENTS.md`` is the rule a session started in the home loads.
 
-    It reaches the marker handler exactly as a project's would, and reported
-    project-scope it would invent a project rooted at the whole home.
+    The CLI reads it from whatever directory it runs in, and the home is one of
+    them, so it is collected and keyed there -- as Codex's extractor keys its own.
     """
 
-    def test_nothing_is_reported_for_it(self):
+    def test_it_is_reported_against_the_home(self):
         self.assertTrue(AGENTS_HANDLER_CLASSES,
                         "this platform's CLI extractor is not covered")
         agents = Path.home() / "AGENTS.md"
@@ -376,21 +376,21 @@ class AUserLevelAgentsMdIsNotAProject(unittest.TestCase):
                 projects = {}
                 getattr(cls(), handler)(agents, projects)
                 self.assertEqual(
-                    projects, {},
-                    "a home-level AGENTS.md is not a project's rules file",
+                    {str(Path.home()): ["AGENTS.md"]},
+                    {root: [r["file_name"] for r in rules]
+                     for root, rules in projects.items()},
                 )
 
 
-class AUserLevelLegacyFileIsNotAProject(unittest.TestCase):
-    """``~/.cursorrules`` belongs to the user, not to a project.
+class AHomeLevelLegacyFileIsAProjectAtTheHome(unittest.TestCase):
+    """``~/.cursorrules`` is read for a session started in the home.
 
-    The marker route indexes files by name, so it reaches this one as readily as
-    a project's. Reported project-scope it would invent a project rooted at the
-    whole home -- and on Linux and Windows nothing in the walk prunes it, so the
-    handler is the only place that can refuse it.
+    The CLI collects it and keys it to the home, as it does the home's
+    ``AGENTS.md``. The editor keeps refusing it: its ``.cursor`` directory route
+    has refused the home level since before this change.
     """
 
-    def test_nothing_is_reported_for_it(self):
+    def test_it_is_reported_against_the_home(self):
         self.assertTrue(HANDLER_CLASSES, "this platform's extractors are not covered")
         legacy = Path.home() / ".cursorrules"
         if not legacy.exists():   # never clobber a real one
@@ -401,9 +401,14 @@ class AUserLevelLegacyFileIsNotAProject(unittest.TestCase):
             with self.subTest(extractor=label):
                 projects = {}
                 getattr(cls(), handler)(legacy, projects)
+                # The editor's own directory route has always refused a home-level
+                # file, and this change is not the place to widen it.
+                expected = ({str(Path.home()): [".cursorrules"]}
+                            if label.endswith("CLI") else {})
                 self.assertEqual(
-                    projects, {},
-                    "a home-level legacy file is not a project's rules file",
+                    expected,
+                    {root: [r["file_name"] for r in rules]
+                     for root, rules in projects.items()},
                 )
 
 
@@ -423,18 +428,22 @@ class AToolsOwnConfigDirIsNotAProject(unittest.TestCase):
             (Path("/home/someone/.grok/AGENTS.md"), True),
             (Path("C:/Users/someone/.codex/AGENTS.md"), True),
             # root's home is not under a users dir, and an MDM scan runs as root
-            (Path("/root/AGENTS.md"), True),
             (Path("/root/.codex/AGENTS.md"), True),
             (Path("/root/repo/AGENTS.md"), False),
             # deeper in a config dir: a plugin's or an extension's own file
             (Path("/root/.claude/plugins/marketplaces/repo/AGENTS.md"), True),
             (Path("/root/.vscode-server/extensions/ext/AGENTS.md"), True),
             (Path.home() / ".claude/plugins/marketplaces/repo/AGENTS.md", True),
+            # the same, on a home this tool cannot recognise as one
+            (Path("/srv/home/alice/.codex/plugins/pkg/AGENTS.md"), True),
+            (Path("/export/home/alice/.vscode-server/extensions/e/AGENTS.md"), True),
+            # the rule a session started in the home loads: a project at the home
+            (Path("/root/AGENTS.md"), False),
             # a home on another mount: the hidden dir is still a config dir
             (Path("/srv/home/alice/.codex/AGENTS.md"), True),
             (Path("/export/home/alice/.grok/AGENTS.md"), True),
             (Path("/srv/home/alice/repo/AGENTS.md"), False),
-            (Path.home() / "AGENTS.md", True),              # the user's own
+            (Path.home() / "AGENTS.md", False),             # the home as a project
             (Path.home() / "repo" / "AGENTS.md", False),     # a real project
             (Path.home() / "repo" / "svc" / "AGENTS.md", False),
         ):

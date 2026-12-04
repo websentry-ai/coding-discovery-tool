@@ -33,25 +33,17 @@ GROK_GLOBAL_RULES_FILENAME = "AGENTS.md"
 
 
 def is_user_scope_rules_file(rules_file: Path) -> bool:
-    """True when this project-root marker is not a project's file at all.
+    """True when this project-root marker is a tool's own file, not a project's.
 
-    Two layouts are the user's own rather than a project's: a file directly in a
-    home, and one anywhere inside a hidden directory under that home, which is
-    some tool's own config -- ``~/.codex/AGENTS.md`` is Codex's global rules and
-    ``~/.claude/plugins/<pkg>/AGENTS.md`` a plugin's, neither a project's.
+    Every agent keeps its instructions in a hidden directory: ``~/.codex/AGENTS.md``
+    is Codex's global rules and ``~/.claude/plugins/<pkg>/AGENTS.md`` a plugin's
+    bundled copy, so a marker anywhere inside one belongs to that tool. Needs no
+    home layout, which is what makes it hold on a home sitting anywhere.
 
-    A file in a home laid out some other way (``/srv/home/<u>``) is still taken
-    for a project rooted there: nothing in a path tells a home from a directory.
+    A file in a home itself is kept: it is the rule a session started there loads,
+    and the sibling extractors collect it the same way.
     """
-    path = Path(rules_file)
-    if path.parent.name.startswith("."):
-        return True
-    home = home_for_path(path)
-    if home is None:
-        return False
-    inside = path.relative_to(home).parts
-    # Directly in the home, or below one of its hidden directories.
-    return len(inside) == 1 or any(part.startswith(".") for part in inside[:-1])
+    return any(part.startswith(".") for part in Path(rules_file).parts[:-1])
 
 def symlinked_legacy_rules_file(project_root_path: Path) -> Optional[Path]:
     """The project's ``.cursorrules`` when it is a link inside the project.

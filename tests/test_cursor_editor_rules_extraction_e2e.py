@@ -773,6 +773,21 @@ class ACursorDirectoryRuleIsReadInsideItsBoundary(unittest.TestCase):
                               "the owner match was asked of a project directory")
 
     @POSIX_ONLY
+    def test_a_marker_owned_by_another_uid_is_still_read(self):
+        """The same call for the marker route: a project is not an owner."""
+        for label, cls, handler in HANDLER_CLASSES:
+            with self.subTest(extractor=label), project_tree() as tmp:
+                root = Path(tmp)
+                marker = plant(root, "repo/.cursorrules", "the project's own rule")
+                projects = {}
+                real_fstat = os.fstat
+                with mock.patch("os.fstat", lambda fd: _AlienOwner(real_fstat(fd))):
+                    getattr(cls(), handler)(marker, projects)
+                bodies = [r["content"] for v in projects.values() for r in v]
+                self.assertIn("the project's own rule", bodies,
+                              "the owner match was asked of a project directory")
+
+    @POSIX_ONLY
     def test_a_user_rule_that_links_out_of_the_home_is_refused(self):
         for label, mod, cls in (
                 ("Linux", linux_editor_mod, linux_editor_mod.LinuxCursorRulesExtractor),

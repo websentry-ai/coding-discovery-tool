@@ -92,10 +92,15 @@ def add_marker_rules_file(
     file would just repeat the index's own check, open to the same swap. The
     directory route sets ``vetted_link``, and even then the link is followed
     only into the boundary it was vetted against, enforced on the descriptor.
+
+    The owner match is not asked, for the same reason the ``.cursor`` reader
+    does not ask it of a project: a repo deployed under root carries its user's
+    rules legitimately, and dropping them stops nothing.
     """
     rule_info = extract_rule_file_contained(
         rules_file, find_root_func, scope="project",
         link_boundary=legacy_link_boundary(rules_file) if vetted_link else None,
+        check_owner=False,
     )
     if not rule_info:
         return

@@ -211,6 +211,7 @@ except ImportError:
         CursorCliSettingsExtractorFactory,
         CursorCliMCPConfigExtractorFactory,
         GrokCliMCPConfigExtractorFactory,
+        GrokCliRulesExtractorFactory,
         CursorCliRulesExtractorFactory,
         CursorSkillsExtractorFactory,
         ClineSkillsExtractorFactory,

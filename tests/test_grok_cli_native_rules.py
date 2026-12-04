@@ -25,16 +25,10 @@ from scripts.coding_discovery_tools import ai_tools_discovery as discovery_mod
 from scripts.coding_discovery_tools import project_dir_index
 from scripts.coding_discovery_tools.cursor_rules_helpers import (
     collect_grok_global_rules,
-    extract_grok_rules_from_dir,
     walk_for_grok_rules_dirs,
 )
-from scripts.coding_discovery_tools.macos_extraction_helpers import (
-    extract_project_level_mcp_configs_with_fallback,
-)
 from scripts.coding_discovery_tools.toml_mcp_helpers import (
-    GROK_DIR_NAME,
     collect_grok_global_mcp_configs,
-    extract_grok_mcp_from_dir,
     walk_for_grok_toml_mcp_configs,
 )
 
@@ -340,6 +334,11 @@ class TheRulesWalkSharesTheMcpWalksIndex(unittest.TestCase):
     They are served one subtree index only while they agree on the skip id and
     on ``(root_path, current_dir)``. Passing the root as its own ``current_dir``
     keys a separate index and walks the whole disk a second time.
+
+    The two walks are driven over the same ``(root, top_dir)`` pairs the shared
+    project-level helpers pass, rather than through one of those helpers: each is
+    platform-specific, and the macOS one skips ``/home`` wholesale -- so driving
+    it would test the host's layout rather than the keying.
     """
 
     def test_the_two_walks_build_one_index_between_them(self):
@@ -350,20 +349,23 @@ class TheRulesWalkSharesTheMcpWalksIndex(unittest.TestCase):
                 (grok / "rules").mkdir(parents=True)
                 (grok / "config.toml").write_text('[mcp_servers.s]\ncommand = "x"\n')
                 plant(grok, "rules/house.md", "a project rule")
+            top_dirs = sorted(d for d in root.iterdir() if d.is_dir())
 
             project_dir_index.clear_cache()
-            configs = extract_project_level_mcp_configs_with_fallback(
-                root, GROK_DIR_NAME, None, extract_grok_mcp_from_dir,
-                walk_for_grok_toml_mcp_configs, lambda _p: False)
+            configs = []
+            for top in top_dirs:
+                walk_for_grok_toml_mcp_configs(root, top, configs, None,
+                                               lambda _p: False, current_depth=1)
             after_mcp = len(project_dir_index._INDEX_CACHE)
 
-            rules = extract_project_level_mcp_configs_with_fallback(
-                root, GROK_DIR_NAME, None, extract_grok_rules_from_dir,
-                walk_for_grok_rules_dirs, lambda _p: False)
+            rules = []
+            for top in top_dirs:
+                walk_for_grok_rules_dirs(root, top, rules, None,
+                                         lambda _p: False, current_depth=1)
 
             self.assertEqual(len(project_dir_index._INDEX_CACHE), after_mcp,
                              "the rules walk indexed the tree a second time")
-            self.assertEqual(len(configs), 2, "and still finds every config")
+            self.assertEqual(2, len(configs), "and still finds every config")
             self.assertEqual(
                 sorted(r["file_name"] for p in rules for r in p["rules"]),
                 ["house.md", "house.md"], "and still finds every rule")

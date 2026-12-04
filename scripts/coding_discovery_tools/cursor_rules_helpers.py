@@ -8,6 +8,8 @@ Cursor rules extractors to avoid code duplication.
 from pathlib import Path
 from typing import Dict, List, Optional
 
+from .path_containment import _real, is_within
+
 
 #: Cursor's legacy project rules file. It predates ``.cursor/`` and a repo that
 #: never migrated has nothing else, so it has to be matched as a project-root
@@ -16,15 +18,19 @@ LEGACY_RULES_MARKERS = frozenset({".cursorrules"})
 
 
 def symlinked_legacy_rules_file(project_root_path: Path) -> Optional[Path]:
-    """The project's ``.cursorrules`` when it is a link, else None.
+    """The project's ``.cursorrules`` when it is a link inside the project.
 
     The shared marker index judges the link itself, so a linked legacy file never
-    reaches the marker handler. A repo that keeps it as a link to a rules file
-    elsewhere in its tree was reported before the marker route and still is.
+    reaches the marker handler. A link to a rules file elsewhere in the same repo
+    is a real layout and was reported before the marker route, so it still is --
+    but only within the project: a root scan reads every home, where a link out
+    of the tree would report another account's file as this project's rules.
     """
     legacy = project_root_path / ".cursorrules"
     try:
-        return legacy if legacy.is_symlink() and legacy.is_file() else None
+        if not legacy.is_symlink() or not legacy.is_file():
+            return None
+        return legacy if is_within(legacy, _real(project_root_path)) else None
     except OSError:
         return None
 

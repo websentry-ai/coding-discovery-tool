@@ -200,6 +200,46 @@ class ASymlinkedLegacyFileIsStillCollected(unittest.TestCase):
                     "the directory callback is the only route that reads it",
                 )
 
+    @unittest.skipIf(os.name == "nt", "creating a symlink on Windows needs privilege")
+    def test_a_link_out_of_the_project_is_refused(self):
+        """A root scan reads every home, so a link planted in one project would
+        otherwise report another account's file as that project's rules."""
+        for label, cls in EDITOR_EXTRACTORS + CLI_EXTRACTORS:
+            with self.subTest(extractor=label), project_tree() as tmp:
+                project_dir_index.clear_cache()
+                root = Path(tmp)
+                plant(root, "elsewhere/secret.txt", "another account's file")
+                plant(root, "repo/.cursor/rules/house.mdc")
+                (root / "repo" / ".cursorrules").symlink_to(root / "elsewhere" / "secret.txt")
+
+                names = collected(cls, root).get(str(root / "repo"), [])
+
+                self.assertNotIn(".cursorrules", names,
+                                 "a link out of the project was followed")
+
+
+class ACaseVariantOfTheLegacyFileIsFound(unittest.TestCase):
+    """``.CursorRules`` is the same file to Windows and to APFS.
+
+    The read this replaced built the path and called ``exists()``, which matched
+    whatever the filesystem matched; the marker index compares names itself, so
+    it has to fold case to find what that read found.
+    """
+
+    def test_it_is_collected_once(self):
+        for label, cls in EDITOR_EXTRACTORS + CLI_EXTRACTORS:
+            for name in (".CursorRules", ".CURSORRULES"):
+                with self.subTest(extractor=label, spelling=name), project_tree() as tmp:
+                    project_dir_index.clear_cache()
+                    root = Path(tmp)
+                    plant(root, "repo/.cursor/rules/house.mdc")
+                    plant(root, f"repo/{name}")
+
+                    names = collected(cls, root).get(str(root / "repo"), [])
+                    legacy = [n for n in names if n.lower() == ".cursorrules"]
+
+                    self.assertEqual(len(legacy), 1, f"collected {legacy}")
+
 
 class AUserLevelLegacyFileIsNotAProject(unittest.TestCase):
     """``~/.cursorrules`` belongs to the user, not to a project.

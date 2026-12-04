@@ -24,7 +24,7 @@ from ...macos_extraction_helpers import (
     is_running_as_root,
     scan_user_directories,
 )
-from ...cursor_rules_helpers import LEGACY_RULES_MARKERS, symlinked_legacy_rules_file
+from ...cursor_rules_helpers import PROJECT_RULES_MARKERS, symlinked_legacy_rules_file
 
 logger = logging.getLogger(__name__)
 
@@ -85,8 +85,8 @@ class MacOSCursorCliRulesExtractor(BaseCursorCliRulesExtractor):
             walk_for_tool_directories(
                 root, current, ".cursor", self._extract_rules_from_cursor_directory,
                 projects, current_depth,
-                file_marker_names=LEGACY_RULES_MARKERS,
-                extract_from_file_func=self._extract_legacy_rules_file,
+                file_marker_names=PROJECT_RULES_MARKERS,
+                extract_from_file_func=self._extract_project_rules_file,
             )
 
         extract_project_level_rules_with_fallback(
@@ -95,8 +95,8 @@ class MacOSCursorCliRulesExtractor(BaseCursorCliRulesExtractor):
             self._extract_rules_from_cursor_directory,
             walk_for_cursor_dirs,
             projects_by_root,
-            file_marker_names=LEGACY_RULES_MARKERS,
-            extract_from_file_func=self._extract_legacy_rules_file,
+            file_marker_names=PROJECT_RULES_MARKERS,
+            extract_from_file_func=self._extract_project_rules_file,
         )
 
     def _extract_rules_from_cursor_directory(self, cursor_dir: Path, projects_by_root: Dict[str, List[Dict]]) -> None:
@@ -121,22 +121,22 @@ class MacOSCursorCliRulesExtractor(BaseCursorCliRulesExtractor):
 
         linked_legacy = symlinked_legacy_rules_file(cursor_dir.parent)
         if linked_legacy is not None:
-            self._extract_legacy_rules_file(linked_legacy, projects_by_root)
+            self._extract_project_rules_file(linked_legacy, projects_by_root)
 
-    def _extract_legacy_rules_file(self, legacy_file: Path, projects_by_root: Dict[str, List[Dict]]) -> None:
-        """One project's legacy ``.cursorrules``, found as a project-root marker.
+    def _extract_project_rules_file(self, rules_file: Path, projects_by_root: Dict[str, List[Dict]]) -> None:
+        """One project's rules file, found as a project-root marker.
 
-        Matched as a file in its own right, not beside a ``.cursor/`` directory:
-        the legacy format predates that directory and a repo that never migrated
-        has nothing else, so keying off the directory missed the project whole.
+        ``.cursorrules`` and ``AGENTS.md`` are each read at a project root with
+        no ``.cursor/`` directory beside them, so keying off that directory
+        missed such a project whole.
         """
-        # A legacy file sitting directly in a home is the user's own, not a
-        # project's: reporting it project-scope would invent a project rooted at
-        # the whole home.
-        if is_user_level_tool_dir(legacy_file):
+        # A file sitting directly in a home is the user's own, not a project's:
+        # reporting it project-scope would invent a project rooted at the whole
+        # home.
+        if is_user_level_tool_dir(rules_file):
             return
 
-        rule_info = extract_single_rule_file(legacy_file, find_cursor_project_root, scope="project")
+        rule_info = extract_single_rule_file(rules_file, find_cursor_project_root, scope="project")
         if rule_info:
             project_root = rule_info.get('project_root')
             if project_root:

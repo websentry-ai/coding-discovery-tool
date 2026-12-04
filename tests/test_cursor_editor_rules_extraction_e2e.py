@@ -68,25 +68,40 @@ ALL_EXTRACTORS = {
               ("Windows CLI", _rooted(WindowsCursorCliRulesExtractor))),
 }.get(sys.platform, ())
 
-#: Only the macOS and Windows editors collect AGENTS.md; the CLI extractors and
-#: the Linux editor have no such sweep, so asserting one of them would be wrong.
+#: Every extractor that collects AGENTS.md: the editors on their own sweep, the
+#: CLI extractors through the shared marker index. The Linux editor is the one
+#: left out -- it has no such sweep, so asserting it would be wrong.
 AGENTS_EXTRACTORS = {
-    "darwin": (("macOS", _rooted(MacOSCursorRulesExtractor)),),
-    "win32": (("Windows", _rooted(WindowsCursorRulesExtractor)),),
+    "darwin": (("macOS", _rooted(MacOSCursorRulesExtractor)),
+               ("macOS CLI", _rooted(MacOSCursorCliRulesExtractor))),
+    "linux": (("Linux CLI", _homed(linux_cli_mod, linux_cli_mod.LinuxCursorCliRulesExtractor)),),
+    "win32": (("Windows", _rooted(WindowsCursorRulesExtractor)),
+              ("Windows CLI", _rooted(WindowsCursorCliRulesExtractor))),
 }.get(sys.platform, ())
+
+#: The extractors that reach ``AGENTS.md`` through the shared marker index, so a
+#: project keeping one and nothing else is still found. The editors do not: their
+#: sweep runs from a ``.cursor`` directory, so a project without one is invisible
+#: to them -- as it is on staging, and not this change's to fix.
+STANDALONE_AGENTS_EXTRACTORS = tuple(
+    e for e in AGENTS_EXTRACTORS if e[0].endswith("CLI")
+)
 
 #: The extractors that find the legacy file through the shared marker index. The
 #: Linux editor keeps its own walk and compares the name itself, so folding case
 #: is not its rule to follow.
 MARKER_EXTRACTORS = tuple(e for e in ALL_EXTRACTORS if e[0] != "Linux")
 
-#: The classes whose legacy read is a marker handler that can be called directly.
+#: The classes whose project-rules read is a marker handler that can be called
+#: directly, with the handler's name: the CLI extractors take ``AGENTS.md`` on
+#: the same route, so theirs is not named for the legacy file alone.
 HANDLER_CLASSES = {
-    "darwin": (("macOS", MacOSCursorRulesExtractor),
-               ("macOS CLI", MacOSCursorCliRulesExtractor)),
-    "linux": (("Linux CLI", linux_cli_mod.LinuxCursorCliRulesExtractor),),
-    "win32": (("Windows", WindowsCursorRulesExtractor),
-              ("Windows CLI", WindowsCursorCliRulesExtractor)),
+    "darwin": (("macOS", MacOSCursorRulesExtractor, "_extract_legacy_rules_file"),
+               ("macOS CLI", MacOSCursorCliRulesExtractor, "_extract_project_rules_file")),
+    "linux": (("Linux CLI", linux_cli_mod.LinuxCursorCliRulesExtractor,
+               "_extract_project_rules_file"),),
+    "win32": (("Windows", WindowsCursorRulesExtractor, "_extract_legacy_rules_file"),
+              ("Windows CLI", WindowsCursorCliRulesExtractor, "_extract_project_rules_file")),
 }.get(sys.platform, ())
 
 POSIX_ONLY = unittest.skipIf(os.name == "nt", "creating a symlink on Windows needs privilege")
@@ -263,6 +278,51 @@ class ACaseVariantFollowsTheFilesystem(unittest.TestCase):
                 self.assertEqual(bool(seen), dispatched, f"{name} -> {seen}")
 
 
+class AnAgentsMdOnlyProjectIsFound(unittest.TestCase):
+    """No ``.cursor`` directory and no legacy file -- only ``AGENTS.md``.
+
+    The CLI reads it at the root of whatever repo it is run in, so a project that
+    keeps its instructions there and nothing else is still a project with rules.
+    """
+
+    def test_the_project_is_reported(self):
+        self.assertTrue(STANDALONE_AGENTS_EXTRACTORS,
+                        "this platform's CLI extractor is not covered")
+        for label, drive in STANDALONE_AGENTS_EXTRACTORS:
+            with self.subTest(extractor=label), project_tree() as tmp:
+                root = Path(tmp)
+                plant(root, "agents-repo/AGENTS.md", "# house rules")
+
+                self.assertEqual(
+                    collected(drive, root),
+                    {str(root / "agents-repo"): ["AGENTS.md"]},
+                )
+
+
+class AUserLevelAgentsMdIsNotAProject(unittest.TestCase):
+    """``~/AGENTS.md`` is the user's own file, not a project's.
+
+    It reaches the marker handler exactly as a project's would, and reported
+    project-scope it would invent a project rooted at the whole home.
+    """
+
+    def test_nothing_is_reported_for_it(self):
+        self.assertTrue(HANDLER_CLASSES, "this platform's extractors are not covered")
+        agents = Path.home() / "AGENTS.md"
+        if not agents.exists():   # never clobber a real one
+            agents.write_text("user level body")
+            self.addCleanup(agents.unlink)
+
+        for label, cls, handler in HANDLER_CLASSES:
+            with self.subTest(extractor=label):
+                projects = {}
+                getattr(cls(), handler)(agents, projects)
+                self.assertEqual(
+                    projects, {},
+                    "a home-level AGENTS.md is not a project's rules file",
+                )
+
+
 class AUserLevelLegacyFileIsNotAProject(unittest.TestCase):
     """``~/.cursorrules`` belongs to the user, not to a project.
 
@@ -279,10 +339,10 @@ class AUserLevelLegacyFileIsNotAProject(unittest.TestCase):
             legacy.write_text("user level body")
             self.addCleanup(legacy.unlink)
 
-        for label, cls in HANDLER_CLASSES:
+        for label, cls, handler in HANDLER_CLASSES:
             with self.subTest(extractor=label):
                 projects = {}
-                cls()._extract_legacy_rules_file(legacy, projects)
+                getattr(cls(), handler)(legacy, projects)
                 self.assertEqual(
                     projects, {},
                     "a home-level legacy file is not a project's rules file",

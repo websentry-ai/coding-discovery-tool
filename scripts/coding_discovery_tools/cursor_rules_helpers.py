@@ -6,15 +6,30 @@ Cursor rules extractors to avoid code duplication.
 """
 
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, Iterable, List, Optional
 
+from .agent_host_identity import grok_config_dir
 from .path_containment import _real, is_within
+from .rule_read_helpers import extract_rule_file_contained
 
 
 #: Cursor's legacy project rules file. It predates ``.cursor/`` and a repo that
 #: never migrated has nothing else, so it has to be matched as a project-root
 #: marker in its own right rather than found beside that directory.
 LEGACY_RULES_MARKERS = frozenset({".cursorrules"})
+
+#: ``AGENTS.md`` is a project-root rules file in its own right -- no directory
+#: beside it either. The vendor documents it for the terminal agent at the repo
+#: root and in any working directory below it, and the editor extractors already
+#: collect it, so the CLI that shares that binary reports it too.
+AGENTS_MD_MARKERS = frozenset({"AGENTS.md"})
+
+#: Every project-root rules file matched as a file rather than beside a directory.
+PROJECT_RULES_MARKERS = LEGACY_RULES_MARKERS | AGENTS_MD_MARKERS
+
+#: The Grok CLI's own global rules file, beside its ``config.toml`` in the config
+#: root the Cursor extractors never read.
+GROK_GLOBAL_RULES_FILENAME = "AGENTS.md"
 
 
 def symlinked_legacy_rules_file(project_root_path: Path) -> Optional[Path]:
@@ -138,3 +153,35 @@ def extract_cursor_rules_from_dir(
             rules_dir, extract_func, find_root_func, add_func,
             projects_by_root, project_root_str, scope
         )
+
+
+def collect_grok_global_rules(user_homes: Iterable[Path]) -> List[Dict]:
+    """Each given user's own ``<grok home>/AGENTS.md``, de-duplicated by path.
+
+    The vendor documents it as the global rules file, read in every project the
+    CLI runs in, so it is reported against the home that owns it. A user who
+    never wrote one has none, which is the common case and not a failure.
+    """
+    projects: List[Dict] = []
+    seen = set()
+    for user_home in user_homes:
+        config_dir = grok_config_dir(user_home)
+        if config_dir is None:
+            continue
+        rules_file = config_dir / GROK_GLOBAL_RULES_FILENAME
+        try:
+            if not rules_file.is_file():
+                continue
+        except OSError:
+            continue
+        key = _real(rules_file)
+        if key in seen:
+            continue
+        seen.add(key)
+        home = Path(user_home)
+        rule_info = extract_rule_file_contained(
+            rules_file, lambda _f, root=home: root, scope="user", user_home=home
+        )
+        if rule_info:
+            projects.append({"project_root": str(home), "rules": [rule_info]})
+    return projects

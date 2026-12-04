@@ -63,29 +63,37 @@ class EveryCursorExtractorPassesTheMarker(unittest.TestCase):
     """Read from the source of each extractor, so a platform left unwired fails
     here rather than silently reporting nothing on that OS."""
 
+    #: ``marker set``, ``handler`` expected per extractor. The editors take the
+    #: legacy name alone -- they collect ``AGENTS.md`` on their own walk, so
+    #: matching it here too would report it twice for the same project.
     EXTRACTORS = (
-        ("macos", "cursor", "cursor_rules_extractor"),
-        ("macos", "cursor_cli", "cursor_cli_rules_extractor"),
-        ("linux", "cursor_cli", "cursor_cli_rules_extractor"),
-        ("windows", "cursor", "cursor_rules_extractor"),
-        ("windows", "cursor_cli", "cursor_cli_rules_extractor"),
+        ("macos", "cursor", "cursor_rules_extractor",
+         "LEGACY_RULES_MARKERS", "_extract_legacy_rules_file"),
+        ("macos", "cursor_cli", "cursor_cli_rules_extractor",
+         "PROJECT_RULES_MARKERS", "_extract_project_rules_file"),
+        ("linux", "cursor_cli", "cursor_cli_rules_extractor",
+         "PROJECT_RULES_MARKERS", "_extract_project_rules_file"),
+        ("windows", "cursor", "cursor_rules_extractor",
+         "LEGACY_RULES_MARKERS", "_extract_legacy_rules_file"),
+        ("windows", "cursor_cli", "cursor_cli_rules_extractor",
+         "PROJECT_RULES_MARKERS", "_extract_project_rules_file"),
     )
 
     def test_each_extractor_wires_the_marker_into_its_walk(self):
         import inspect, importlib
-        for platform, tool, module in self.EXTRACTORS:
+        for platform, tool, module, markers, handler in self.EXTRACTORS:
             mod = importlib.import_module(
                 f"scripts.coding_discovery_tools.{platform}.{tool}.{module}")
             src = inspect.getsource(mod)
             with self.subTest(platform=platform, tool=tool):
-                self.assertIn("file_marker_names=LEGACY_RULES_MARKERS", src)
-                self.assertIn("_extract_legacy_rules_file", src)
+                self.assertIn(f"file_marker_names={markers}", src)
+                self.assertIn(handler, src)
 
     def test_the_legacy_read_left_the_directory_callback(self):
         """Both routes cover the same tree, so reading it in the directory
         callback too would report the file twice for a project holding both."""
         import inspect, importlib
-        for platform, tool, module in self.EXTRACTORS:
+        for platform, tool, module, _markers, _handler in self.EXTRACTORS:
             mod = importlib.import_module(
                 f"scripts.coding_discovery_tools.{platform}.{tool}.{module}")
             src = inspect.getsource(mod)

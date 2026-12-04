@@ -130,6 +130,7 @@ try:
     from .skill_folder_helpers import attach_skill_folders
     from .plugin_extraction_helpers import extract_claude_code_plugins, extract_cursor_plugins, build_plugin_install_path_lookup, extract_plugin_skills
     from .agent_host_identity import GROK_CLI_TOOL_NAME
+    from .cursor_rules_helpers import collect_grok_global_rules
     from .path_containment import owned_boundary
     from .s3_uploader import compute_payload_hash
     from .shared_contents import has_repeated_texts
@@ -226,6 +227,7 @@ except ImportError:
     from scripts.coding_discovery_tools.skill_folder_helpers import attach_skill_folders
     from scripts.coding_discovery_tools.plugin_extraction_helpers import extract_claude_code_plugins, extract_cursor_plugins, build_plugin_install_path_lookup, extract_plugin_skills
     from scripts.coding_discovery_tools.agent_host_identity import GROK_CLI_TOOL_NAME
+    from scripts.coding_discovery_tools.cursor_rules_helpers import collect_grok_global_rules
     from scripts.coding_discovery_tools.path_containment import owned_boundary
     from scripts.coding_discovery_tools.s3_uploader import compute_payload_hash
     from scripts.coding_discovery_tools.shared_contents import has_repeated_texts
@@ -1550,6 +1552,30 @@ class AIToolsDetector:
         logger.info(f"  ✓ Found {len(native['projects'])} own-config MCP project(s)")
         self._merge_mcp_configs_into_projects(native["projects"], projects_dict)
         log_mcp_details(projects_dict, GROK_CLI_TOOL_NAME)
+
+    def _merge_grok_cli_native_rules(self, projects_dict: Dict[str, Dict]) -> None:
+        """Add the Grok CLI's own global ``AGENTS.md`` to a report built from Cursor's files.
+
+        Project-level ``AGENTS.md`` arrives with the Cursor CLI rules, which match
+        it as a project-root marker; only the global one lives in a config root
+        that extractor never reads.
+        """
+        logger.info(f"  Extracting {GROK_CLI_TOOL_NAME} rules from its own config...")
+        try:
+            rules_projects = collect_grok_global_rules(_scan_user_homes())
+        except Exception as e:
+            logger.error(f"Error extracting {GROK_CLI_TOOL_NAME} rules: {e}", exc_info=True)
+            report_to_sentry(
+                e, {"phase": "extract", "tool_name": GROK_CLI_TOOL_NAME}, level="warning"
+            )
+            return
+
+        if not rules_projects:
+            logger.info(f"  ℹ No {GROK_CLI_TOOL_NAME} rules in its own config")
+            return
+
+        logger.info(f"  ✓ Found {len(rules_projects)} own-config rules file(s)")
+        self._merge_rules_into_projects(rules_projects, projects_dict)
 
     def _merge_desktop_surface_claudeai_connectors(self, projects_dict: Dict[str, Dict]) -> None:
         """Add the claude.ai connector project to a desktop-app surface's report."""
@@ -3765,6 +3791,7 @@ class AIToolsDetector:
                 self.extract_all_cursor_cli_rules,
             )
             self._merge_grok_cli_native_mcp(projects_dict)
+            self._merge_grok_cli_native_rules(projects_dict)
 
         elif tool_name.lower() == "cursor cli":
             projects_dict = self._process_tool_with_rules_and_mcp(

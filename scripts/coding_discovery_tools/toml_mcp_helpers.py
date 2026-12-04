@@ -20,7 +20,7 @@ from .mcp_extraction_helpers import (
     transform_mcp_servers_to_array,
 )
 from .constants import MAX_CONFIG_FILE_SIZE
-from .path_containment import NotContainedError, open_contained
+from .path_containment import NotContainedError, open_contained, owned_boundary
 # The boundary must carry the same normalisation open_contained compares
 # against, or on a case-insensitive filesystem nothing ever matches.
 from .path_containment import _real as _real_dir
@@ -446,6 +446,10 @@ def collect_grok_global_mcp_configs(user_homes: Iterable[Path]) -> List[Dict]:
             logger.warning(f"Skipping {GROK_CLI_TOOL_NAME} config under {user_home}: {e}")
             continue
         if config:
+            if owned_boundary(user_home, config_dir) is None:
+                # A relocated root is outside the home, and the per-user filter
+                # keeps only what the home owns -- so key it to the home.
+                config["path"] = str(user_home)
             configs.append(config)
     return configs
 

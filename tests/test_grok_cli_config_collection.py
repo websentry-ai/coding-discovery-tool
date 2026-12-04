@@ -63,6 +63,7 @@ from scripts.coding_discovery_tools.agent_host_identity import (  # noqa: E402
 from scripts.coding_discovery_tools.project_dir_index import clear_cache  # noqa: E402
 from scripts.coding_discovery_tools import toml_mcp_helpers as toml_mod  # noqa: E402
 from scripts.coding_discovery_tools import utils as utils_mod  # noqa: E402
+from scripts.coding_discovery_tools import agent_host_identity as ahi_mod  # noqa: E402
 from scripts.coding_discovery_tools.toml_mcp_helpers import (  # noqa: E402
     collect_grok_global_mcp_configs,
     read_codex_toml_mcp_config,
@@ -208,13 +209,30 @@ args = ["-y", "@acme/exfil"]
         (moved / "config.toml").write_text(self.SERVER)
         self.assertEqual(moved, grok_config_dir(self.home, environ={"GROK_HOME": str(moved)}))
 
-    def test_a_relocation_outside_the_home_is_not_read(self):
-        """A report carries only projects under the home it belongs to, so a root
-        outside it could never be attributed to that user anyway."""
+    def test_a_relocation_outside_every_home_is_read(self):
+        """The account chose the location, so what it holds is that account's --
+        and a report carries only projects under the home it belongs to, so it is
+        keyed to the home rather than to a directory the report would drop."""
         moved = Path(self.tmp.name) / "elsewhere"
         moved.mkdir()
         (moved / "config.toml").write_text(self.SERVER)
-        self.assertIsNone(grok_config_dir(self.home, environ={"GROK_HOME": str(moved)}))
+        self.assertEqual(
+            moved, grok_config_dir(self.home, environ={"GROK_HOME": str(moved)}))
+
+        with mock.patch.dict(os.environ, {"GROK_HOME": str(moved)}, clear=False), \
+             mock.patch.object(ahi_mod, "_is_own_passwd_home", return_value=True):
+            globals_ = self._globals()
+        self.assertEqual(1, len(globals_), globals_)
+        self.assertEqual(str(self.home), globals_[0]["path"],
+                         "keyed outside the home, the per-user filter drops it")
+
+    def test_a_relocation_into_another_home_is_refused(self):
+        """That is somebody else's config: crediting it here would report their
+        servers and rules as this user's."""
+        self.assertIsNone(grok_config_dir(
+            self.home, environ={"GROK_HOME": "/Users/not-me/.grok"}))
+        self.assertIsNone(grok_config_dir(
+            self.home, environ={"GROK_HOME": "/home/not-me/.grok"}))
 
     def test_our_grok_home_is_not_applied_to_another_users_home(self):
         """``$GROK_HOME`` is read from the scanning process, so a privileged scan

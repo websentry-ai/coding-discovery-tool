@@ -49,6 +49,21 @@ def owned_boundary(owner_home: PathLike, boundary: PathLike) -> Optional[str]:
     return boundary_real if _inside(boundary_real, home_real) else None
 
 
+def home_for_path(path: PathLike) -> Optional[str]:
+    """The home directory ``path`` sits in, by canonical layout, else None.
+
+    ``/Users/<u>``, ``/home/<u>``, ``<drive>\\Users\\<u>`` and ``/root``. Only
+    those, like every other home test here: nothing in a path distinguishes a
+    home on another mount from an ordinary directory.
+    """
+    parts = Path(path).parts
+    if len(parts) >= 2 and parts[1] == "root":
+        return str(Path(*parts[:2]))
+    if len(parts) >= 3 and parts[1] in ("Users", "home"):
+        return str(Path(*parts[:3]))
+    return None
+
+
 def is_within(path: PathLike, boundary_real: str) -> bool:
     """True if ``path`` resolves to a location inside ``boundary_real``."""
     try:

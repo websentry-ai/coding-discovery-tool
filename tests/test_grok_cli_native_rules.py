@@ -63,6 +63,36 @@ class TheGlobalRulesFileIsCollected(unittest.TestCase):
             self.assertEqual(len(collect_grok_global_rules([home, home])), 1)
 
 
+class ARelocatedConfigRootIsStillThisUsers(unittest.TestCase):
+    """``$GROK_HOME`` moves the config root; the rules file goes with it.
+
+    Read from wherever the account pointed it, and reported against the home that
+    owns the account, since a report carries only projects under that home.
+    """
+
+    def test_the_rules_file_is_read_from_the_relocated_root(self):
+        import scripts.coding_discovery_tools.agent_host_identity as ahi
+        with fake_home() as tmp, tempfile.TemporaryDirectory() as moved:
+            home = Path(tmp)
+            (Path(moved) / "AGENTS.md").write_text("# relocated rules")
+
+            with mock.patch.dict(os.environ, {"GROK_HOME": moved}, clear=False), \
+                 mock.patch.object(ahi, "_is_own_passwd_home", return_value=True):
+                projects = collect_grok_global_rules([home])
+
+            self.assertEqual(len(projects), 1, projects)
+            self.assertEqual(projects[0]["project_root"], str(home),
+                             "keyed to the relocated root, the report drops it")
+            self.assertEqual(projects[0]["rules"][0]["file_name"], "AGENTS.md")
+
+    def test_a_root_pointed_into_another_home_reads_nothing(self):
+        with fake_home() as tmp:
+            home = Path(tmp)
+            with mock.patch.dict(os.environ, {"GROK_HOME": "/Users/not-me/.grok"},
+                                 clear=False):
+                self.assertEqual(collect_grok_global_rules([home]), [])
+
+
 class TheGlobalRulesFileReachesTheReport(unittest.TestCase):
     """The merge, driven as the Grok CLI branch drives it."""
 

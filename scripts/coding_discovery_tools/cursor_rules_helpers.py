@@ -10,7 +10,7 @@ from typing import Dict, Iterable, List, Optional
 
 from .agent_host_identity import grok_config_dir
 from .mcp_extraction_helpers import is_home_dotdir_descendant
-from .path_containment import _real, is_within
+from .path_containment import _real, home_for_path, is_within, owned_boundary
 from .rule_read_helpers import extract_rule_file_contained
 
 
@@ -60,19 +60,6 @@ def is_user_scope_rules_file(rules_file: Path) -> bool:
     return len(parts) == 4 and parts[1] in ("Users", "home")
 
 
-def _owning_home(path: Path) -> Optional[Path]:
-    """The home ``path`` sits under, on the canonical layouts above, or None.
-
-    ``/root`` included: it is a home that is not under a users dir.
-    """
-    parts = Path(path).parts
-    if len(parts) >= 3 and parts[1] == "root":
-        return Path(*parts[:2])
-    if len(parts) >= 4 and parts[1] in ("Users", "home"):
-        return Path(*parts[:3])
-    return None
-
-
 def symlinked_legacy_rules_file(project_root_path: Path) -> Optional[Path]:
     """The project's ``.cursorrules`` when it is a link inside the project.
 
@@ -106,7 +93,8 @@ def legacy_rules_file_is_readable(legacy_file: Path) -> bool:
             return False
         if not legacy_file.is_symlink():
             return True
-        boundary = _owning_home(legacy_file) or legacy_file.parent
+        home = home_for_path(legacy_file)
+        boundary = Path(home) if home is not None else legacy_file.parent
         return is_within(legacy_file, _real(boundary))
     except OSError:
         return False
@@ -224,8 +212,11 @@ def collect_grok_global_rules(user_homes: Iterable[Path]) -> List[Dict]:
             continue
         seen.add(key)
         home = Path(user_home)
+        # Bounded by the root the file sits in: a relocated root is outside the
+        # home, so bounding to the home would refuse the file it points at.
+        boundary = home if owned_boundary(home, config_dir) else Path(config_dir)
         rule_info = extract_rule_file_contained(
-            rules_file, lambda _f, root=home: root, scope="user", user_home=home
+            rules_file, lambda _f, root=home: root, scope="user", user_home=boundary
         )
         if rule_info:
             projects.append({"project_root": str(home), "rules": [rule_info]})

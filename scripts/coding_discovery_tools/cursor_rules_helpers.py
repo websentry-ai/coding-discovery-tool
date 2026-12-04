@@ -28,11 +28,28 @@ def symlinked_legacy_rules_file(project_root_path: Path) -> Optional[Path]:
     """
     legacy = project_root_path / ".cursorrules"
     try:
-        if not legacy.is_symlink() or not legacy.is_file():
+        if not legacy.is_symlink():
             return None
-        return legacy if is_within(legacy, _real(project_root_path)) else None
     except OSError:
         return None
+    return legacy if legacy_rules_file_is_readable(legacy) else None
+
+
+def legacy_rules_file_is_readable(legacy_file: Path) -> bool:
+    """True when this ``.cursorrules`` may be read for the project it sits in.
+
+    A plain file always. A link only when it resolves inside that project: a root
+    scan reads every home, so a link planted in one would otherwise report
+    another account's file as this project's rules.
+    """
+    try:
+        if not legacy_file.is_file():
+            return False
+        if not legacy_file.is_symlink():
+            return True
+        return is_within(legacy_file, _real(legacy_file.parent))
+    except OSError:
+        return False
 
 
 def is_cursor_rule_md_file(filename: str) -> bool:

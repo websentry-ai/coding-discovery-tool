@@ -1,13 +1,15 @@
-"""The Cursor editor extractors, executed against a real project tree.
+"""The Cursor rules extractors, executed against a real project tree.
 
-These extractors were covered only by searching their source text, so a round of
-review that moved the legacy ``.cursorrules`` read into its own marker handler
-could cut the enclosing method in half -- orphaning the AGENTS.md sweeps and
-leaving an undefined name behind -- with the whole suite still green. Reading the
-source proves a call is written; only running it proves the project comes back.
+These were covered only by searching their source text, so a round of review
+that moved the legacy ``.cursorrules`` read into its own marker handler could cut
+the enclosing method in half -- orphaning the AGENTS.md sweeps and leaving an
+undefined name behind -- with the whole suite still green. Reading the source
+proves a call is written; only running it proves the project comes back.
 
-So each test here drives ``_extract_project_level_rules`` over a temp tree and
-asserts on the files it actually collects.
+Each test drives the extractors **this** platform would really dispatch to. They
+embed their own OS's path layout, so running the macOS one on Linux fails on the
+layout rather than on the behaviour under test; the rule they share is asserted
+against the shared index instead, where it is one rule on every platform.
 """
 
 import os
@@ -19,49 +21,75 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+from scripts.coding_discovery_tools import project_dir_index
 from scripts.coding_discovery_tools.macos.cursor.cursor_rules_extractor import (
     MacOSCursorRulesExtractor,
-)
-from scripts.coding_discovery_tools.windows.cursor.cursor_rules_extractor import (
-    WindowsCursorRulesExtractor,
 )
 from scripts.coding_discovery_tools.macos.cursor_cli.cursor_cli_rules_extractor import (
     MacOSCursorCliRulesExtractor,
 )
+from scripts.coding_discovery_tools.windows.cursor.cursor_rules_extractor import (
+    WindowsCursorRulesExtractor,
+)
 from scripts.coding_discovery_tools.windows.cursor_cli.cursor_cli_rules_extractor import (
     WindowsCursorCliRulesExtractor,
 )
-from scripts.coding_discovery_tools.linux.cursor_cli.cursor_cli_rules_extractor import (
-    LinuxCursorCliRulesExtractor,
+from scripts.coding_discovery_tools.linux.cursor import (
+    cursor_rules_extractor as linux_editor_mod,
 )
-from scripts.coding_discovery_tools import project_dir_index
-
-# Both extractors are pure-Python path walks, so each runs here; the Windows one
-# is exercised for its logic, not for Windows path semantics.
-EDITOR_EXTRACTORS = (
-    ("macOS", MacOSCursorRulesExtractor),
-    ("Windows", WindowsCursorRulesExtractor),
+from scripts.coding_discovery_tools.linux.cursor_cli import (
+    cursor_cli_rules_extractor as linux_cli_mod,
 )
 
 
-# The CLI reads the same project files, so the legacy marker reaches it the same
-# way; the Grok CLI runs these extractors too.
-CLI_EXTRACTORS = (
-    ("macOS CLI", MacOSCursorCliRulesExtractor),
-    ("Windows CLI", WindowsCursorCliRulesExtractor),
-)
+def _rooted(cls):
+    """macOS and Windows take the search root as an argument."""
+    def drive(root, projects):
+        cls()._extract_project_level_rules(root, projects)
+    return drive
 
 
-# Each platform's "is this directly in a home" helper describes that platform's
-# own layout, so only the running platform's extractors can be driven here. CI
-# covers the other two.
-PLATFORM_EXTRACTORS = {
+def _homed(mod, cls):
+    """The Linux extractors walk the user homes they discover, so the tree under
+    test is handed to them as the one home to walk."""
+    def drive(root, projects):
+        with mock.patch.object(mod, "get_linux_user_homes", return_value=[root]):
+            cls()._extract_project_level_rules(projects)
+    return drive
+
+
+#: Every extractor that collects project rules on this platform.
+ALL_EXTRACTORS = {
+    "darwin": (("macOS", _rooted(MacOSCursorRulesExtractor)),
+               ("macOS CLI", _rooted(MacOSCursorCliRulesExtractor))),
+    "linux": (("Linux", _homed(linux_editor_mod, linux_editor_mod.LinuxCursorRulesExtractor)),
+              ("Linux CLI", _homed(linux_cli_mod, linux_cli_mod.LinuxCursorCliRulesExtractor))),
+    "win32": (("Windows", _rooted(WindowsCursorRulesExtractor)),
+              ("Windows CLI", _rooted(WindowsCursorCliRulesExtractor))),
+}.get(sys.platform, ())
+
+#: Only the macOS and Windows editors collect AGENTS.md; the CLI extractors and
+#: the Linux editor have no such sweep, so asserting one of them would be wrong.
+AGENTS_EXTRACTORS = {
+    "darwin": (("macOS", _rooted(MacOSCursorRulesExtractor)),),
+    "win32": (("Windows", _rooted(WindowsCursorRulesExtractor)),),
+}.get(sys.platform, ())
+
+#: The extractors that find the legacy file through the shared marker index. The
+#: Linux editor keeps its own walk and compares the name itself, so folding case
+#: is not its rule to follow.
+MARKER_EXTRACTORS = tuple(e for e in ALL_EXTRACTORS if e[0] != "Linux")
+
+#: The classes whose legacy read is a marker handler that can be called directly.
+HANDLER_CLASSES = {
     "darwin": (("macOS", MacOSCursorRulesExtractor),
                ("macOS CLI", MacOSCursorCliRulesExtractor)),
-    "linux": (("Linux CLI", LinuxCursorCliRulesExtractor),),
+    "linux": (("Linux CLI", linux_cli_mod.LinuxCursorCliRulesExtractor),),
     "win32": (("Windows", WindowsCursorRulesExtractor),
               ("Windows CLI", WindowsCursorCliRulesExtractor)),
-}
+}.get(sys.platform, ())
+
+POSIX_ONLY = unittest.skipIf(os.name == "nt", "creating a symlink on Windows needs privilege")
 
 
 def project_tree():
@@ -74,10 +102,11 @@ def project_tree():
     return tempfile.TemporaryDirectory(dir=str(Path.home()))
 
 
-def collected(extractor_cls, root: Path):
+def collected(drive, root: Path):
     """``{project root: sorted file names}`` for one real run of the extractor."""
+    project_dir_index.clear_cache()
     projects = {}
-    extractor_cls()._extract_project_level_rules(root, projects)
+    drive(root, projects)
     return {k: sorted(r["file_name"] for r in v) for k, v in projects.items()}
 
 
@@ -93,14 +122,16 @@ class ADirectoryProjectReportsEveryRulesFile(unittest.TestCase):
     root AGENTS.md beside it, and a nested one in a subdirectory."""
 
     def test_every_rules_file_in_the_project_is_collected(self):
-        for label, cls in EDITOR_EXTRACTORS:
+        if not AGENTS_EXTRACTORS:
+            self.skipTest("no extractor on this platform sweeps AGENTS.md")
+        for label, drive in AGENTS_EXTRACTORS:
             with self.subTest(extractor=label), project_tree() as tmp:
                 root = Path(tmp)
                 plant(root, "repo/.cursor/rules/house.mdc")
                 plant(root, "repo/AGENTS.md")
                 plant(root, "repo/service/AGENTS.md")
 
-                found = collected(cls, root)
+                found = collected(drive, root)
 
                 self.assertEqual(
                     sorted(found.get(str(root / "repo"), [])),
@@ -117,13 +148,13 @@ class ALegacyOnlyProjectIsFound(unittest.TestCase):
     """No ``.cursor`` directory anywhere -- only the legacy file."""
 
     def test_the_project_is_reported(self):
-        for label, cls in EDITOR_EXTRACTORS:
+        for label, drive in ALL_EXTRACTORS:
             with self.subTest(extractor=label), project_tree() as tmp:
                 root = Path(tmp)
                 plant(root, "legacy-repo/.cursorrules")
 
                 self.assertEqual(
-                    collected(cls, root),
+                    collected(drive, root),
                     {str(root / "legacy-repo"): [".cursorrules"]},
                 )
 
@@ -137,83 +168,56 @@ class AProjectHoldingBothReportsEachFileOnce(unittest.TestCase):
     """
 
     def test_the_legacy_file_is_not_collected_twice(self):
-        for label, cls in EDITOR_EXTRACTORS:
+        for label, drive in ALL_EXTRACTORS:
             with self.subTest(extractor=label), project_tree() as tmp:
                 root = Path(tmp)
                 plant(root, "repo/.cursor/rules/house.mdc")
                 plant(root, "repo/.cursorrules")
 
-                names = collected(cls, root).get(str(root / "repo"), [])
+                names = collected(drive, root).get(str(root / "repo"), [])
 
                 self.assertEqual(
-                    names, [".cursorrules", "house.mdc"],
+                    sorted(names), [".cursorrules", "house.mdc"],
                     "each file once: a project holding both is still one project",
                 )
-
-
-class TheWalkSurvivesAnUnreadableProject(unittest.TestCase):
-    """A directory the scan cannot read must not abort the rest of the walk."""
-
-    @unittest.skipIf(os.name == "nt", "POSIX permission bits")
-    @unittest.skipIf(os.geteuid() == 0, "root reads an unreadable directory anyway")
-    def test_a_later_project_is_still_reported(self):
-        for label, cls in EDITOR_EXTRACTORS:
-            with self.subTest(extractor=label), project_tree() as tmp:
-                root = Path(tmp)
-                blocked = plant(root, "a-blocked/.cursorrules").parent
-                plant(root, "z-readable/.cursorrules")
-                os.chmod(blocked, 0o000)
-                try:
-                    found = collected(cls, root)
-                finally:
-                    os.chmod(blocked, 0o755)
-
-                self.assertIn(str(root / "z-readable"), found)
 
 
 class ASymlinkedLegacyFileIsStillCollected(unittest.TestCase):
     """``.cursorrules`` kept as a link to a rules file elsewhere in the repo.
 
     The shared marker index judges the link itself and so never dispatches one,
-    which is deliberate -- a link is a way out of the scan root. The project's own
-    ``.cursor`` directory callback reads it instead, which is where this read
-    always lived.
+    which is what a link out of the tree deserves. A link within the project is a
+    real layout, and the project's own directory callback reads it.
     """
 
-    @unittest.skipIf(os.name == "nt", "creating a symlink on Windows needs privilege")
+    @POSIX_ONLY
     def test_the_linked_file_is_reported(self):
-        for label, cls in EDITOR_EXTRACTORS + CLI_EXTRACTORS:
+        for label, drive in ALL_EXTRACTORS:
             with self.subTest(extractor=label), project_tree() as tmp:
-                project_dir_index.clear_cache()
                 root = Path(tmp)
                 plant(root, "repo/.cursor/rules/house.mdc")
                 plant(root, "repo/shared/rules.md", "legacy body")
                 (root / "repo" / ".cursorrules").symlink_to(Path("shared/rules.md"))
 
-                names = collected(cls, root).get(str(root / "repo"), [])
+                names = collected(drive, root).get(str(root / "repo"), [])
 
-                self.assertIn(
-                    ".cursorrules", names,
-                    "a linked legacy file is in use and has to be reported",
-                )
-                self.assertEqual(
-                    names.count(".cursorrules"), 1,
-                    "the directory callback is the only route that reads it",
-                )
+                self.assertIn(".cursorrules", names,
+                              "a linked legacy file is in use and has to be reported")
+                self.assertEqual(names.count(".cursorrules"), 1,
+                                 "the directory callback is the only route that reads it")
 
-    @unittest.skipIf(os.name == "nt", "creating a symlink on Windows needs privilege")
+    @POSIX_ONLY
     def test_a_link_out_of_the_project_is_refused(self):
         """A root scan reads every home, so a link planted in one project would
         otherwise report another account's file as that project's rules."""
-        for label, cls in EDITOR_EXTRACTORS + CLI_EXTRACTORS:
+        for label, drive in ALL_EXTRACTORS:
             with self.subTest(extractor=label), project_tree() as tmp:
-                project_dir_index.clear_cache()
                 root = Path(tmp)
                 plant(root, "elsewhere/secret.txt", "another account's file")
                 plant(root, "repo/.cursor/rules/house.mdc")
                 (root / "repo" / ".cursorrules").symlink_to(root / "elsewhere" / "secret.txt")
 
-                names = collected(cls, root).get(str(root / "repo"), [])
+                names = collected(drive, root).get(str(root / "repo"), [])
 
                 self.assertNotIn(".cursorrules", names,
                                  "a link out of the project was followed")
@@ -229,15 +233,14 @@ class ACaseVariantFollowsTheFilesystem(unittest.TestCase):
     """
 
     def test_a_folding_filesystem_collects_it_once(self):
-        for label, cls in EDITOR_EXTRACTORS + CLI_EXTRACTORS:
+        for label, drive in MARKER_EXTRACTORS:
             for name in (".CursorRules", ".CURSORRULES"):
                 with self.subTest(extractor=label, spelling=name), project_tree() as tmp:
-                    project_dir_index.clear_cache()
                     root = Path(tmp)
                     plant(root, "repo/.cursor/rules/house.mdc")
                     plant(root, f"repo/{name}")
                     with mock.patch.object(project_dir_index, "_FOLD_MARKER_CASE", True):
-                        names = collected(cls, root).get(str(root / "repo"), [])
+                        names = collected(drive, root).get(str(root / "repo"), [])
                     legacy = [n for n in names if n.lower() == ".cursorrules"]
                     self.assertEqual(len(legacy), 1, f"collected {legacy}")
 
@@ -245,16 +248,14 @@ class ACaseVariantFollowsTheFilesystem(unittest.TestCase):
         """Asserted on the index itself: the extractors reach it through routes
         that differ per platform, while the marker rule is one rule.
         """
-        for name, folded, dispatched in ((".cursorrules", False, True),
-                                         (".CursorRules", False, False),
-                                         ("OpenCode.json", False, False),
-                                         ("opencode.json", False, True)):
+        for name, dispatched in ((".cursorrules", True), (".CursorRules", False),
+                                 ("opencode.json", True), ("OpenCode.json", False)):
             with self.subTest(spelling=name), project_tree() as tmp:
                 project_dir_index.clear_cache()
                 root = Path(tmp)
                 plant(root, f"repo/{name}")
                 seen = []
-                with mock.patch.object(project_dir_index, "_FOLD_MARKER_CASE", folded):
+                with mock.patch.object(project_dir_index, "_FOLD_MARKER_CASE", False):
                     project_dir_index.dispatch_file_matches(
                         root, root, lambda p: False, "case-test",
                         {".cursorrules", "opencode.json"}, seen.append,
@@ -272,14 +273,13 @@ class AUserLevelLegacyFileIsNotAProject(unittest.TestCase):
     """
 
     def test_nothing_is_reported_for_it(self):
-        self.assertIn(sys.platform, PLATFORM_EXTRACTORS,
-                      "this platform's extractors are not covered")
+        self.assertTrue(HANDLER_CLASSES, "this platform's extractors are not covered")
         legacy = Path.home() / ".cursorrules"
         if not legacy.exists():   # never clobber a real one
             legacy.write_text("user level body")
             self.addCleanup(legacy.unlink)
 
-        for label, cls in PLATFORM_EXTRACTORS[sys.platform]:
+        for label, cls in HANDLER_CLASSES:
             with self.subTest(extractor=label):
                 projects = {}
                 cls()._extract_legacy_rules_file(legacy, projects)
@@ -287,6 +287,59 @@ class AUserLevelLegacyFileIsNotAProject(unittest.TestCase):
                     projects, {},
                     "a home-level legacy file is not a project's rules file",
                 )
+
+
+class TheLinuxEditorCollectsItsCursorDirectory(unittest.TestCase):
+    """Rules under ``.cursor`` reach the report on Linux too.
+
+    Driven on every platform, because its walk is pure path logic and the defect
+    was not: both calls into the shared reader passed their arguments in a
+    different order than it declares, so each raised ``TypeError`` and the walk
+    swallowed it at debug level. The Linux editor reported no ``.cursor`` rules at
+    all, user or project scope, while the suite stayed green.
+    """
+
+    def _collected(self, which):
+        with project_tree() as tmp:
+            root = Path(tmp)
+            plant(root, "repo/.cursor/rules/house.mdc")
+            plant(root, ".cursor/user.mdc")
+            projects = {}
+            with mock.patch.object(linux_editor_mod, "get_linux_user_homes",
+                                   return_value=[root]):
+                extractor = linux_editor_mod.LinuxCursorRulesExtractor()
+                if which == "user":
+                    extractor._extract_user_level_rules(projects)
+                else:
+                    extractor._extract_project_level_rules(projects)
+            return sorted(r["file_name"] for v in projects.values() for r in v)
+
+    def test_a_user_level_rule_is_collected(self):
+        self.assertIn("user.mdc", self._collected("user"))
+
+    def test_a_project_rule_is_collected(self):
+        self.assertIn("house.mdc", self._collected("project"))
+
+
+class TheWalkSurvivesAnUnreadableProject(unittest.TestCase):
+    """A directory the scan cannot read must not abort the rest of the walk."""
+
+    @unittest.skipIf(os.name == "nt", "POSIX permission bits")
+    def test_a_later_project_is_still_reported(self):
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            self.skipTest("root reads an unreadable directory anyway")
+        for label, drive in ALL_EXTRACTORS:
+            with self.subTest(extractor=label), project_tree() as tmp:
+                root = Path(tmp)
+                blocked = plant(root, "a-blocked/.cursorrules").parent
+                plant(root, "z-readable/.cursorrules")
+                os.chmod(blocked, 0o000)
+                try:
+                    found = collected(drive, root)
+                finally:
+                    os.chmod(blocked, 0o755)
+
+                self.assertIn(str(root / "z-readable"), found)
 
 
 if __name__ == "__main__":

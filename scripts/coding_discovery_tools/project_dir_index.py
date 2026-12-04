@@ -117,11 +117,16 @@ def _collect(root_path: Path, current_dir: Path,
             for entry in scan:
                 try:
                     item = Path(entry.path)
-                    if should_skip(item):
+                    is_dir = entry.is_dir()  # follows symlinks, like Path.is_dir()
+                    # A prune answers for directories. Asked about a leaf file it
+                    # reads the file's own name as a directory name, which drops
+                    # a marker like ``~/.cursorrules``; the directory holding it
+                    # was vetted before the walk descended into it.
+                    if is_dir and should_skip(item):
                         continue
                     if len(item.relative_to(root_path).parts) > MAX_SEARCH_DEPTH:
                         continue
-                    if not entry.is_dir():  # follows symlinks, like Path.is_dir()
+                    if not is_dir:
                         if (_marker_key(entry.name) in _MARKER_KEYS
                                 and not entry.is_symlink() and entry.is_file()):
                             index.setdefault(
@@ -270,13 +275,16 @@ def _walk_direct_files(root_path: Path, current_dir: Path, file_names,
             for entry in scan:
                 try:
                     item = Path(entry.path)
-                    if should_skip(item):
-                        continue
-                    if len(item.relative_to(root_path).parts) > MAX_SEARCH_DEPTH:
-                        continue
                     if entry.is_dir():
+                        if should_skip(item):
+                            continue
+                        if len(item.relative_to(root_path).parts) > MAX_SEARCH_DEPTH:
+                            continue
                         if not entry.is_symlink():
                             _walk_direct_files(root_path, item, file_names, on_match, should_skip)
+                        continue
+                    # The prune answers for directories only; see _collect.
+                    if len(item.relative_to(root_path).parts) > MAX_SEARCH_DEPTH:
                         continue
                     if _marker_key(entry.name) in file_names and _is_plain_file(item) \
                             and _within_scan_root(item, root_real):

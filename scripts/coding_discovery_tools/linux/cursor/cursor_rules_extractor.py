@@ -15,7 +15,6 @@ from ...linux_extraction_helpers import (
     add_rule_to_project,
     build_project_list,
     extract_and_add_rule,
-    extract_single_rule_file,
     find_cursor_project_root,
     get_linux_user_homes,
     is_user_level_tool_dir,
@@ -49,7 +48,7 @@ class LinuxCursorRulesExtractor(BaseCursorRulesExtractor):
                 return
             try:
                 extract_cursor_rules_from_dir(
-                    cursor_dir, extract_single_rule_file, find_cursor_project_root,
+                    cursor_dir, find_cursor_project_root,
                     add_rule_to_project, projects_by_root, str(user_home), scope="user",
                 )
             except Exception as e:
@@ -100,9 +99,9 @@ class LinuxCursorRulesExtractor(BaseCursorRulesExtractor):
                                 continue
                             try:
                                 extract_cursor_rules_from_dir(
-                                    item, extract_single_rule_file,
-                                    find_cursor_project_root, add_rule_to_project,
-                                    projects_by_root, str(item.parent), scope="project",
+                                    item, find_cursor_project_root,
+                                    add_rule_to_project, projects_by_root,
+                                    str(item.parent), scope="project",
                                 )
                             except Exception as e:
                                 logger.debug(f"Error extracting from {item}: {e}")

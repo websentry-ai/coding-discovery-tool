@@ -25,7 +25,6 @@ from ...windows_extraction_helpers import (
     add_rule_to_project,
     build_project_list,
     extract_and_add_rule,
-    extract_single_rule_file,
     find_project_root,
     get_windows_system_directories,
     is_user_level_tool_dir,
@@ -86,7 +85,7 @@ class WindowsCursorRulesExtractor(BaseCursorRulesExtractor):
                 return
 
             extract_cursor_rules_from_dir(
-                user_cursor_dir, extract_single_rule_file, find_project_root,
+                user_cursor_dir, find_project_root,
                 add_rule_to_project, projects_by_root, str(user_home), scope="user"
             )
 
@@ -125,7 +124,7 @@ class WindowsCursorRulesExtractor(BaseCursorRulesExtractor):
         # Extract .mdc and .md files from .cursor/ and .cursor/rules/
         project_root_path = cursor_dir.parent
         extract_cursor_rules_from_dir(
-            cursor_dir, extract_single_rule_file, find_project_root,
+            cursor_dir, find_project_root,
             add_rule_to_project, projects_by_root, str(project_root_path), scope="project"
         )
 

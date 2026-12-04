@@ -92,6 +92,10 @@ STANDALONE_AGENTS_EXTRACTORS = tuple(
     e for e in AGENTS_EXTRACTORS if e[0].endswith("CLI")
 )
 
+#: The editor extractors alone. Only they read a ``.cursor`` directory through
+#: the shared rules reader; the CLI ones reach their rule files by another route.
+EDITOR_EXTRACTORS = tuple(e for e in ALL_EXTRACTORS if not e[0].endswith("CLI"))
+
 #: The extractors that find the legacy file through the shared marker index. The
 #: Linux editor keeps its own walk and compares the name itself, so folding case
 #: is not its rule to follow.
@@ -694,6 +698,54 @@ class TheLinuxEditorCollectsItsCursorDirectory(unittest.TestCase):
 
     def test_a_project_rule_is_collected(self):
         self.assertIn("house.mdc", self._collected("project"))
+
+
+class ACursorDirectoryRuleIsReadInsideItsBoundary(unittest.TestCase):
+    """A ``.cursor`` rule file is read only from within its own boundary.
+
+    The two Linux calls into the shared reader were broken, so fixing them makes
+    this read live there for the first time. A root scan reads every home, and
+    the reader followed the path it was handed: a user could link a rule file at
+    another account's file and have its contents reported as their own rules.
+    """
+
+    @POSIX_ONLY
+    def test_a_project_rule_that_links_out_of_the_project_is_refused(self):
+        for label, drive in EDITOR_EXTRACTORS:
+            with self.subTest(extractor=label), project_tree() as tmp, \
+                    project_tree() as elsewhere:
+                root = Path(tmp)
+                secret = plant(Path(elsewhere), "victim.mdc", "another account's file")
+                plant(root, "repo/.cursor/rules/house.mdc", "the project's own rule")
+                link = root / "repo/.cursor/rules/stolen.mdc"
+                link.symlink_to(secret)
+                projects = {}
+                drive(root, projects)
+                bodies = [r["content"] for v in projects.values() for r in v]
+                self.assertIn("the project's own rule", bodies,
+                              "the project's own rule is still read")
+                self.assertNotIn("another account's file", bodies,
+                                 "the read followed a link out of the project")
+
+    @POSIX_ONLY
+    def test_a_user_rule_that_links_out_of_the_home_is_refused(self):
+        with project_tree() as tmp, project_tree() as elsewhere:
+            home = Path(tmp)
+            secret = plant(Path(elsewhere), "victim.mdc", "another account's file")
+            plant(home, "dotfiles/house.mdc", "a dotfile-managed rule")
+            (home / ".cursor/rules").mkdir(parents=True)
+            (home / ".cursor/rules/house.mdc").symlink_to(home / "dotfiles/house.mdc")
+            (home / ".cursor/rules/stolen.mdc").symlink_to(secret)
+            projects = {}
+            with mock.patch.object(linux_editor_mod, "get_linux_user_homes",
+                                   return_value=[home]):
+                linux_editor_mod.LinuxCursorRulesExtractor()._extract_user_level_rules(
+                    projects)
+            bodies = [r["content"] for v in projects.values() for r in v]
+            self.assertIn("a dotfile-managed rule", bodies,
+                          "a link kept inside the home is a real layout")
+            self.assertNotIn("another account's file", bodies,
+                             "the read followed a link out of the home")
 
 
 class TheWalkSurvivesAnUnreadableProject(unittest.TestCase):

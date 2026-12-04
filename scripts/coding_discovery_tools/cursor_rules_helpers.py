@@ -163,9 +163,31 @@ def is_agents_md_file(filename: str) -> bool:
     return filename.lower() == "agents.md"
 
 
+def _add_contained_rule(
+    rule_file: Path,
+    find_root_func,
+    add_func,
+    projects_by_root: Dict[str, List[Dict]],
+    project_root_str: str,
+    scope: str
+) -> None:
+    """Read one rule file inside its own boundary and file it under the project.
+
+    A root scan reads every home, so a rules file that is a link out of one
+    would report another account's file as this user's rules. A project's file
+    is read strictly; a user's own global rules may be a link inside their home,
+    where a dotfile manager keeps them.
+    """
+    rule_info = extract_rule_file_contained(
+        rule_file, find_root_func, scope=scope,
+        user_home=Path(project_root_str) if scope == "user" else None,
+    )
+    if rule_info:
+        add_func(rule_info, project_root_str, projects_by_root)
+
+
 def _extract_files_from_dir(
     directory: Path,
-    extract_func,
     find_root_func,
     add_func,
     projects_by_root: Dict[str, List[Dict]],
@@ -174,19 +196,16 @@ def _extract_files_from_dir(
 ) -> None:
     """Extract .mdc and .md rule files from a single directory."""
     for mdc_file in directory.glob("*.mdc"):
-        rule_info = extract_func(mdc_file, find_root_func, scope=scope)
-        if rule_info:
-            add_func(rule_info, project_root_str, projects_by_root)
+        _add_contained_rule(mdc_file, find_root_func, add_func,
+                            projects_by_root, project_root_str, scope)
     for md_file in directory.glob("*.md"):
         if is_cursor_rule_md_file(md_file.name):
-            rule_info = extract_func(md_file, find_root_func, scope=scope)
-            if rule_info:
-                add_func(rule_info, project_root_str, projects_by_root)
+            _add_contained_rule(md_file, find_root_func, add_func,
+                                projects_by_root, project_root_str, scope)
 
 
 def extract_cursor_rules_from_dir(
     base_dir: Path,
-    extract_func,
     find_root_func,
     add_func,
     projects_by_root: Dict[str, List[Dict]],
@@ -198,7 +217,6 @@ def extract_cursor_rules_from_dir(
 
     Args:
         base_dir: Path to the cursor directory (e.g., ~/.cursor/)
-        extract_func: Function to extract a single rule file
         find_root_func: Function to find project root
         add_func: Function to add rule to project dict
         projects_by_root: Dictionary to populate with rules
@@ -206,13 +224,13 @@ def extract_cursor_rules_from_dir(
         scope: Rule scope ("user" or "project")
     """
     _extract_files_from_dir(
-        base_dir, extract_func, find_root_func, add_func,
+        base_dir, find_root_func, add_func,
         projects_by_root, project_root_str, scope
     )
     rules_dir = base_dir / "rules"
     if rules_dir.exists() and rules_dir.is_dir():
         _extract_files_from_dir(
-            rules_dir, extract_func, find_root_func, add_func,
+            rules_dir, find_root_func, add_func,
             projects_by_root, project_root_str, scope
         )
 

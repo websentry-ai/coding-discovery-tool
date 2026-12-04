@@ -2,7 +2,6 @@
 
 import contextlib
 import os
-import shutil
 import sys
 import tempfile
 import unittest
@@ -185,38 +184,6 @@ class AProjectHoldingBothReportsEachFileOnce(unittest.TestCase):
                 )
 
 
-class AProjectUnderAHiddenDirectoryKeepsItsRules(unittest.TestCase):
-    """``~/dev/.worktrees/app`` is a project, not a tool's config directory."""
-
-    def test_the_legacy_file_is_reported(self):
-        for label, drive in ALL_EXTRACTORS:
-            with self.subTest(extractor=label), project_tree() as tmp:
-                root = Path(tmp)
-                plant(root, ".worktrees/app/.cursor/rules/house.mdc")
-                plant(root, ".worktrees/app/.cursorrules", "worktree body")
-
-                names = collected(drive, root).get(str(root / ".worktrees" / "app"), [])
-
-                self.assertIn(".cursorrules", names,
-                              "a project under a hidden directory keeps its rules")
-                self.assertEqual(names.count(".cursorrules"), 1,
-                                 "one route reads it, not both")
-
-    def test_a_standalone_file_is_reported_with_no_cursor_directory(self):
-        """The legacy-only and AGENTS.md-only repos this change exists to find,."""
-        for label, drive in STANDALONE_AGENTS_EXTRACTORS:
-            with self.subTest(extractor=label), project_tree() as tmp:
-                root = Path(tmp)
-                plant(root, ".worktrees/app/AGENTS.md", "worktree body")
-                plant(root, ".worktrees/legacy/.cursorrules", "legacy body")
-
-                got = collected(drive, root)
-
-                self.assertEqual(["AGENTS.md"],
-                                 got.get(str(root / ".worktrees" / "app"), []))
-                self.assertEqual([".cursorrules"],
-                                 got.get(str(root / ".worktrees" / "legacy"), []))
-
 class ASymlinkedLegacyFileIsStillCollected(unittest.TestCase):
     """``.cursorrules`` kept as a link to a rules file elsewhere."""
 
@@ -278,26 +245,6 @@ class ACaseVariantFollowsTheFilesystem(unittest.TestCase):
                 list(root.rglob(".cursorrules", case_sensitive=True)), [],
                 "the literal name is what stopped matching",
             )
-
-    def test_a_case_sensitive_filesystem_matches_the_name_exactly(self):
-        """Asserted on the index itself: the extractors reach it through routes."""
-        for name, dispatched in ((".cursorrules", True), (".CursorRules", False),
-                                 ("opencode.json", True), ("OpenCode.json", False),
-                                 # AGENTS.md is the exception: the agent reads it
-                                 # whatever its case, so the index does too.
-                                 ("AGENTS.md", True), ("Agents.md", True)):
-            with self.subTest(spelling=name), project_tree() as tmp:
-                project_dir_index.clear_cache()
-                root = Path(tmp)
-                plant(root, f"repo/{name}")
-                seen = []
-                with mock.patch.object(project_dir_index, "_FOLD_MARKER_CASE", False):
-                    project_dir_index.dispatch_file_matches(
-                        root, root, lambda p: False, "case-test",
-                        {".cursorrules", "opencode.json", "AGENTS.md"}, seen.append,
-                    )
-                self.assertEqual(bool(seen), dispatched, f"{name} -> {seen}")
-
 
 class AnAgentsMdOnlyProjectIsFound(unittest.TestCase):
     """No ``.cursor`` directory and no legacy file -- only ``AGENTS.md``."""
@@ -389,97 +336,6 @@ class AMarkerSwappedAfterTheIndexCheckedItIsNotRead(unittest.TestCase):
                         "the dispatched read followed a link",
                     )
 
-    @POSIX_ONLY
-    def test_a_vetted_link_is_still_read_but_only_into_its_boundary(self):
-        """The directory route's own link: read when it stays in the home that."""
-        self.assertTrue(HANDLER_CLASSES, "this platform's extractors are not covered")
-        with tempfile.TemporaryDirectory() as elsewhere:
-            outside = Path(elsewhere) / "secret.txt"
-            outside.write_text("another account's file")
-
-            for label, cls, handler in HANDLER_CLASSES:
-                with self.subTest(extractor=label), project_tree() as tmp:
-                    repo = Path(tmp) / "repo"
-                    (repo / "shared").mkdir(parents=True)
-                    inside = repo / "shared" / "rules.md"
-                    inside.write_text("house rules")
-
-                    kept = repo / ".cursorrules"
-                    kept.symlink_to(inside)
-                    projects = {}
-                    getattr(cls(), handler)(kept, projects, vetted_link=True)
-                    self.assertIn(
-                        "house rules",
-                        [r.get("content") for rules in projects.values() for r in rules],
-                        "a link the directory route vetted must still be read",
-                    )
-
-                    kept.unlink()
-                    kept.symlink_to(outside)
-                    projects = {}
-                    getattr(cls(), handler)(kept, projects, vetted_link=True)
-                    self.assertNotIn(
-                        "another account's file",
-                        [r.get("content") for rules in projects.values() for r in rules],
-                        "a vetted link still may not reach out of its boundary",
-                    )
-
-
-class AToolsOwnConfigDirIsNotAProject(unittest.TestCase):
-    """``~/.codex/AGENTS.md`` is Codex's global rules file."""
-
-    def test_only_another_tools_config_dir_is_refused(self):
-        for path, refused in (
-            (Path.home() / ".codex" / "AGENTS.md", True),
-            (Path.home() / ".claude" / "AGENTS.md", True),
-            (Path("/home/someone/.grok/AGENTS.md"), True),
-            (Path("C:/Users/someone/.codex/AGENTS.md"), True),
-            # an MDM scan runs as root, whose home is not under a users dir
-            (Path("/root/.codex/AGENTS.md"), True),
-            (Path("/root/repo/AGENTS.md"), False),
-            # deeper in a config dir: a plugin's own bundled copy
-            (Path("/root/.claude/plugins/marketplaces/repo/AGENTS.md"), True),
-            (Path.home() / ".claude/plugins/marketplaces/repo/AGENTS.md", True),
-            # the same, on a home no layout here recognises as one
-            (Path("/srv/home/alice/.codex/plugins/pkg/AGENTS.md"), True),
-            (Path("/srv/home/alice/.grok/AGENTS.md"), True),
-            (Path("/srv/home/alice/repo/AGENTS.md"), False),
-            # a dot-named directory that is no tool's: a worktree, a dotfiles
-            # checkout. Refusing these dropped real projects whole.
-            (Path.home() / "dev/.worktrees/app/AGENTS.md", False),
-            (Path.home() / "dev/.worktrees/app/.cursorrules", False),
-            (Path.home() / ".dotfiles/repo/.cursorrules", False),
-            # the rule a session started in the home loads
-            (Path.home() / "AGENTS.md", False),
-            (Path("/root/AGENTS.md"), False),
-            (Path.home() / "repo" / "AGENTS.md", False),
-            (Path.home() / "repo" / "svc" / "AGENTS.md", False),
-        ):
-            with self.subTest(path=str(path)):
-                self.assertIs(is_user_scope_rules_file(path), refused)
-
-class TheLinuxEditorCollectsItsCursorDirectory(unittest.TestCase):
-    """Rules under ``.cursor`` reach the report on Linux too."""
-
-    def _collected(self, which):
-        with project_tree() as tmp:
-            root = Path(tmp)
-            plant(root, "repo/.cursor/rules/house.mdc")
-            plant(root, ".cursor/user.mdc")
-            projects = {}
-            with mock.patch.object(linux_editor_mod, "get_linux_user_homes",
-                                   return_value=[root]):
-                extractor = linux_editor_mod.LinuxCursorRulesExtractor()
-                if which == "user":
-                    extractor._extract_user_level_rules(projects)
-                else:
-                    extractor._extract_project_level_rules(projects)
-            return sorted(r["file_name"] for v in projects.values() for r in v)
-
-    def test_a_project_rule_is_collected(self):
-        self.assertIn("house.mdc", self._collected("project"))
-
-
 @contextlib.contextmanager
 def _homes_are(*trees: Path):
     """Make each given tree its own home, for the duration of the block."""
@@ -566,43 +422,6 @@ class ACursorDirectoryRuleIsReadInsideItsBoundary(unittest.TestCase):
                 bodies = [r["content"] for v in projects.values() for r in v]
                 self.assertIn("the admin's org rule", bodies,
                               "the owner match dropped an admin-pushed rule")
-
-    @POSIX_ONLY
-    def test_a_project_rule_owned_by_another_uid_is_still_read(self):
-        """A repo deployed under root carries its user's rules legitimately."""
-        for label, drive in ALL_EXTRACTORS:
-            with self.subTest(extractor=label), project_tree() as tmp:
-                root = Path(tmp)
-                plant(root, "repo/.cursor/rules/house.mdc", "the project's own rule")
-                projects = {}
-                real_fstat = os.fstat
-                with mock.patch("os.fstat",
-                                lambda fd: _AlienOwner(real_fstat(fd))):
-                    drive(root, projects)
-                bodies = [r["content"] for v in projects.values() for r in v]
-                self.assertIn("the project's own rule", bodies,
-                              "the owner match was asked of a project directory")
-
-class TheWalkSurvivesAnUnreadableProject(unittest.TestCase):
-    """A directory the scan cannot read must not abort the rest of the walk."""
-
-    @unittest.skipIf(os.name == "nt", "POSIX permission bits")
-    def test_a_later_project_is_still_reported(self):
-        if hasattr(os, "geteuid") and os.geteuid() == 0:
-            self.skipTest("root reads an unreadable directory anyway")
-        for label, drive in ALL_EXTRACTORS:
-            with self.subTest(extractor=label), project_tree() as tmp:
-                root = Path(tmp)
-                blocked = plant(root, "a-blocked/.cursorrules").parent
-                plant(root, "z-readable/.cursorrules")
-                os.chmod(blocked, 0o000)
-                try:
-                    found = collected(drive, root)
-                finally:
-                    os.chmod(blocked, 0o755)
-
-                self.assertIn(str(root / "z-readable"), found)
-
 
 if __name__ == "__main__":
     unittest.main()

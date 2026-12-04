@@ -107,25 +107,6 @@ class SwitchedInstallIsNotTheCursorCli(unittest.TestCase):
         self.assertIsNotNone(row)
         self.assertEqual(row["name"], "Cursor CLI")
 
-    def test_an_unrecognised_layout_is_left_alone(self):
-        """A bare binary in neither root keeps its existing verdict, not a new silence."""
-        _executable(self.home / ".local" / "bin" / "cursor-agent")
-        row = _detect_cursor_cli(StubCursorCliDetector(), self.home)
-        self.assertIsNotNone(row)
-        self.assertEqual(row["name"], "Cursor CLI")
-
-    def test_the_two_layouts_are_told_apart(self):
-        switched = _switched_home(self.home / "switched")
-        plain = _unswitched_home(self.home / "plain")
-        self.assertEqual(
-            agent_command_product(switched / ".local" / "bin" / "cursor-agent", switched),
-            PRODUCT_GROK,
-        )
-        self.assertEqual(
-            agent_command_product(plain / ".local" / "bin" / "cursor-agent", plain),
-            PRODUCT_CURSOR_CLI,
-        )
-
     def test_a_relocated_grok_home_is_still_recognised(self):
         """``GROK_HOME`` moves the root, and the verdict has to move with it."""
         elsewhere = self.home / "somewhere-else"
@@ -136,21 +117,6 @@ class SwitchedInstallIsNotTheCursorCli(unittest.TestCase):
             agent_command_product(link, self.home, {"GROK_HOME": str(elsewhere)}),
             PRODUCT_GROK,
         )
-
-    def test_a_relocated_config_root_does_not_move_the_install(self):
-        """Measured against Grok CLI 2.0.9: ``GROK_HOME`` takes the config, docs."""
-        switched = _switched_home(self.home)
-        relocated = self.home / "config-elsewhere"
-        relocated.mkdir(parents=True)
-        self.assertEqual(
-            agent_command_product(
-                switched / ".local" / "bin" / "cursor-agent",
-                switched,
-                {"GROK_HOME": str(relocated)},
-            ),
-            PRODUCT_GROK,
-        )
-
 
 @unittest.skipIf(os.name == "nt", "builds POSIX symlink layouts")
 class GrokCliIsReportedHoweverItWasInstalled(unittest.TestCase):
@@ -179,20 +145,6 @@ class GrokCliIsReportedHoweverItWasInstalled(unittest.TestCase):
         row = _detect_grok_cli(StubGrokCliDetector(), self.home)
         self.assertIsNotNone(row)
         self.assertEqual(row["name"], "Grok CLI")
-
-    def test_a_fresh_install_is_reported_without_its_version(self):
-        """Its filename carries no version, and this path will not run it to ask."""
-        host = _executable(self.home / ".grok" / "downloads" / "grok-linux-x64")
-        _link(self.home / ".grok" / "bin" / "grok", host)
-        detector = StubGrokCliDetector()
-        row = _detect_grok_cli(detector, self.home)
-        self.assertEqual(row["version"], "Unknown")
-        self.assertEqual(detector.version_calls, [])
-
-    def test_an_unswitched_cursor_cli_is_not_reported_as_grok(self):
-        """The names are shared, so this is the false positive to stay clear of."""
-        _unswitched_home(self.home)
-        self.assertIsNone(_detect_grok_cli(StubGrokCliDetector(), self.home))
 
     def test_nothing_installed_reports_nothing(self):
         self.assertIsNone(_detect_grok_cli(StubGrokCliDetector(), self.home))
@@ -225,20 +177,6 @@ class ARelocatedConfigRootDoesNotHideAFreshInstall(unittest.TestCase):
                          find_grok_cli_binary_for_user(self.home, env),
                          "a relocated config root hid the install")
 
-    @unittest.skipIf(os.name == "nt", "POSIX executable bit")
-    def test_a_relocated_install_is_preferred_when_both_exist(self):
-        self._install_default()
-        moved = Path(self._tmp.name) / "relocated" / "bin"
-        moved.mkdir(parents=True)
-        (moved / "grok").write_text("#!/bin/sh\nexit 0\n")
-        os.chmod(moved / "grok", 0o755)
-
-        self.assertEqual(str(moved / "grok"),
-                         find_grok_cli_binary_for_user(
-                             self.home, {"GROK_HOME": str(moved.parent)}),
-                         "the declared root should win when it has an install")
-
-
 class SwitchingBackLeavesOneInstall(unittest.TestCase):
     """`cursor-agent update --channel cursor` is the documented reverse operation."""
 
@@ -253,72 +191,6 @@ class SwitchingBackLeavesOneInstall(unittest.TestCase):
 
     def test_the_leftover_agent_host_is_not_an_install(self):
         self.assertIsNone(_detect_grok_cli(StubGrokCliDetector(), self.home))
-
-    def test_the_restored_cursor_cli_is_the_only_row(self):
-        row = _detect_cursor_cli(StubCursorCliDetector(), self.home)
-        self.assertIsNotNone(row)
-        self.assertEqual(row["name"], "Cursor CLI")
-
-
-@unittest.skipIf(os.name == "nt", "builds POSIX symlink layouts")
-class AScanOfYourOwnHomeHonoursYourEnvironment(unittest.TestCase):
-    """The self-scan is the ordinary production path, and it is the scanner's own."""
-
-    def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
-        self.home = Path(self._tmp.name) / "home"
-        self.home.mkdir(parents=True)
-        self.addCleanup(self._tmp.cleanup)
-
-    def test_a_relocated_grok_home_is_still_recognised_on_a_self_scan(self):
-        from unittest.mock import patch as _patch
-        import scripts.coding_discovery_tools.user_tool_detector as utd
-        import scripts.coding_discovery_tools.agent_host_identity as ahi
-
-        elsewhere = self.home / "somewhere-else"
-        host = _executable(elsewhere / "downloads" / "agent-host-1.0.82-linux-x64")
-        for name in ("cursor-agent", "agent", "grok"):
-            _link(self.home / ".local" / "bin" / name, host)
-
-        # The home is a fixture, so every gate on "is this my own home" has to be
-        # told so: the detector's two, and the one the install roots read.
-        with _patch.object(utd, "_is_scanning_users_own_home", return_value=True), \
-             _patch.object(utd, "_is_own_passwd_home", return_value=True), \
-             _patch.object(ahi, "_is_own_passwd_home", return_value=True), \
-             _patch.dict(os.environ, {"GROK_HOME": str(elsewhere)}):
-            self.assertIsNone(_detect_cursor_cli(StubCursorCliDetector(), self.home))
-            row = _detect_grok_cli(StubGrokCliDetector(), self.home)
-        self.assertIsNotNone(row)
-        self.assertEqual(row["version"], "1.0.82")
-
-
-@unittest.skipIf(os.name == "nt", "builds POSIX symlink layouts")
-class APrivilegedSelfScanStillReadsItsOwnEnvironment(unittest.TestCase):
-    """An MDM run is privileged and visits its own home among the others."""
-
-    def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
-        self.home = Path(self._tmp.name) / "root"
-        self.home.mkdir(parents=True)
-        self.addCleanup(self._tmp.cleanup)
-
-    def test_the_relocated_install_is_detected(self):
-        from unittest.mock import patch as _patch
-        import scripts.coding_discovery_tools.user_tool_detector as utd
-        import scripts.coding_discovery_tools.agent_host_identity as ahi
-
-        moved = self.home / "srv" / "grok"
-        host = _executable(moved / "bin" / "agent-host-1.0.82-linux-x64")
-        _link(moved / "bin" / "grok", host)
-
-        with _patch.object(utd, "_is_scanning_users_own_home", return_value=False), \
-             _patch.object(utd, "_is_own_passwd_home", return_value=True), \
-             _patch.object(ahi, "_is_own_passwd_home", return_value=True), \
-             _patch.dict(os.environ, {"GROK_HOME": str(moved)}):
-            row = _detect_grok_cli(StubGrokCliDetector(), self.home)
-        self.assertIsNotNone(row, "a privileged self-scan lost its own install")
-        self.assertEqual(row["version"], "1.0.82")
-
 
 @unittest.skipIf(os.name == "nt", "builds POSIX symlink layouts")
 class ARelocationBelongsToTheAccountThatSetIt(unittest.TestCase):

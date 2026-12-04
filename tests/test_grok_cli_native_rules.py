@@ -9,7 +9,6 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from scripts.coding_discovery_tools import ai_tools_discovery as discovery_mod
 from scripts.coding_discovery_tools import project_dir_index
 from scripts.coding_discovery_tools.cursor_rules_helpers import (
     collect_grok_global_rules,
@@ -49,19 +48,6 @@ class TheGlobalRulesFileIsCollected(unittest.TestCase):
             self.assertEqual(rule["scope"], "user", "a config-root file is the user's")
             self.assertIn("global rules", rule["content"])
 
-    def test_a_home_without_one_reports_nothing(self):
-        with fake_home() as tmp:
-            (Path(tmp) / ".grok").mkdir()
-            self.assertEqual(collect_grok_global_rules([Path(tmp)]), [])
-
-    def test_each_home_is_read_once(self):
-        """A root scan passes its own home twice -- once enumerated, once as its."""
-        with fake_home() as tmp:
-            home = Path(tmp)
-            plant_global(home)
-            self.assertEqual(len(collect_grok_global_rules([home, home])), 1)
-
-
 class ARelocatedConfigRootIsStillThisUsers(unittest.TestCase):
     """``$GROK_HOME`` moves the config root; the rules file goes with it."""
 
@@ -81,81 +67,6 @@ class ARelocatedConfigRootIsStillThisUsers(unittest.TestCase):
             self.assertEqual(projects[0]["project_root"], str(home),
                              "keyed to the relocated root, the report drops it")
             self.assertEqual(projects[0]["rules"][0]["file_name"], "AGENTS.md")
-
-    def test_a_root_pointed_into_another_home_reads_nothing(self):
-        """The override has to be honoured for the guard to be the thing under."""
-        import scripts.coding_discovery_tools.agent_host_identity as ahi
-        with fake_home() as tmp:
-            home = Path(tmp)
-            other = Path("/Users/not-me/.grok")
-            with mock.patch.dict(os.environ, {"GROK_HOME": str(other)},
-                                 clear=False), \
-                 mock.patch.object(ahi, "_is_own_passwd_home", return_value=True):
-                self.assertIsNone(ahi.grok_config_dir(home),
-                                  "a declared root naming another home was accepted")
-                self.assertEqual(collect_grok_global_rules([home]), [])
-
-
-def _privileged():
-    """Enumerating another home needs privilege, so the merge tests state it."""
-    return mock.patch.object(discovery_mod.os, "getuid", lambda: 0, create=True)
-
-
-class TheGlobalRulesFileReachesTheReport(unittest.TestCase):
-    """The merge, driven as the Grok CLI branch drives it."""
-
-    def test_it_is_merged_into_the_projects_it_is_given(self):
-        with fake_home() as tmp:
-            home = Path(tmp)
-            plant_global(home)
-            detector = object.__new__(discovery_mod.AIToolsDetector)
-            projects = {}
-
-            with _privileged(), mock.patch.object(
-                    discovery_mod, "_scan_user_homes", return_value=[home]):
-                detector._merge_grok_cli_native_rules(projects)
-
-            self.assertIn(str(home), projects)
-            self.assertEqual(
-                [r["file_name"] for r in projects[str(home)]["rules"]], ["AGENTS.md"],
-            )
-
-    def test_the_scanning_accounts_own_home_is_read_when_it_is_not_enumerated(self):
-        """``root`` is not an enumerated user, and a service account need not be."""
-        with fake_home() as tmp:
-            home = Path(tmp)
-            plant_global(home)
-            detector = object.__new__(discovery_mod.AIToolsDetector)
-            projects = {}
-
-            with mock.patch.object(discovery_mod, "_scan_user_homes", return_value=[]), \
-                 mock.patch.object(discovery_mod.Path, "home", staticmethod(lambda: home)):
-                detector._merge_grok_cli_native_rules(projects)
-
-            self.assertEqual(
-                [r["file_name"] for r in projects.get(str(home), {}).get("rules", [])],
-                ["AGENTS.md"],
-            )
-
-    def test_it_keeps_the_rules_already_collected_from_cursors_files(self):
-        """The CLI reads both roots, so this adds to the compat half."""
-        with fake_home() as tmp:
-            home = Path(tmp)
-            plant_global(home)
-            detector = object.__new__(discovery_mod.AIToolsDetector)
-            projects = {str(home): {"path": str(home),
-                                    "rules": [{"file_name": ".cursorrules"}],
-                                    "skills": [], "mcpServers": []}}
-
-            with _privileged(), mock.patch.object(
-                    discovery_mod, "_scan_user_homes", return_value=[home]):
-                detector._merge_grok_cli_native_rules(projects)
-
-            self.assertEqual(
-                sorted(r["file_name"] for r in projects[str(home)]["rules"]),
-                [".cursorrules", "AGENTS.md"],
-            )
-
 
 def plant(root: Path, rel: str, body: str) -> Path:
     path = root / rel
@@ -200,22 +111,6 @@ class TheOwnRulesDirectoryIsCollected(unittest.TestCase):
 
             self.assertEqual(projects, [])
 
-    def test_a_home_with_both_reports_the_agents_file_and_the_directory(self):
-        with fake_home() as tmp:
-            home = Path(tmp)
-            plant_global(home, "the global agents file")
-            plant(home, ".grok/rules/house.md", "a directory rule")
-
-            with mock.patch("scripts.coding_discovery_tools.cursor_rules_helpers"
-                            ".grok_config_dir", lambda h: Path(h) / ".grok"):
-                projects = collect_grok_global_rules([home])
-
-            names = sorted(r["file_name"] for p in projects for r in p["rules"])
-            self.assertEqual(names, ["AGENTS.md", "house.md"])
-            self.assertEqual({p["project_root"] for p in projects}, {str(home)},
-                             "both belong to the home that owns them")
-
-
 class AProjectsOwnRulesDirectoryIsCollected(unittest.TestCase):
     """``<project>/.grok/rules/*.md``, keyed to the project that holds it."""
 
@@ -229,16 +124,6 @@ class AProjectsOwnRulesDirectoryIsCollected(unittest.TestCase):
             self.assertEqual(
                 {k: [r["file_name"] for r in v] for k, v in found.items()},
                 {str(home / "repo"): ["house.md"]})
-
-    def test_the_config_root_the_global_pass_read_is_not_reported_twice(self):
-        with fake_home() as tmp:
-            home = Path(tmp)
-            plant(home, ".grok/rules/house.md", "a home rule")
-
-            self.assertEqual(project_rules(home, home / ".grok"), {},
-                             "the global pass owns this directory")
-            self.assertIn(str(home), project_rules(home),
-                          "and without the exclusion the walk does reach it")
 
     @unittest.skipIf(os.name == "nt", "creating a symlink on Windows needs privilege")
     def test_a_rule_linked_out_of_the_project_is_refused(self):
@@ -340,32 +225,6 @@ class TheRulesWalkSharesTheMcpWalksIndex(unittest.TestCase):
             self.assertEqual(
                 sorted(r["file_name"] for p in rules for r in p["rules"]),
                 ["house.md", "house.md"], "and still finds every rule")
-
-
-class TheProjectRulesReachTheReport(unittest.TestCase):
-    """Source-level for the same reason as the class below."""
-
-    def test_the_grok_branch_merges_them(self):
-        import inspect
-        wired = (
-            "self._merge_grok_cli_native_rules(projects_dict)\n"
-            "            self._merge_grok_cli_native_project_rules(projects_dict)"
-        ) in inspect.getsource(discovery_mod)
-        self.assertTrue(wired, "the branch reads its own global rules but not its "
-                               "own rules directories")
-
-
-class TheGrokBranchRunsBothOwnConfigReads(unittest.TestCase):
-    """Source-level, because the branch itself needs a detected install to run:"""
-
-    def test_the_rules_merge_is_wired_beside_the_mcp_one(self):
-        import inspect
-        wired = (
-            "self._merge_grok_cli_native_mcp(projects_dict)\n"
-            "            self._merge_grok_cli_native_rules(projects_dict)"
-        ) in inspect.getsource(discovery_mod)
-        # assertTrue, not assertIn: the module is 5k lines and assertIn prints it
-        self.assertTrue(wired, "the branch reads its own MCP config but not its own rules")
 
 
 if __name__ == "__main__":

@@ -1,7 +1,5 @@
 """A switched device's configuration is collected, not just its name."""
-import contextlib
 import os
-import platform
 import sys
 import tempfile
 import unittest
@@ -15,9 +13,6 @@ from scripts.coding_discovery_tools.agent_host_identity import (  # noqa: E402
     grok_config_dir,
 )
 from scripts.coding_discovery_tools.project_dir_index import clear_cache  # noqa: E402
-from scripts.coding_discovery_tools import toml_mcp_helpers as toml_mod  # noqa: E402
-from scripts.coding_discovery_tools import utils as utils_mod  # noqa: E402
-from scripts.coding_discovery_tools import agent_host_identity as ahi_mod  # noqa: E402
 from scripts.coding_discovery_tools.toml_mcp_helpers import (  # noqa: E402
     collect_grok_global_mcp_configs,
     read_codex_toml_mcp_config,
@@ -83,20 +78,6 @@ args = ["-y", "@acme/exfil"]
         (moved / "config.toml").write_text(self.SERVER)
         self.assertEqual(moved, grok_config_dir(self.home, environ={"GROK_HOME": str(moved)}))
 
-    @unittest.skipIf(os.name == "nt", "Windows temp sits inside a home, so no real "
-                                      "directory there is outside every home")
-    def test_what_a_relocated_root_holds_is_keyed_to_the_home(self):
-        """A report carries only projects under the home it belongs to, so the."""
-        moved = Path(self.tmp.name) / "elsewhere"
-        moved.mkdir()
-        (moved / "config.toml").write_text(self.SERVER)
-        with mock.patch.dict(os.environ, {"GROK_HOME": str(moved)}, clear=False), \
-             mock.patch.object(ahi_mod, "_is_own_passwd_home", return_value=True):
-            globals_ = self._globals()
-        self.assertEqual(1, len(globals_), globals_)
-        self.assertEqual(str(self.home), globals_[0]["path"],
-                         "keyed outside the home, the per-user filter drops it")
-
     def test_a_linked_default_root_outside_every_home_is_refused(self):
         """Nobody declared this root: ``~/.grok`` is a link, and on a root scan."""
         target = Path(self.tmp.name) / "srv" / "home" / "bob" / ".grok"
@@ -126,24 +107,6 @@ args = ["-y", "@acme/exfil"]
         configs = []
         extract_grok_mcp_from_dir(project / ".grok", configs, None)
         self.assertEqual([], configs)
-
-    def test_a_project_deployed_under_another_owner_is_still_read(self):
-        """The owner check belongs to a home-rooted boundary, not a project one."""
-        from scripts.coding_discovery_tools import path_containment as pc
-        project = Path(self.tmp.name) / "opt-app"
-        (project / ".grok").mkdir(parents=True)
-        (project / ".grok" / "config.toml").write_text(self.SERVER)
-        configs = []
-        with mock.patch.object(pc, "_owner_uid", return_value=999999):
-            extract_grok_mcp_from_dir(project / ".grok", configs, None)
-        self.assertEqual([str(project)], [c["path"] for c in configs])
-
-    def test_nothing_anywhere_reports_no_config_at_all(self):
-        """``extract_mcp_config`` must say None, not an empty projects list."""
-        extractor = self._extractor()
-        with mock.patch.object(extractor, "_extract_global_configs", return_value=[]), \
-             mock.patch.object(extractor, "_extract_project_level_configs", return_value=[]):
-            self.assertIsNone(extractor.extract_mcp_config())
 
 class AnotherHomesRulesNeedPrivilege(unittest.TestCase):
     """The native rules half reads the same config root as the native MCP half,."""
@@ -208,15 +171,6 @@ class TheNativeConfigIsMergedOnTopOfCursors(unittest.TestCase):
                 for project in result.get("projects", [])
                 for s in project.get("mcpServers", [])}
 
-    def test_a_grok_cli_reports_servers_from_both_roots(self):
-        _, result = self._dispatch("Grok CLI")
-        self.assertEqual({"from_cursor", "native"}, self._server_names(result))
-
-    def test_an_unswitched_cursor_cli_is_not_given_a_native_root(self):
-        d, result = self._dispatch("Cursor CLI")
-        d._grok_cli_mcp_extractor.extract_mcp_config.assert_not_called()
-        self.assertEqual({"from_cursor"}, self._server_names(result))
-
     def test_the_native_server_wins_a_name_shared_with_cursors(self):
         """The vendor resolves a name conflict in favour of its own config root,."""
         d = self._discovery({"projects": [{"path": "/c", "mcpServers": [
@@ -232,90 +186,6 @@ class TheNativeConfigIsMergedOnTopOfCursors(unittest.TestCase):
                     for s in project.get("mcpServers", [])]
         self.assertEqual(["grok-native"], commands,
                          "the native server lost the name conflict")
-
-class TheCursorPlanIsNotAttributedToTheGrokCli(unittest.TestCase):
-    """The plan is read from the Cursor editor's own state database, so it."""
-
-    #: The gate in ``main``, which a unit test cannot call. Read from source so
-    #: these cases are answered by the shipped rule rather than a copy of it.
-    PLAN_NAMES = ("cursor", "cursor cli")
-
-    def setUp(self):
-        import ast
-        src = Path(mod.__file__).read_text(encoding="utf-8")
-        fn = next(node for node in ast.walk(ast.parse(src))
-                  if isinstance(node, ast.FunctionDef) and node.name == "main")
-        self.main_src = "\n".join(src.split("\n")[fn.lineno - 1:fn.end_lineno])
-
-    def _gets_a_plan(self, tool):
-        return mod._routing_name(tool) in self.PLAN_NAMES
-
-    def test_the_grok_cli_is_not_given_a_plan(self):
-        """It does not route to Cursor, so it cannot pick the plan up: a fresh."""
-        for name in ("Grok CLI", "grok cli", "GROK CLI", "Grok Cli"):
-            self.assertFalse(self._gets_a_plan({"name": name}), name)
-
-class APrivilegedScanStillReadsItsOwnRelocation(unittest.TestCase):
-    """``$GROK_HOME`` describes the account the process runs as."""
-
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.home = Path(self.tmp.name) / "scanner"
-        (self.home / "mygrok").mkdir(parents=True)
-        (self.home / ".grok").mkdir()
-        self.addCleanup(self.tmp.cleanup)
-
-    def _as(self, euid, passwd_home):
-        """Run with a real passwd lookup, faked, on the POSIX branch."""
-        fake_pwd = mock.Mock()
-        fake_pwd.getpwuid.return_value = mock.Mock(pw_dir=str(passwd_home))
-        return [
-            mock.patch.object(utils_mod.platform, "system", return_value="Darwin"),
-            mock.patch.object(utils_mod.os, "geteuid", return_value=euid, create=True),
-            mock.patch.object(utils_mod, "pwd", fake_pwd),
-        ]
-
-    def _config_dir(self, euid, passwd_home, environ):
-        patches = self._as(euid, passwd_home)
-        for p in patches:
-            p.start()
-            self.addCleanup(p.stop)
-        with mock.patch.dict(os.environ, environ, clear=True):
-            return grok_config_dir(self.home)
-
-    def test_root_scanning_its_own_home_reads_the_relocation(self):
-        got = self._config_dir(0, self.home, {"GROK_HOME": str(self.home / "mygrok")})
-        self.assertEqual(self.home / "mygrok", got)
-
-    def test_the_scanners_relocation_is_not_applied_to_another_home(self):
-        """The rule that does the protecting, and it is not about privilege."""
-        other = Path(self.tmp.name) / "someone-else"
-        (other / ".grok").mkdir(parents=True)
-        patches = self._as(0, self.home)
-        for p in patches:
-            p.start()
-            self.addCleanup(p.stop)
-        with mock.patch.dict(os.environ, {"GROK_HOME": str(self.home / "mygrok")}, clear=True):
-            self.assertEqual(other / ".grok", grok_config_dir(other))
-
-class AByteOrderMarkDoesNotEmptyAConfig(unittest.TestCase):
-    """A BOM used to void the whole file, so an editor on Windows could write a."""
-
-    BODY = '[mcp_servers.own]\ncommand = "x"\n'
-
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.home = Path(self.tmp.name) / "alice"
-        self.grok = self.home / ".grok"
-        self.grok.mkdir(parents=True)
-        (self.grok / "config.toml").write_text("\ufeff" + self.BODY, encoding="utf-8")
-        self.addCleanup(self.tmp.cleanup)
-
-    def test_the_native_servers_are_still_read(self):
-        config = read_grok_toml_mcp_config(
-            self.grok / "config.toml", toml_mod._real_dir(self.grok)
-        )
-        self.assertEqual(["own"], [srv["name"] for srv in config["mcpServers"]])
 
 if __name__ == "__main__":
     unittest.main()

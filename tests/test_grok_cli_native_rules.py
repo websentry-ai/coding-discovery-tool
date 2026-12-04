@@ -25,13 +25,17 @@ from scripts.coding_discovery_tools import ai_tools_discovery as discovery_mod
 from scripts.coding_discovery_tools import project_dir_index
 from scripts.coding_discovery_tools.cursor_rules_helpers import (
     collect_grok_global_rules,
-    collect_grok_project_rules,
+    extract_grok_rules_from_dir,
+    walk_for_grok_rules_dirs,
 )
-from scripts.coding_discovery_tools.mcp_extraction_helpers import (
-    _MCP_PROJECT_SKIP_ID,
-    is_home_dotdir_descendant,
+from scripts.coding_discovery_tools.macos_extraction_helpers import (
+    extract_project_level_mcp_configs_with_fallback,
 )
-from scripts.coding_discovery_tools.project_dir_index import dispatch_matches
+from scripts.coding_discovery_tools.toml_mcp_helpers import (
+    GROK_DIR_NAME,
+    extract_grok_mcp_from_dir,
+    walk_for_grok_toml_mcp_configs,
+)
 
 
 def fake_home():
@@ -180,12 +184,11 @@ def plant(root: Path, rel: str, body: str) -> Path:
 
 
 def project_rules(home: Path, own_dir=None):
-    """One real run of the project-rules walk over ``home``."""
+    """One real run of the project-rules walk over ``home``, keyed by root."""
     project_dir_index.clear_cache()
-    return collect_grok_project_rules(
-        home, lambda _p: False, is_home_dotdir_descendant,
-        dispatch_matches, _MCP_PROJECT_SKIP_ID, own_dir,
-    )
+    found = []
+    walk_for_grok_rules_dirs(home, home, found, own_dir, lambda _p: False)
+    return {p["project_root"]: p["rules"] for p in found}
 
 
 class TheOwnRulesDirectoryIsCollected(unittest.TestCase):
@@ -270,6 +273,41 @@ class AProjectsOwnRulesDirectoryIsCollected(unittest.TestCase):
             self.assertIn("the project's rule", bodies)
             self.assertNotIn("another account's file", bodies,
                              "the read followed a link out of the project")
+
+
+class TheRulesWalkSharesTheMcpWalksIndex(unittest.TestCase):
+    """Both walks look for the same ``.grok`` directories over the same tree.
+
+    They are served one subtree index only while they agree on the skip id and
+    on ``(root_path, current_dir)``. Passing the root as its own ``current_dir``
+    keys a separate index and walks the whole disk a second time.
+    """
+
+    def test_the_two_walks_build_one_index_between_them(self):
+        with fake_home() as tmp:
+            root = Path(tmp)
+            for top in ("alpha", "beta"):
+                grok = root / top / "repo" / ".grok"
+                (grok / "rules").mkdir(parents=True)
+                (grok / "config.toml").write_text('[mcp_servers.s]\ncommand = "x"\n')
+                plant(grok, "rules/house.md", "a project rule")
+
+            project_dir_index.clear_cache()
+            configs = extract_project_level_mcp_configs_with_fallback(
+                root, GROK_DIR_NAME, None, extract_grok_mcp_from_dir,
+                walk_for_grok_toml_mcp_configs, lambda _p: False)
+            after_mcp = len(project_dir_index._INDEX_CACHE)
+
+            rules = extract_project_level_mcp_configs_with_fallback(
+                root, GROK_DIR_NAME, None, extract_grok_rules_from_dir,
+                walk_for_grok_rules_dirs, lambda _p: False)
+
+            self.assertEqual(len(project_dir_index._INDEX_CACHE), after_mcp,
+                             "the rules walk indexed the tree a second time")
+            self.assertEqual(len(configs), 2, "and still finds every config")
+            self.assertEqual(
+                sorted(r["file_name"] for p in rules for r in p["rules"]),
+                ["house.md", "house.md"], "and still finds every rule")
 
 
 class TheProjectRulesReachTheReport(unittest.TestCase):

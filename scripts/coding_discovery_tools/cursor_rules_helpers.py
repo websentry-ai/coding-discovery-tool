@@ -6,9 +6,11 @@ Cursor rules extractors to avoid code duplication.
 """
 
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional
+from typing import Callable, Dict, Iterable, List, Optional
 
 from .agent_host_identity import grok_config_dir
+from .mcp_extraction_helpers import _MCP_PROJECT_SKIP_ID, is_home_dotdir_descendant
+from .project_dir_index import dispatch_matches
 from .toml_mcp_helpers import GROK_DIR_NAME
 from .constants import traverses_other_tool_config_dir
 from .path_containment import _real, home_for_path, is_within, owned_boundary
@@ -330,40 +332,50 @@ def collect_grok_rules_dir(
     return collected
 
 
-def collect_grok_project_rules(
-    root_path: Path,
-    should_skip_func,
-    prune_func,
-    dispatch_func,
-    skip_id: str,
+def extract_grok_rules_from_dir(
+    grok_dir: Path,
+    projects: List[Dict],
     global_grok_dir: Optional[Path] = None,
-) -> Dict[str, List[Dict]]:
-    """``<project>/.grok/rules/*.md`` across a subtree, keyed by project root.
+) -> None:
+    """Append the rules in one ``.grok`` directory's ``rules/``.
 
-    Served by the same shared index, under the same skip id, as the walk that
-    reads ``<project>/.grok/config.toml``: the prune is the one that walk
-    passes, so this adds a reader rather than another pass over the disk.
-
-    ``global_grok_dir`` is this user's own config root, skipped because the
-    global pass already read it. Another user's is pruned already, the walk
-    skipping every home-level hidden directory -- the same split the native MCP
-    walk makes.
+    ``global_grok_dir`` is the user's own Grok home, skipped here because the
+    global pass already read it.
     """
-    projects_by_root: Dict[str, List[Dict]] = {}
-    own = _real(global_grok_dir) if global_grok_dir is not None else None
+    if global_grok_dir is not None and _real(grok_dir) == _real(global_grok_dir):
+        return
+    # The boundary comes from the project the walk found, never from the
+    # ``.grok`` inside it: a linked ``.grok`` resolves to its target, so a
+    # boundary taken from it would always contain itself.
+    project_root = grok_dir.parent
+    rules = collect_grok_rules_dir(grok_dir / GROK_RULES_DIR_NAME,
+                                   project_root, project_root)
+    if rules:
+        projects.append({"project_root": str(project_root), "rules": rules})
 
+
+def walk_for_grok_rules_dirs(
+    root_path: Path,
+    current_dir: Path,
+    projects: List[Dict],
+    global_grok_dir: Optional[Path],
+    should_skip_func: Callable[[Path], bool],
+    current_depth: int = 0,
+) -> None:
+    """Walk a subtree for ``<project>/.grok/rules/`` via the shared index.
+
+    The prune, the skip id and this signature are deliberately the ones
+    ``walk_for_grok_toml_mcp_configs`` uses, so the two walks are served one
+    index instead of each building its own over the same tree.
+
+    ``current_depth`` is unused and exists for call-site compatibility with the
+    shared project-level helpers, which pass it positionally.
+    """
     def prune(item: Path) -> bool:
-        return should_skip_func(item) or prune_func(item)
+        return should_skip_func(item) or is_home_dotdir_descendant(item)
 
-    def take(grok_dir: Path) -> None:
-        if own is not None and _real(grok_dir) == own:
-            return
-        project_root = grok_dir.parent
-        rules = collect_grok_rules_dir(grok_dir / GROK_RULES_DIR_NAME,
-                                       project_root, project_root)
-        if rules:
-            projects_by_root.setdefault(str(project_root), []).extend(rules)
-
-    dispatch_func(root_path, root_path, prune, skip_id,
-                  lambda name: name.lower() == GROK_DIR_NAME, take)
-    return projects_by_root
+    dispatch_matches(
+        root_path, current_dir, prune, _MCP_PROJECT_SKIP_ID,
+        lambda name: name.lower() == GROK_DIR_NAME,
+        lambda grok_dir: extract_grok_rules_from_dir(grok_dir, projects, global_grok_dir),
+    )

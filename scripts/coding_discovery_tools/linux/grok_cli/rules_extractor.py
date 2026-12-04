@@ -1,10 +1,7 @@
 """Rules extraction for the Grok CLI on Linux systems.
 
-The CLI keeps its own rules as ``*.md`` files under ``<grok home>/rules/`` and
-``<project>/.grok/rules/``, both of which the vendor documents as always
-scanned -- unlike the Cursor directories it also reads, which a compatibility
-setting can turn off. The global pass runs beside the global ``AGENTS.md``; this
-extractor covers the project side.
+See the macOS extractor for which rules directories the CLI reads and why the
+project side is walked here.
 """
 
 import logging
@@ -12,11 +9,8 @@ from pathlib import Path
 from typing import Dict, List
 
 from ...agent_host_identity import grok_config_dir
-from ...cursor_rules_helpers import collect_grok_project_rules
-from ...mcp_extraction_helpers import _MCP_PROJECT_SKIP_ID, is_home_dotdir_descendant
-from ...project_dir_index import dispatch_matches
+from ...cursor_rules_helpers import walk_for_grok_rules_dirs
 from ...linux_extraction_helpers import (
-    build_project_list,
     get_linux_user_homes,
     should_skip_path,
     should_skip_system_path,
@@ -29,24 +23,32 @@ class LinuxGrokCliRulesExtractor(object):
     """Extractor for the Grok CLI's own project rules on Linux systems."""
 
     def extract_all_grok_cli_rules(self) -> List[Dict]:
+        projects: List[Dict] = []
+
         def should_skip(item: Path) -> bool:
             return should_skip_path(item) or should_skip_system_path(item)
 
-        projects_by_root: Dict[str, List[Dict]] = {}
+        for user_home in self._user_homes():
+            own_dir = grok_config_dir(user_home)
+            try:
+                walk_for_grok_rules_dirs(
+                    user_home, user_home, projects,
+                    own_dir,
+                    should_skip, current_depth=0,
+                )
+            except (PermissionError, OSError) as e:
+                logger.debug(f"Skipping {user_home}: {e}")
+        return projects
+
+    @staticmethod
+    def _user_homes() -> List[Path]:
+        """Every home the scan may read, including the scanning user's own.
+
+        ``get_linux_user_homes`` reads ``/etc/passwd``-style homes; a scan run by
+        a user it does not list would otherwise skip that user's own rules.
+        """
         homes = list(get_linux_user_homes())
         own = Path.home()
         if own not in homes:
             homes.append(own)
-        for user_home in homes:
-            try:
-                found = collect_grok_project_rules(
-                    user_home, should_skip, is_home_dotdir_descendant,
-                    dispatch_matches, _MCP_PROJECT_SKIP_ID,
-                    grok_config_dir(user_home),
-                )
-            except (PermissionError, OSError) as e:
-                logger.debug(f"Skipping {user_home}: {e}")
-                continue
-            for root, rules in found.items():
-                projects_by_root.setdefault(root, []).extend(rules)
-        return build_project_list(projects_by_root)
+        return homes

@@ -4,24 +4,24 @@ The CLI keeps its own rules as ``*.md`` files under ``<grok home>/rules/`` and
 ``<project>/.grok/rules/``, both of which the vendor documents as always
 scanned -- unlike the Cursor directories it also reads, which a compatibility
 setting can turn off. The global pass runs beside the global ``AGENTS.md``; this
-extractor covers the project side.
+extractor covers the project side, walking for the same ``.grok`` directories
+the native MCP extractor walks for.
 """
 
-import logging
 from pathlib import Path
 from typing import Dict, List
 
 from ...agent_host_identity import grok_config_dir
-from ...cursor_rules_helpers import collect_grok_project_rules
-from ...mcp_extraction_helpers import _MCP_PROJECT_SKIP_ID, is_home_dotdir_descendant
-from ...project_dir_index import dispatch_matches
+from ...cursor_rules_helpers import (
+    extract_grok_rules_from_dir,
+    walk_for_grok_rules_dirs,
+)
 from ...macos_extraction_helpers import (
-    build_project_list,
+    extract_project_level_mcp_configs_with_fallback,
     should_skip_path,
     should_skip_system_path,
 )
-
-logger = logging.getLogger(__name__)
+from ...toml_mcp_helpers import GROK_DIR_NAME
 
 
 class MacOSGrokCliRulesExtractor(object):
@@ -31,13 +31,14 @@ class MacOSGrokCliRulesExtractor(object):
         def should_skip(item: Path) -> bool:
             return should_skip_path(item) or should_skip_system_path(item)
 
-        try:
-            projects_by_root = collect_grok_project_rules(
-                Path("/"), should_skip, is_home_dotdir_descendant,
-                dispatch_matches, _MCP_PROJECT_SKIP_ID,
-                grok_config_dir(Path.home()),
-            )
-        except (PermissionError, OSError) as e:
-            logger.debug(f"Grok CLI project rules walk stopped: {e}")
-            return []
-        return build_project_list(projects_by_root)
+        # Only this user's global dir is excluded by the walk; another user's is
+        # pruned already, because the walk skips every home-level hidden dir.
+        own_dir = grok_config_dir(Path.home())
+        return extract_project_level_mcp_configs_with_fallback(
+            Path("/"),
+            GROK_DIR_NAME,
+            own_dir,
+            extract_grok_rules_from_dir,
+            walk_for_grok_rules_dirs,
+            should_skip,
+        )

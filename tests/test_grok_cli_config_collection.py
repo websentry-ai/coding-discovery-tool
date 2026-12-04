@@ -51,7 +51,7 @@ import platform
 import sys
 import tempfile
 import unittest
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -863,27 +863,40 @@ class TheSharedTomlParserKeepsCodexsShapes(unittest.TestCase):
 class ARelativeRootIsNotARelocation(unittest.TestCase):
     """``GROK_HOME=myroot`` names a directory under the scan's working directory.
 
-    That is not where the CLI ran, and no home test can see through a relative
-    path, so honouring it would read an unrelated directory and key it to this
-    user. The default root answers instead.
+    That is not where the CLI ran, and no home test can see through such a path,
+    so honouring it would read an unrelated directory and key it to this user.
+    The default root answers instead.
     """
 
-    def test_a_relative_override_falls_back_to_the_default_root(self):
+    def setUp(self):
+        self.home = Path("C:/Users/alice") if os.name == "nt" else Path("/Users/alice")
+
+    def test_a_working_directory_relative_override_is_not_one(self):
         import scripts.coding_discovery_tools.agent_host_identity as ahi
-        home = Path("/Users/alice") if os.name != "nt" else Path("C:/Users/alice")
         for value in ("myroot", os.path.join(".", "myroot")):
             with self.subTest(override=value):
-                self.assertEqual(ahi.grok_home(home, {"GROK_HOME": value}),
-                                 home / ".grok",
+                self.assertEqual(ahi.grok_home(self.home, {"GROK_HOME": value}),
+                                 self.home / ".grok",
                                  "a cwd-relative root was taken as a relocation")
-                self.assertEqual(ahi.grok_bin_dir(home, {"GROK_BIN_DIR": value}),
-                                 home / ".grok" / "bin")
+                self.assertEqual(ahi.grok_bin_dir(self.home, {"GROK_BIN_DIR": value}),
+                                 self.home / ".grok" / "bin")
 
-    def test_an_absolute_override_is_still_a_relocation(self):
+    def test_a_rooted_override_is_one(self):
         import scripts.coding_discovery_tools.agent_host_identity as ahi
-        home = Path("/Users/alice") if os.name != "nt" else Path("C:/Users/alice")
-        self.assertEqual(ahi.grok_home(home, {"GROK_HOME": str(OUTSIDE_EVERY_HOME)}),
+        self.assertEqual(ahi.grok_home(self.home, {"GROK_HOME": str(OUTSIDE_EVERY_HOME)}),
                          OUTSIDE_EVERY_HOME)
+
+    def test_a_drive_relative_windows_root_still_names_a_place(self):
+        """``\\opt\\grok`` is rooted on the current drive rather than naming one,
+        so ``is_absolute`` calls it relative while it is nothing of the kind.
+        Asserted on the path shape, which is the part no host can disagree on."""
+        for shape, anchored in ((PureWindowsPath("/opt/grok"), True),
+                                (PureWindowsPath("D:/grok"), True),
+                                (PureWindowsPath("myroot"), False),
+                                (PurePosixPath("/opt/grok"), True),
+                                (PurePosixPath("myroot"), False)):
+            with self.subTest(shape=str(shape)):
+                self.assertEqual(bool(shape.anchor), anchored)
 
 if __name__ == "__main__":
     unittest.main()

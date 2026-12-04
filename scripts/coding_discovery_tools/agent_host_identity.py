@@ -57,18 +57,20 @@ def _real(path) -> str:
     return os.path.normcase(os.path.realpath(str(path)))
 
 
-def _absolute_override(env: Mapping[str, str], name: str) -> Optional[Path]:
-    """An override directory, counted only when it is absolute.
+def _rooted_override(env: Mapping[str, str], name: str) -> Optional[Path]:
+    """An override directory, counted only when it names one from a root.
 
-    A relative one names whatever sits under the scan's own working directory,
-    which is not where the CLI ran, and no home test can see through it -- so an
-    unrelated directory would be read and keyed to this user.
+    A working-directory-relative one names whatever sits under the scan's own
+    cwd, which is not where the CLI ran, and no home test can see through it --
+    so an unrelated directory would be read and keyed to this user. Anchored is
+    the test, not ``is_absolute``: a Windows path may be rooted on the current
+    drive rather than naming one, and that still names a fixed location.
     """
     value = (env.get(name) or "").strip()
     if not value:
         return None
     candidate = Path(value)
-    return candidate if candidate.is_absolute() else None
+    return candidate if candidate.anchor else None
 
 
 def grok_home(user_home, environ: Optional[Mapping[str, str]] = None) -> Path:
@@ -79,14 +81,14 @@ def grok_home(user_home, environ: Optional[Mapping[str, str]] = None) -> Path:
     there, so use :func:`_grok_install_boundaries` to decide what a command runs.
     """
     env = os.environ if environ is None else environ
-    override = _absolute_override(env, "GROK_HOME")
+    override = _rooted_override(env, "GROK_HOME")
     return override if override is not None else Path(user_home) / ".grok"
 
 
 def grok_bin_dir(user_home, environ: Optional[Mapping[str, str]] = None) -> Path:
     """Where a fresh install puts ``grok``, ``$GROK_BIN_DIR`` or ``<grok home>/bin``."""
     env = os.environ if environ is None else environ
-    override = _absolute_override(env, "GROK_BIN_DIR")
+    override = _rooted_override(env, "GROK_BIN_DIR")
     return override if override is not None else grok_home(user_home, env) / "bin"
 
 
@@ -132,7 +134,7 @@ def _grok_install_boundaries(
     default = owned_boundary(user_home, Path(user_home) / ".grok")
     if default is not None:
         roots.append(default)
-    if (env.get("GROK_HOME") or "").strip():
+    if _rooted_override(env, "GROK_HOME") is not None:
         relocated = _real(grok_home(user_home, env))
         if relocated not in roots:
             roots.append(relocated)
@@ -167,7 +169,7 @@ def grok_config_dir(user_home, environ: Optional[Mapping[str, str]] = None) -> O
     # Only an override is a relocation the account declared, and only the account
     # being scanned can set one. A default root that lands outside the home got
     # there by a link, which on a root scan may point into another user's files.
-    if not (environ.get("GROK_HOME") or "").strip():
+    if _rooted_override(environ, "GROK_HOME") is None:
         return None
     # Both spellings: macOS resolves ``/home`` through a firmlink, so the
     # resolved path alone would not show that one named another user's home.

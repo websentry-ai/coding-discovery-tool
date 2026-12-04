@@ -100,9 +100,13 @@ class WindowsCursorCliRulesExtractor(BaseCursorCliRulesExtractor):
         """
         Extract all rule files from a .cursor directory (project scope).
         """
+        # The row key is the project the directory sits in. Deriving it from
+        # the file instead would invent one per subdirectory, now that these
+        # are read to any depth.
         for rule_file in cursor_cli_rule_files(cursor_dir):
             add_contained_rule(rule_file, find_project_root,
-                               add_rule_to_project, projects_by_root)
+                               add_rule_to_project, projects_by_root,
+                               str(cursor_dir.parent))
 
         linked_legacy = symlinked_legacy_rules_file(cursor_dir.parent)
         if linked_legacy is not None:

@@ -71,9 +71,13 @@ class LinuxCursorCliRulesExtractor(BaseCursorCliRulesExtractor):
         # as project-scope — those are handled by _extract_user_level_rules.
         if is_user_level_tool_dir(cursor_dir):
             return
+        # The row key is the project the directory sits in. Deriving it from
+        # the file instead would invent one per subdirectory, now that these
+        # are read to any depth.
         for rule_file in cursor_cli_rule_files(cursor_dir):
             add_contained_rule(rule_file, find_cursor_project_root,
-                               add_rule_to_project, projects_by_root)
+                               add_rule_to_project, projects_by_root,
+                               str(cursor_dir.parent))
 
         linked_legacy = symlinked_legacy_rules_file(cursor_dir.parent)
         if linked_legacy is not None:

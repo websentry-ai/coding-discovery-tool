@@ -291,7 +291,12 @@ def _routing_name(tool) -> str:
     return _ROUTING_ALIASES.get(name, name)
 
 
-def _arm_exit_backstop(seconds: int = ABORT_BACKSTOP_SECONDS) -> None:
+# The timer standing in for SIGALRM where there is no alarm, kept so it can be
+# cancelled again.
+_exit_backstop: List = [None]
+
+
+def _arm_exit_backstop(seconds: int) -> None:
     """End the process within ``seconds`` whatever the interpreter is doing.
 
     Cleanup waits on locks, threads and the network, so if one of those never
@@ -299,6 +304,9 @@ def _arm_exit_backstop(seconds: int = ABORT_BACKSTOP_SECONDS) -> None:
     is never trapped here, so its default action still ends us from the kernel.
     Windows has no alarm; a daemon timer is the nearest thing it offers.
     """
+    # Floor at one second: zero cancels an alarm but fires a timer at once, and
+    # a negative value is an error only the alarm path raises.
+    seconds = max(1, int(seconds))
     if hasattr(signal, "alarm"):
         try:
             signal.alarm(seconds)
@@ -307,7 +315,25 @@ def _arm_exit_backstop(seconds: int = ABORT_BACKSTOP_SECONDS) -> None:
             pass
     backstop = threading.Timer(seconds, lambda: os._exit(1))
     backstop.daemon = True
+    _exit_backstop[0] = backstop
     backstop.start()
+
+
+def _disarm_exit_backstop() -> None:
+    """Drop the backstop once the run no longer needs ending from outside.
+
+    It outlives the call that armed it, so anything that carries on instead of
+    exiting -- a watchdog firing into a clean finish, or a caller that stubs the
+    exit -- would otherwise be killed by it later.
+    """
+    if hasattr(signal, "alarm"):
+        try:
+            signal.alarm(0)
+        except (ValueError, OSError):
+            pass
+    timer, _exit_backstop[0] = _exit_backstop[0], None
+    if timer is not None:
+        timer.cancel()
 
 
 def _is_grok_cli(tool) -> bool:
@@ -4419,12 +4445,11 @@ def main():
         # late Timer fire would otherwise os._exit(1) over a successful exit 0.
         if _finished[0]:
             return
-        # A second request while the first abort is still running means cleanup
-        # has stalled. Every trapped signal and the watchdog land here, so
-        # queueing behind it would let the process outlive every bound meant to
-        # end it -- including its own watchdog and the wrapper's SIGTERM.
+        # Cleanup is already running, under the bound armed below. A repeat
+        # request must not restart it or cut short the failed report the backend
+        # is waiting on, so leave it to that bound.
         if _aborting[0]:
-            os._exit(1)
+            return
         _aborting[0] = True
         _arm_exit_backstop(ABORT_BACKSTOP_SECONDS)
         logger.error(message)
@@ -5406,6 +5431,7 @@ def main():
         # (cancel() doesn't stop an already-dispatched callback) no-ops in _abort
         # instead of os._exit(1)-ing over a clean finish.
         _finished[0] = True
+        _disarm_exit_backstop()
         if _watchdog is not None:
             _watchdog.cancel()
         for _sig, _prev in _prev_signal_handlers.items():

@@ -85,6 +85,14 @@ def fixture_files(os_name: str) -> dict:
         "Cursor CLI": {
             ".cursor/cli-config.json": json.dumps({"permissions": {"allow": ["Shell({u})"], "deny": []}}),
         },
+        # The binary is what gets this tool detected at all; the config carries
+        # its own MCP servers through the multi-user harness, so one user's
+        # native config leaking into another's report would be caught here.
+        "Grok CLI": {
+            ".local/bin/grok": "#!/bin/sh\necho grok {u}\n",
+            ".grok/bin/agent-host": "#!/bin/sh\necho grok {u}\n",
+            ".grok/config.toml": '[mcp_servers.{u}-grok]\ncommand = "echo"\nargs = ["{u}"]\n',
+        },
         "Codex": {
             ".codex/config.toml": '[mcp_servers.{u}-codex]\ncommand = "echo"\nargs = ["{u}"]\n',
             ".codex/AGENTS.md": "# codex rule {u}\n",
@@ -152,9 +160,6 @@ EXEMPT = {
     "Replit": "not faked yet",
     "Pi Coding Agent": "not faked yet",
     "Grok Bot": "not faked yet",
-    # Detected but nothing read yet: the ~/.grok extractors are not written, so a
-    # fixture here would plant files no extractor reaches. Drop this line with them.
-    "Grok CLI": "presence only",
     "Muse": "presence only",
     "Muse Code": "not faked yet",
     "OpenClaw": "presence only",

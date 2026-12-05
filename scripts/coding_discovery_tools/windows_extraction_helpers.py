@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import List, Dict, Optional, Tuple, Callable
 
 from .constants import MAX_CONFIG_FILE_SIZE, SKIP_DIRS
-from .project_dir_index import dispatch_matches
+from .project_dir_index import dispatch_matches, dispatch_file_matches
 
 logger = logging.getLogger(__name__)
 
@@ -395,6 +395,8 @@ def walk_for_tool_directories(
     extract_from_dir_func,
     projects_by_root,
     current_depth: int = 0,
+    file_marker_names=None,
+    extract_from_file_func=None,
 ) -> None:
     """Find each tool-specific config dir under ``current_dir`` and extract from it,
     using the shared directory index so the drive is walked once for all tools.
@@ -408,6 +410,11 @@ def walk_for_tool_directories(
             dir. Any per-tool guard (junction/other-tool-config skip) goes in it.
         projects_by_root: Accumulator passed straight through to the callback.
         current_depth: Unused; kept for call-site compatibility with the old walkers.
+        file_marker_names: Project-root marker FILES to match as well, for a tool
+            whose project config can be a bare file with no directory beside it
+            (e.g. ``.cursorrules``). Without these, such a project is never
+            visited, because only directory names are matched.
+        extract_from_file_func: ``func(marker, projects_by_root)`` per matched file.
     """
     if isinstance(tool_dir_names, str):
         names = frozenset((tool_dir_names,))
@@ -431,6 +438,20 @@ def walk_for_tool_directories(
         # direct-walk route or it would silently never match.
         markers_all_hidden=all(name.startswith(".") for name in names),
     )
+
+    if file_marker_names and extract_from_file_func is not None:
+        def on_file(marker: Path) -> None:
+            try:
+                extract_from_file_func(marker, projects_by_root)
+            except (PermissionError, OSError):
+                pass
+            except Exception as e:  # noqa: BLE001 - one bad file must not abort the walk
+                logger.debug(f"Error processing {marker}: {e}")
+
+        dispatch_file_matches(
+            root_path, current_dir, _windows_project_skip, _WINDOWS_PROJECT_SKIP_ID,
+            file_marker_names, on_file,
+        )
 
 
 def extract_and_add_rule(

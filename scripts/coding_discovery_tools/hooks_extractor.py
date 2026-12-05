@@ -75,6 +75,11 @@ _HOOK_FILES: Dict[str, Tuple[List[str], List[str], Dict[str, List[Path]]]] = {
         {"Darwin": [_MAC_SUPPORT / "GeminiCli/settings.json"], "Linux": [Path("/etc/gemini-cli/settings.json")],
          "Windows": [_WIN_PROGRAM_DATA / "gemini-cli/settings.json"]},
     ),
+    # The Grok CLI borrows Cursor's two hook files through ``[compat.cursor]`` and
+    # nothing else: the vendor's hook-source table lists only those, so it gets no
+    # managed tier. Cursor's machine-wide policy file is not one of its sources,
+    # and attributing one to it reports a hook the tool never runs.
+    "grok cli": ([".cursor/hooks.json"], [".cursor/hooks.json"], {}),
     "github copilot": ([".copilot/hooks/*.json"], [".github/hooks/*.json"], {}),
     "augment": (
         [".augment/settings.json"],
@@ -85,7 +90,7 @@ _HOOK_FILES: Dict[str, Tuple[List[str], List[str], Dict[str, List[Path]]]] = {
 }
 
 # Tools whose user and managed hooks resolve relative paths against the config file's folder.
-_CONFIG_RELATIVE_TOOLS = {"cursor", "github copilot"}
+_CONFIG_RELATIVE_TOOLS = {"cursor", "grok cli", "github copilot"}
 # Programs that run a script named in their arguments, by option family; any other program is the hook itself.
 _INTERPRETERS = {"bash": "shell", "sh": "shell", "zsh": "shell", "dash": "shell", "fish": "shell",
                  "python": "python", "python3": "python", "node": "node", "deno": "node", "bun": "node",

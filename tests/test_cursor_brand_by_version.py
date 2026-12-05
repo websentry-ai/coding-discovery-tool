@@ -125,7 +125,13 @@ class ALinuxBoxReportsTheBrandToo(unittest.TestCase):
         return mod
 
     def _detect_with_version(self, version_line):
-        """Drive the real ``detect`` with only the two shell calls stubbed."""
+        """Drive the real ``detect`` on a box carrying the launcher only on PATH.
+
+        The probe resolves the name itself before running it, and which resolver
+        it uses depends on privilege, so both are stubbed along with the
+        privilege check and the on-disk candidates. Left real, the result would
+        depend on whether the host running the suite has Cursor installed.
+        """
         mod = self._module()
 
         def fake_run_command(argv, *a, **kw):
@@ -135,7 +141,13 @@ class ALinuxBoxReportsTheBrandToo(unittest.TestCase):
                 return version_line
             return ""
 
-        with mock.patch.object(mod, "run_command", side_effect=fake_run_command):
+        resolve = lambda name: f"/usr/bin/{name}"  # noqa: E731
+        with mock.patch.object(mod, "run_command", side_effect=fake_run_command), \
+             mock.patch.object(mod, "_running_as_root", return_value=True), \
+             mock.patch.object(mod, "_which_no_cwd", side_effect=resolve), \
+             mock.patch.object(mod.shutil, "which", side_effect=resolve), \
+             mock.patch.object(mod, "_SYSTEM_PATHS", []), \
+             mock.patch.object(mod, "get_linux_user_homes", return_value=[]):
             return mod.LinuxCursorDetector().detect()
 
     def test_a_real_three_thirty_two_box_reports_grok_build(self):

@@ -1,10 +1,5 @@
-"""Cursor ships as Grok Build after the rebrand; both layouts must be detected.
-
-Only the application bundle was renamed. The bundle id, the executable inside
-it, ``~/.cursor`` and the ``cursor-agent`` CLI are unchanged, so this is one
-editor under a new label rather than a second tool. Nobody is forced to update,
-so every check has to accept either name.
-"""
+"""Cursor ships as Grok Build after the rebrand; both layouts must be detected."""
+import os
 import sys
 import tempfile
 import unittest
@@ -17,7 +12,6 @@ from scripts.coding_discovery_tools.vscode_extension_helpers import (  # noqa: E
     vscode_family_editor_dirs,
 )
 
-
 class TheRenameDidNotCreateASecondEditor(unittest.TestCase):
 
     def test_the_editor_keeps_one_key(self):
@@ -25,8 +19,7 @@ class TheRenameDidNotCreateASecondEditor(unittest.TestCase):
         self.assertNotIn("Grok Build", VSCODE_EDITOR_KEYS)
 
     def test_an_extension_host_row_keeps_the_stable_label(self):
-        """The user-data dir name does not rebrand, so a hosted row cannot tell an
-        updated install from an un-updated one; it keeps the stable label."""
+        """The user-data dir name does not rebrand, so a hosted row cannot tell an."""
         self.assertEqual("Cursor", VSCODE_EDITOR_DISPLAY_NAMES["Cursor"])
 
     def test_no_row_label_hardcodes_the_new_brand(self):
@@ -42,9 +35,7 @@ class DetectorsAcceptBothBundles(unittest.TestCase):
         self.assertEqual(MacOSCursorDetector.REBRANDED_APP_PATH.name, "Grok Build.app")
 
     def test_the_bundle_name_answers_when_no_version_could_be_read(self):
-        """The fallback, not the main rule: the version normally decides the brand,
-        and the bundle name answers only when the plist could not be read. A
-        failed version probe must not rename anything."""
+        """The fallback, not the main rule: the version normally decides the brand,."""
         from pathlib import Path
         from scripts.coding_discovery_tools.macos.cursor.cursor import MacOSCursorDetector
         d = MacOSCursorDetector()
@@ -136,8 +127,7 @@ class RowsWrittenBeforeTheRenameStillResolve(unittest.TestCase):
 
 
 class LinuxFindsTheRenamedLauncher(unittest.TestCase):
-    """The Linux package installs ``grok-build`` and keeps ``cursor`` only as a
-    compatibility symlink, so detection must not depend on the old name alone."""
+    """The Linux package installs ``grok-build`` and keeps ``cursor`` only as a."""
 
     def _detector(self):
         from scripts.coding_discovery_tools.linux.cursor.cursor import LinuxCursorDetector
@@ -152,11 +142,7 @@ class LinuxFindsTheRenamedLauncher(unittest.TestCase):
         self.assertIn("/usr/bin/grok-build", paths)
 
     def test_a_home_with_only_the_renamed_launcher_is_detected(self):
-        """What a machine looks like once the compatibility symlink goes away.
-
-        The real path list is used, not a patched one, so this fails when the
-        renamed launcher is missing from it.
-        """
+        """What a machine looks like once the compatibility symlink goes away."""
         from unittest.mock import patch
         from scripts.coding_discovery_tools.linux.cursor import cursor as mod
         with tempfile.TemporaryDirectory() as tmp:
@@ -184,11 +170,7 @@ class LinuxFindsTheRenamedLauncher(unittest.TestCase):
 
 
 class HooksStillReachTheRenamedEditor(unittest.TestCase):
-    """The hook spec is keyed on the product, so a rebranded row has to be routed
-    before it is looked up. Unrouted, the row matches no spec and the editor
-    reports no hooks at all — including Unbound's own, so a protected install
-    would read as unprotected.
-    """
+    """The hook spec is keyed on the product, so a rebranded row has to be routed."""
 
     def test_the_hook_spec_is_found_under_the_routed_name(self):
         from scripts.coding_discovery_tools.ai_tools_discovery import _routing_name
@@ -204,9 +186,7 @@ class HooksStillReachTheRenamedEditor(unittest.TestCase):
                          hook_files_for(_routing_name({"name": "Grok Build"})))
 
     def test_the_merge_step_looks_the_spec_up_by_routed_name(self):
-        """``_merge_hooks_into_projects`` cannot be called in isolation, so its
-        lookups are read from source. ``ArtifactExtractionStillRoutes`` covers the
-        alias itself."""
+        """``_merge_hooks_into_projects`` cannot be called in isolation, so its."""
         import ast
         path = (Path(__file__).resolve().parent.parent
                 / "scripts" / "coding_discovery_tools" / "ai_tools_discovery.py")
@@ -221,14 +201,7 @@ class HooksStillReachTheRenamedEditor(unittest.TestCase):
 
 
 class SubscriptionEnrichmentSurvivesTheRename(unittest.TestCase):
-    """Plan enrichment dispatches on the reported name, so a renamed install
-    reaches it only through the routing alias. An unrouted compare there costs a
-    rebranded Mac its plan while an un-updated one keeps it.
-
-    ``main`` cannot be called from a unit test, so the dispatch is read from its
-    source; that the routed name lands in the tuple is covered separately by
-    ``ArtifactExtractionStillRoutes``.
-    """
+    """Plan enrichment dispatches on the reported name, so a renamed install."""
 
     def _main_source(self):
         import ast
@@ -249,36 +222,78 @@ class SubscriptionEnrichmentSurvivesTheRename(unittest.TestCase):
 
 
 class LinuxReadsTheVersionFromEitherLauncher(unittest.TestCase):
-    """The PATH fallback has to try both names, not just the old one.
+    """The PATH fallback has to try both names, not just the old one."""
 
-    Once the compatibility symlink goes away, a box carrying only the renamed
-    launcher reported the install with the version "Unknown".
-    """
-
-    def test_a_box_with_only_the_renamed_launcher_reports_its_version(self):
-        """Nothing on disk and only ``grok-build`` on PATH: the real fallback runs."""
+    def _version_via_path(self, which, runner, as_root=True):
+        """``get_version`` with nothing on disk, so only the PATH fallback runs."""
         from unittest.mock import patch
         from scripts.coding_discovery_tools.linux.cursor import cursor as mod
 
-        def fake_run(command, _timeout=None):
-            if command[:1] == ["cursor"]:
-                return ""
-            if command[:1] == ["grok-build"]:
-                return "Grok Build 3.32.24"
-            return ""
-
-        with patch.object(mod, "run_command", side_effect=fake_run), \
+        with patch.object(mod, "run_command", side_effect=runner), \
+             patch.object(mod, "_running_as_root", return_value=as_root), \
+             patch.object(mod, "_which_no_cwd", side_effect=which), \
+             patch.object(mod.shutil, "which", side_effect=which), \
              patch.object(mod, "_SYSTEM_PATHS", []), \
              patch.object(mod, "get_linux_user_homes", return_value=[]):
-            self.assertEqual(mod.LinuxCursorDetector().get_version(), "3.32.24")
+            return mod.LinuxCursorDetector().get_version()
+
+    def test_an_unprivileged_scan_reads_a_version_the_guard_would_refuse(self):
+        """The guard stops a root scan being made to run a planted binary."""
+        from unittest.mock import patch
+        from scripts.coding_discovery_tools.linux.cursor import cursor as mod
+
+        def runner(command, _timeout=None):
+            return "Grok Build 3.32.24"
+
+        def probe(as_root):
+            with patch.object(mod, "run_command", side_effect=runner), \
+                 patch.object(mod, "_running_as_root", return_value=as_root), \
+                 patch.object(mod, "_which_no_cwd", return_value=None), \
+                 patch.object(mod.shutil, "which", return_value="/nix/store/x/bin/grok-build"), \
+                 patch.object(mod, "_SYSTEM_PATHS", []), \
+                 patch.object(mod, "get_linux_user_homes", return_value=[]):
+                return mod.LinuxCursorDetector().get_version()
+
+        self.assertEqual("3.32.24", probe(as_root=False))
+        self.assertIsNone(probe(as_root=True))
+
+    def test_a_box_with_only_the_renamed_launcher_reports_its_version(self):
+        """Nothing on disk and only ``grok-build`` on PATH: the real fallback runs."""
+        def runner(command, _timeout=None):
+            return "Grok Build 3.32.24" if command[0].endswith("grok-build") else ""
+
+        version = self._version_via_path(
+            lambda name: f"/usr/bin/{name}" if name == "grok-build" else None, runner)
+        self.assertEqual("3.32.24", version)
+
+    def test_the_path_fallback_resolves_the_name_before_running_it(self):
+        """A bare argv[0] is handed through unchecked -- ``safe_exec_argv`` only."""
+        calls = []
+
+        def runner(command, _timeout=None):
+            calls.append(command)
+            return "Grok Build 3.32.24"
+
+        self.assertEqual("3.32.24",
+                         self._version_via_path(lambda name: f"/usr/bin/{name}", runner))
+        self.assertTrue(calls)
+        for command in calls:
+            self.assertTrue(os.path.isabs(command[0]),
+                            f"a bare name reached run_command: {command}")
+
+    def test_a_launcher_the_exec_guard_refuses_is_never_run(self):
+        """``_which_no_cwd`` returns None for a cwd or shared-writable plant."""
+        calls = []
+
+        def runner(command, _timeout=None):
+            calls.append(command)
+            return "Grok Build 3.32.24"
+
+        self.assertIsNone(self._version_via_path(lambda _name: None, runner))
+        self.assertEqual([], calls, f"ran a refused launcher: {calls}")
 
     def test_the_renamed_launcher_in_a_home_is_never_executed(self):
-        """Detection may find it; a privileged scan must not run it.
-
-        A path under a user's home is content that user controls, so adding a
-        filename to the detection list must not also hand the scanner a new
-        thing to execute as root.
-        """
+        """Detection may find it; a privileged scan must not run it."""
         import tempfile
         from unittest.mock import patch
         from scripts.coding_discovery_tools.linux.cursor import cursor as mod
@@ -304,18 +319,133 @@ class LinuxReadsTheVersionFromEitherLauncher(unittest.TestCase):
             executed = [c for c in calls if str(planted) in " ".join(str(a) for a in c)]
             self.assertEqual(executed, [], "the planted launcher was executed")
 
-    def test_the_old_launcher_still_answers_first(self):
-        """Backward compatibility: an un-updated box behaves exactly as before."""
+    def test_the_renamed_launcher_resolves_to_the_binary_it_points_at(self):
+        """``grok-build`` is an ``update-alternatives`` symlink onto the."""
+        import os
+        import tempfile
         from unittest.mock import patch
         from scripts.coding_discovery_tools.linux.cursor import cursor as mod
 
-        def fake_run(command, _timeout=None):
-            return "Cursor 3.31.0" if command[:1] == ["cursor"] else ""
+        with tempfile.TemporaryDirectory() as tmp:
+            real = os.path.join(tmp, "cursor")
+            open(real, "w").close()
+            launcher = os.path.join(tmp, "grok-build")
+            os.symlink(real, launcher)
 
-        with patch.object(mod, "run_command", side_effect=fake_run), \
-             patch.object(mod, "_SYSTEM_PATHS", []), \
-             patch.object(mod, "get_linux_user_homes", return_value=[]):
-            self.assertEqual(mod.LinuxCursorDetector().get_version(), "3.31.0")
+            ran = []
+
+            def runner(command, _timeout=None):
+                ran.append(command[0])
+                return "Grok Build 3.32.24"
+
+            with patch.object(mod, "run_command", side_effect=runner):
+                version = mod.LinuxCursorDetector._version_from(launcher)
+
+        self.assertEqual("3.32.24", version)
+        # realpath, because a macOS temp dir sits under the /var -> /private/var link
+        self.assertEqual([os.path.realpath(real)], ran,
+                         "the symlink itself was executed, not its target")
+
+    @unittest.skipIf(os.name == "nt",
+                     "safe_exec_argv is a documented no-op on Windows")
+    def test_a_renamed_launcher_keeps_its_version_under_root(self):
+        """The whole point of resolving. The exec guard refuses a launcher whose."""
+        import os
+        import tempfile
+        from unittest.mock import patch
+        from scripts.coding_discovery_tools import utils as utils_mod
+        from scripts.coding_discovery_tools.linux.cursor import cursor as mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            real = os.path.join(tmp, "cursor")
+            open(real, "w").close()
+            launcher = os.path.join(tmp, "grok-build")
+            os.symlink(real, launcher)
+
+            def fake_run(command, _timeout=None):
+                # the real guard, then the real version read
+                vetted = utils_mod.safe_exec_argv(command)
+                return "Grok Build 3.32.24" if vetted else None
+
+            with patch.object(utils_mod, "_is_safe_exec_path", return_value=True), \
+                 patch.object(utils_mod, "_running_as_root", return_value=True), \
+                 patch.object(mod, "run_command", side_effect=fake_run):
+                self.assertEqual("3.32.24", mod.LinuxCursorDetector._version_from(launcher))
+                # unresolved, the same launcher is refused outright
+                self.assertIsNone(fake_run([launcher, "--version"]))
+
+    @unittest.skipIf(os.name == "nt",
+                     "safe_exec_argv is a documented no-op on Windows")
+    def test_a_launcher_pointed_off_the_product_is_still_refused(self):
+        """Following the link is what lets the rename through, so it is followed."""
+        import os
+        import tempfile
+        from unittest.mock import patch
+        from scripts.coding_discovery_tools import utils as utils_mod
+        from scripts.coding_discovery_tools.linux.cursor import cursor as mod
+
+        def probe(launcher_name, target_name):
+            with tempfile.TemporaryDirectory() as tmp:
+                target = os.path.join(tmp, target_name)
+                open(target, "w").close()
+                link = os.path.join(tmp, launcher_name)
+                os.symlink(target, link)
+                ran = []
+
+                def fake_run(command, _timeout=None):
+                    vetted = utils_mod.safe_exec_argv(command)
+                    if vetted:
+                        ran.append(os.path.basename(vetted[0]))
+                    return "Grok Build 3.32.24" if vetted else None
+
+                with patch.object(utils_mod, "_is_safe_exec_path", return_value=True), \
+                     patch.object(utils_mod, "_running_as_root", return_value=True), \
+                     patch.object(mod, "run_command", side_effect=fake_run):
+                    return mod.LinuxCursorDetector._version_from(link), ran
+
+        # the rename: one of our names onto another
+        version, ran = probe("grok-build", "cursor")
+        self.assertEqual("3.32.24", version)
+        self.assertEqual(["cursor"], ran)
+
+        # anything else keeps the original path, which the guard then refuses
+        for target in ("some-root-tool", "bash", "python3"):
+            version, ran = probe("cursor", target)
+            self.assertIsNone(version, target)
+            self.assertEqual([], ran, f"{target} was executed")
+
+    def test_a_target_differing_only_by_extension_is_not_substituted(self):
+        """``cursor.sh`` is not one of this product's launcher names, so the link's."""
+        import os
+        import tempfile
+        from unittest.mock import patch
+        from scripts.coding_discovery_tools.linux.cursor import cursor as mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target = os.path.join(tmp, "cursor.sh")
+            open(target, "w").close()
+            link = os.path.join(tmp, "cursor")
+            os.symlink(target, link)
+            ran = []
+
+            def runner(command, _timeout=None):
+                ran.append(command[0])
+                return "Cursor 3.32.24"
+
+            # Unprivileged, so the exec guard passes the path through untouched
+            # and what reaches run_command is the probe's own choice.
+            with patch.object(mod, "run_command", side_effect=runner):
+                mod.LinuxCursorDetector._version_from(link)
+
+        self.assertEqual([link], ran, "the target was substituted for the link")
+
+    def test_the_old_launcher_still_answers_first(self):
+        """Backward compatibility: an un-updated box behaves exactly as before."""
+        def runner(command, _timeout=None):
+            return "Cursor 3.31.0" if command[0].endswith("cursor") else ""
+
+        self.assertEqual("3.31.0",
+                         self._version_via_path(lambda name: f"/usr/bin/{name}", runner))
 
 
 if __name__ == "__main__":

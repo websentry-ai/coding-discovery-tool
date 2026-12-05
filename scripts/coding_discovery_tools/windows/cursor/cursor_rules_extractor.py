@@ -15,12 +15,16 @@ from typing import List, Dict
 
 from ...coding_tool_base import BaseCursorRulesExtractor
 from ...constants import MAX_SEARCH_DEPTH, scan_dir_entries
-from ...cursor_rules_helpers import is_agents_md_file, extract_cursor_rules_from_dir
+from ...cursor_rules_helpers import (
+    add_marker_rules_file,
+    is_user_scope_rules_file,
+    is_agents_md_file, extract_cursor_rules_from_dir, LEGACY_RULES_MARKERS,
+    symlinked_legacy_rules_file,
+)
 from ...windows_extraction_helpers import (
     add_rule_to_project,
     build_project_list,
     extract_and_add_rule,
-    extract_single_rule_file,
     find_project_root,
     get_windows_system_directories,
     is_user_level_tool_dir,
@@ -81,7 +85,7 @@ class WindowsCursorRulesExtractor(BaseCursorRulesExtractor):
                 return
 
             extract_cursor_rules_from_dir(
-                user_cursor_dir, extract_single_rule_file, find_project_root,
+                user_cursor_dir, find_project_root,
                 add_rule_to_project, projects_by_root, str(user_home), scope="user"
             )
 
@@ -102,6 +106,8 @@ class WindowsCursorRulesExtractor(BaseCursorRulesExtractor):
         walk_for_tool_directories(
             root_path, root_path, ".cursor",
             self._extract_rules_from_cursor_directory, projects_by_root,
+            file_marker_names=LEGACY_RULES_MARKERS,
+            extract_from_file_func=self._extract_legacy_rules_file,
         )
 
     def _extract_rules_from_cursor_directory(self, cursor_dir: Path, projects_by_root: Dict[str, List[Dict]]) -> None:
@@ -118,17 +124,9 @@ class WindowsCursorRulesExtractor(BaseCursorRulesExtractor):
         # Extract .mdc and .md files from .cursor/ and .cursor/rules/
         project_root_path = cursor_dir.parent
         extract_cursor_rules_from_dir(
-            cursor_dir, extract_single_rule_file, find_project_root,
+            cursor_dir, find_project_root,
             add_rule_to_project, projects_by_root, str(project_root_path), scope="project"
         )
-
-        # Check for legacy .cursorrules file in project root (project scope)
-        legacy_file = project_root_path / ".cursorrules"
-        if legacy_file.exists() and legacy_file.is_file():
-            extract_and_add_rule(
-                legacy_file, find_project_root, add_rule_to_project,
-                projects_by_root, scope="project"
-            )
 
         try:
             for item in project_root_path.iterdir():
@@ -153,6 +151,29 @@ class WindowsCursorRulesExtractor(BaseCursorRulesExtractor):
                     continue
         except (PermissionError, OSError):
             pass
+
+        linked_legacy = symlinked_legacy_rules_file(cursor_dir.parent)
+        if linked_legacy is not None:
+            self._extract_legacy_rules_file(linked_legacy, projects_by_root,
+                                            vetted_link=True)
+
+    def _extract_legacy_rules_file(self, legacy_file: Path, projects_by_root: Dict[str, List[Dict]],
+                                   vetted_link: bool = False) -> None:
+        """One project's legacy ``.cursorrules``, found as a project-root marker.
+
+        Matched as a file in its own right, not beside a ``.cursor/`` directory:
+        the legacy format predates that directory and a repo that never migrated
+        has nothing else, so keying off the directory missed the project whole.
+        """
+        # A file directly in a home would invent a project rooted at the whole
+        # home, which the directory callback refuses too, and one in another
+        # tool's config dir is that tool's. The CLI does collect the home's own.
+        if is_user_level_tool_dir(legacy_file) or is_user_scope_rules_file(legacy_file):
+            return
+
+        add_marker_rules_file(legacy_file, find_project_root,
+                              add_rule_to_project, projects_by_root,
+                              vetted_link=vetted_link)
 
     def _walk_for_agents_md(
         self,

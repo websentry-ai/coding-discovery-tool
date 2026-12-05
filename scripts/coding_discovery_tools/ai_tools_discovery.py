@@ -112,6 +112,8 @@ try:
         JunieRulesExtractorFactory,
         CursorCliSettingsExtractorFactory,
         CursorCliMCPConfigExtractorFactory,
+        GrokCliMCPConfigExtractorFactory,
+        GrokCliRulesExtractorFactory,
         CursorCliRulesExtractorFactory,
         CursorSkillsExtractorFactory,
         ClineSkillsExtractorFactory,
@@ -128,6 +130,8 @@ try:
     from .vscode_extension_helpers import VSCODE_EDITOR_DISPLAY_NAMES, VSCODE_EDITOR_ROW_LABELS
     from .skill_folder_helpers import attach_skill_folders
     from .plugin_extraction_helpers import extract_claude_code_plugins, extract_cursor_plugins, build_plugin_install_path_lookup, extract_plugin_skills
+    from .agent_host_identity import GROK_CLI_TOOL_NAME
+    from .cursor_rules_helpers import collect_grok_global_rules
     from .path_containment import owned_boundary
     from .s3_uploader import compute_payload_hash
     from .shared_contents import has_repeated_texts
@@ -206,6 +210,8 @@ except ImportError:
         JunieRulesExtractorFactory,
         CursorCliSettingsExtractorFactory,
         CursorCliMCPConfigExtractorFactory,
+        GrokCliMCPConfigExtractorFactory,
+        GrokCliRulesExtractorFactory,
         CursorCliRulesExtractorFactory,
         CursorSkillsExtractorFactory,
         ClineSkillsExtractorFactory,
@@ -222,6 +228,8 @@ except ImportError:
     from scripts.coding_discovery_tools.vscode_extension_helpers import VSCODE_EDITOR_DISPLAY_NAMES, VSCODE_EDITOR_ROW_LABELS
     from scripts.coding_discovery_tools.skill_folder_helpers import attach_skill_folders
     from scripts.coding_discovery_tools.plugin_extraction_helpers import extract_claude_code_plugins, extract_cursor_plugins, build_plugin_install_path_lookup, extract_plugin_skills
+    from scripts.coding_discovery_tools.agent_host_identity import GROK_CLI_TOOL_NAME
+    from scripts.coding_discovery_tools.cursor_rules_helpers import collect_grok_global_rules
     from scripts.coding_discovery_tools.path_containment import owned_boundary
     from scripts.coding_discovery_tools.s3_uploader import compute_payload_hash
     from scripts.coding_discovery_tools.shared_contents import has_repeated_texts
@@ -254,10 +262,15 @@ _AUGMENT_CACHE_UNSET = object()
 _METRIC_NAME_ILLEGAL = re.compile(r"[^a-zA-Z0-9_.\-]")
 
 
-# Artifact extraction routes on the reported name. The editor ships as Devin
-# Desktop since the rebrand, but its rules, skills and MCP still key on the
-# original name, so route the new one to it.
-_ROUTING_ALIASES = {"devin desktop": "windsurf", "grok build": "cursor"}
+# Rebrands: one product renamed, still reading the files it always did, so the
+# new name is routed to the old one every artifact path keys on. The mapping is
+# total -- the two names are the same product -- which is what lets every caller
+# use the result without qualification. A tool that merely BORROWS another's
+# files does not belong here; it gets its own branch instead.
+_ROUTING_ALIASES = {
+    "devin desktop": "windsurf",
+    "grok build": "cursor",
+}
 
 
 def _assign_detector_group(detector, tool_info) -> None:
@@ -273,6 +286,11 @@ def _routing_name(tool) -> str:
     """The lowercased name the artifact branches switch on."""
     name = (tool.get("name") or "").lower()
     return _ROUTING_ALIASES.get(name, name)
+
+
+def _is_grok_cli(tool) -> bool:
+    """True for the switched terminal agent, whatever casing was reported."""
+    return (tool.get("name") or "").lower() == GROK_CLI_TOOL_NAME.lower()
 
 
 def _metric_safe_name(name: str) -> str:
@@ -862,6 +880,11 @@ class AIToolsDetector:
             self._cursor_cli_rules_extractor = CursorCliRulesExtractorFactory.create(self.system)
             self._cursor_cli_settings_extractor = CursorCliSettingsExtractorFactory.create(self.system)
             self._cursor_cli_mcp_extractor = CursorCliMCPConfigExtractorFactory.create(self.system)
+
+            # The Grok CLI's own config, which the Cursor CLI extractors above do
+            # not cover. Both run for it: it reads both roots at once.
+            self._grok_cli_mcp_extractor = GrokCliMCPConfigExtractorFactory.create(self.system)
+            self._grok_cli_rules_extractor = GrokCliRulesExtractorFactory.create(self.system)
         except ValueError as e:
             logger.error(f"Failed to initialize detectors: {e}")
             raise
@@ -1504,6 +1527,99 @@ class AIToolsDetector:
 
         return projects_dict
 
+    def _merge_grok_cli_native_mcp(self, projects_dict: Dict[str, Dict]) -> None:
+        """Add the Grok CLI's own MCP servers to a report built from Cursor's files.
+
+        The CLI reads both config roots at once, so this adds to the compat half
+        rather than replacing it. A device that never changed a default has no
+        native config at all, which is the common case and not a failure.
+
+        Where one server name is in both roots the native one is reported: that
+        is the precedence the vendor documents, and the compat server never runs.
+        """
+        if not self._grok_cli_mcp_extractor:
+            logger.warning(f"  ⚠ {GROK_CLI_TOOL_NAME} MCP extractor not available for this OS")
+            return
+
+        logger.info(f"  Extracting {GROK_CLI_TOOL_NAME} MCP configs from its own config...")
+        try:
+            native = self._grok_cli_mcp_extractor.extract_mcp_config()
+        except Exception as e:
+            logger.error(f"Error extracting {GROK_CLI_TOOL_NAME} MCP configs: {e}", exc_info=True)
+            report_to_sentry(
+                e, {"phase": "extract", "tool_name": GROK_CLI_TOOL_NAME}, level="warning"
+            )
+            return
+
+        if not native or not native.get("projects"):
+            logger.info(f"  ℹ No {GROK_CLI_TOOL_NAME} MCP configs in its own config")
+            return
+
+        logger.info(f"  ✓ Found {len(native['projects'])} own-config MCP project(s)")
+        # The vendor resolves a name conflict in favour of its own config root,
+        # so the native server is the one the CLI runs and the one to report.
+        self._merge_mcp_configs_into_projects(native["projects"], projects_dict,
+                                              incoming_wins=True)
+        log_mcp_details(projects_dict, GROK_CLI_TOOL_NAME)
+
+    def _merge_grok_cli_native_rules(self, projects_dict: Dict[str, Dict]) -> None:
+        """Add the Grok CLI's own global ``AGENTS.md`` to a report built from Cursor's files.
+
+        Project-level ``AGENTS.md`` arrives with the Cursor CLI rules, which match
+        it as a project-root marker; only the global one lives in a config root
+        that extractor never reads.
+        """
+        logger.info(f"  Extracting {GROK_CLI_TOOL_NAME} rules from its own config...")
+        try:
+            # Another user's home only when privileged, as the native MCP
+            # half of this config root requires: a home is world-readable on
+            # macOS. Own home always -- the scanning account need not be an
+            # enumerated user, and root is not.
+            elevated = (os.getuid() == 0 if hasattr(os, "getuid")
+                        else _windows_process_is_elevated())
+            homes = (_scan_user_homes() if elevated else []) + [Path.home()]
+            rules_projects = collect_grok_global_rules(homes)
+        except Exception as e:
+            logger.error(f"Error extracting {GROK_CLI_TOOL_NAME} rules: {e}", exc_info=True)
+            report_to_sentry(
+                e, {"phase": "extract", "tool_name": GROK_CLI_TOOL_NAME}, level="warning"
+            )
+            return
+
+        if not rules_projects:
+            logger.info(f"  ℹ No {GROK_CLI_TOOL_NAME} rules in its own config")
+            return
+
+        logger.info(f"  ✓ Found {len(rules_projects)} own-config rules file(s)")
+        self._merge_rules_into_projects(rules_projects, projects_dict)
+
+    def _merge_grok_cli_native_project_rules(self, projects_dict: Dict[str, Dict]) -> None:
+        """Add ``<project>/.grok/rules/*.md`` to a report built from Cursor's files.
+
+        Its own rules directory, which the Cursor extractors never look in. The
+        walk is served by the index the native MCP walk already builds.
+        """
+        if not self._grok_cli_rules_extractor:
+            logger.warning(f"  ⚠ {GROK_CLI_TOOL_NAME} rules extractor not available for this OS")
+            return
+
+        logger.info(f"  Extracting {GROK_CLI_TOOL_NAME} project rules from its own directory...")
+        try:
+            rules_projects = self._grok_cli_rules_extractor.extract_all_grok_cli_rules()
+        except Exception as e:
+            logger.error(f"Error extracting {GROK_CLI_TOOL_NAME} project rules: {e}", exc_info=True)
+            report_to_sentry(
+                e, {"phase": "extract", "tool_name": GROK_CLI_TOOL_NAME}, level="warning"
+            )
+            return
+
+        if not rules_projects:
+            logger.info(f"  ℹ No {GROK_CLI_TOOL_NAME} project rules directories")
+            return
+
+        logger.info(f"  ✓ Found {len(rules_projects)} own-directory rules project(s)")
+        self._merge_rules_into_projects(rules_projects, projects_dict)
+
     def _merge_desktop_surface_claudeai_connectors(self, projects_dict: Dict[str, Dict]) -> None:
         """Add the claude.ai connector project to a desktop-app surface's report."""
         connector_projects: List[Dict] = []
@@ -1822,7 +1938,8 @@ class AIToolsDetector:
     def _merge_mcp_configs_into_projects(
         self,
         mcp_projects: List[Dict],
-        projects_dict: Dict[str, Dict]
+        projects_dict: Dict[str, Dict],
+        incoming_wins: bool = False
     ) -> None:
         """
         Merge MCP configs into projects dictionary.
@@ -1830,6 +1947,11 @@ class AIToolsDetector:
         Args:
             mcp_projects: List of MCP project configs
             projects_dict: Dictionary mapping project paths to project configs
+            incoming_wins: On a server-name conflict, keep the incoming server
+                rather than the one already there. For a tool that reads several
+                config roots at once and resolves a conflict in favour of the
+                later-merged one, so the inventory reports the config the tool
+                actually runs.
         """
         total_mcp_servers = 0
         merged_count = 0
@@ -1844,8 +1966,10 @@ class AIToolsDetector:
             if project_path in projects_dict:
                 # Merge (union) MCP config into existing project so a second
                 # source for the same path can't overwrite the first's servers.
-                projects_dict[project_path]["mcpServers"] = self._union_mcp_servers(
-                    projects_dict[project_path].get("mcpServers", []), mcp_servers
+                kept = projects_dict[project_path].get("mcpServers", [])
+                projects_dict[project_path]["mcpServers"] = (
+                    self._union_mcp_servers(mcp_servers, kept) if incoming_wins
+                    else self._union_mcp_servers(kept, mcp_servers)
                 )
                 merged_count += 1
                 logger.info(f"  Merged MCP config into existing project: {project_path} ({num_servers} MCP servers)")
@@ -3705,6 +3829,22 @@ class AIToolsDetector:
                     extract_skills_func=self.extract_all_junie_skills,
                 )
 
+        elif _is_grok_cli(tool):
+            # Two config roots, so both sets of extractors run: the Cursor CLI's
+            # for the files this one reads through ``[compat.cursor]``, its own
+            # for ``<grok home>/config.toml`` on top. It is not a rebrand of the
+            # Cursor CLI, so Cursor's own posture is left out -- the plan belongs
+            # to an account a fresh install does not have.
+            projects_dict = self._process_tool_with_rules_and_mcp(
+                tool,
+                self._cursor_cli_rules_extractor,
+                self._cursor_cli_mcp_extractor,
+                self.extract_all_cursor_cli_rules,
+            )
+            self._merge_grok_cli_native_mcp(projects_dict)
+            self._merge_grok_cli_native_rules(projects_dict)
+            self._merge_grok_cli_native_project_rules(projects_dict)
+
         elif tool_name.lower() == "cursor cli":
             projects_dict = self._process_tool_with_rules_and_mcp(
                 tool,
@@ -4708,8 +4848,10 @@ def main():
                             except (PermissionError, OSError) as e:
                                 logger.warning(f"    Could not detect plan for {user_name}: {e}")
 
-                        # Detect subscription plan for Cursor / Cursor CLI. Routed, so
-                        # a rebranded install still gets its plan.
+                        # The plan is read from the editor's own state database,
+                        # so it covers the editor under either brand -- routed, so
+                        # a rebranded install keeps it -- and the CLI that signs in
+                        # to the same account. Nothing else.
                         if _routing_name(tool) in ("cursor", "cursor cli"):
                             try:
                                 with time_step("detect_subscriptions", "process"):

@@ -25,6 +25,7 @@ from .constants import MAX_CONFIG_FILE_SIZE, VERSION_TIMEOUT
 from .macos_extraction_helpers import is_running_as_root
 from .utils import (
     install_from_lookup,
+    _is_own_passwd_home,
     _is_scanning_users_own_home,
     _read_own_regular_file,
     claude_code_sessions_recent,
@@ -458,7 +459,10 @@ def _detect_cursor_cli(detector: BaseToolDetector, user_home: Path) -> Optional[
     other product. Where the binary really lives is what decides.
     """
     cursor_agent_bin = find_cursor_agent_binary_for_user(user_home)
-    environ = None if _is_scanning_users_own_home(user_home) else _NO_ENV
+    # Which roots exist is what the environment describes, so it is read on a
+    # self-scan however privileged the process is -- the same gate the config
+    # reader uses, so the two cannot disagree about where the install lives.
+    environ = None if _is_own_passwd_home(user_home) else _NO_ENV
     if cursor_agent_bin and agent_command_product(cursor_agent_bin, user_home, environ) == PRODUCT_GROK:
         logger.debug(f"{cursor_agent_bin} runs the Grok CLI, not the Cursor CLI")
         return None
@@ -485,19 +489,20 @@ def _detect_grok_cli(detector: BaseToolDetector, user_home: Path) -> Optional[Di
 
     Scanning your own home and scanning someone else's are different problems,
     so they get different rules -- the same split the Claude Code path here makes.
-    On your own home the environment is yours, and running the binary is running
-    your own file. Handed another user's home by a privileged scan, neither holds:
-    ``$GROK_HOME`` then names the scanner's root rather than the scanned user's,
-    and executing what that user put in their home would run it with the
-    scanner's privileges, which ``safe_exec_argv`` cannot refuse on Windows for
-    want of a cheap ownership check there.
+    Handed another user's home by a privileged scan, ``$GROK_HOME`` names the
+    scanner's root rather than the scanned user's, and executing what that user
+    put in their home would run it with the scanner's privileges, which
+    ``safe_exec_argv`` cannot refuse on Windows for want of a cheap ownership
+    check there. Reading the environment and running the binary therefore gate
+    differently: the environment describes this account whether or not the
+    process is privileged, while the run is refused the moment it is.
 
     So a cross-user scan reads the version from the agent host's filename and
     stops. Only a fresh ``install.sh`` shape has no version in its name, and
     there it reports an unknown version rather than being run.
     """
     own_home = _is_scanning_users_own_home(user_home)
-    environ = None if own_home else _NO_ENV
+    environ = None if _is_own_passwd_home(user_home) else _NO_ENV
     binary = find_grok_cli_binary_for_user(user_home, environ)
     if not binary:
         # The switch repoints whatever path the Cursor CLI already occupied, and

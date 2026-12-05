@@ -31,6 +31,9 @@ from typing import Dict, Iterator, List, Optional, Callable, Tuple
 # unbound-cli's discover.js (which pass --timeout and use a larger kill backstop).
 # 200 minutes. Pass --timeout <=0 to disable.
 DEFAULT_RUN_TIMEOUT_SECONDS = 12000
+# How long the abort path may take before the process is ended from outside it.
+# Comfortably over the bounded failure report it has to let finish.
+ABORT_BACKSTOP_SECONDS = 60
 
 # Ceiling on the queue drain (seconds). The queue is its own retry, so a backlog
 # that cannot go now waits for the next run rather than spending this one.
@@ -286,6 +289,25 @@ def _routing_name(tool) -> str:
     """The lowercased name the artifact branches switch on."""
     name = (tool.get("name") or "").lower()
     return _ROUTING_ALIASES.get(name, name)
+
+
+def _arm_exit_backstop(seconds: int = ABORT_BACKSTOP_SECONDS) -> None:
+    """End the process within ``seconds`` whatever the interpreter is doing.
+
+    Cleanup waits on locks, threads and the network, so if one of those never
+    returns then no Python runs again and no in-process timer can fire. SIGALRM
+    is never trapped here, so its default action still ends us from the kernel.
+    Windows has no alarm; a daemon timer is the nearest thing it offers.
+    """
+    if hasattr(signal, "alarm"):
+        try:
+            signal.alarm(seconds)
+            return
+        except (ValueError, OSError):
+            pass
+    backstop = threading.Timer(seconds, lambda: os._exit(1))
+    backstop.daemon = True
+    backstop.start()
 
 
 def _is_grok_cli(tool) -> bool:
@@ -4299,6 +4321,9 @@ def main():
     # of one idempotent "failed" event.
     _cleanup_done = [False]
     _finished = [False]
+    # Set while the abort path is running, so a second termination request can
+    # tell cleanup-in-progress from cleanup-stalled.
+    _aborting = [False]
     # The thread already telling the backend this run failed, if any.
     _failure_report: List = [None]
     # Set just before the completed event goes out: from then on the backend
@@ -4394,6 +4419,14 @@ def main():
         # late Timer fire would otherwise os._exit(1) over a successful exit 0.
         if _finished[0]:
             return
+        # A second request while the first abort is still running means cleanup
+        # has stalled. Every trapped signal and the watchdog land here, so
+        # queueing behind it would let the process outlive every bound meant to
+        # end it -- including its own watchdog and the wrapper's SIGTERM.
+        if _aborting[0]:
+            os._exit(1)
+        _aborting[0] = True
+        _arm_exit_backstop(ABORT_BACKSTOP_SECONDS)
         logger.error(message)
         # Release the lock FIRST so a follow-up run is never blocked even if the
         # reports below stall. Surface the abort to Sentry (the observability path

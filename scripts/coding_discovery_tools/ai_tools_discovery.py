@@ -304,7 +304,7 @@ def _backstop_seconds(seconds) -> int:
         return ABORT_BACKSTOP_SECONDS
 
 
-def _arm_exit_backstop(seconds: int) -> None:
+def _arm_exit_backstop(seconds: int) -> bool:
     """End the process within ``seconds`` whatever the interpreter is doing.
 
     Cleanup waits on locks, threads and the network, so if one of those never
@@ -318,22 +318,29 @@ def _arm_exit_backstop(seconds: int) -> None:
     Nothing here may raise into the abort: a throw would skip the lock release
     and the failed report that follow it. The timer is recorded before either
     half is live, so a half that armed is always one the disarm can find.
+
+    Returns whether a half is really holding the exit. The caller drops repeat
+    termination requests on the strength of that, so it must not be assumed.
     """
     seconds = _backstop_seconds(seconds)
+    armed = False
     backstop = threading.Timer(seconds, lambda: os._exit(1))
     backstop.daemon = True
     _exit_backstop[0] = backstop
     if hasattr(signal, "alarm"):
         try:
             signal.alarm(seconds)
+            armed = True
         except (ValueError, OSError):
             pass
     try:
         backstop.start()
+        armed = True
     except RuntimeError:
-        # Out of threads. The alarm above still stands where there is one, and
-        # a cancel on a timer that never started is harmless.
+        # Out of threads -- which is itself a plausible reason the run stalled.
+        # A cancel on a timer that never started is harmless.
         pass
+    return armed
 
 
 def _disarm_exit_backstop() -> None:
@@ -4375,6 +4382,9 @@ def main():
     # aborts arming would leave the first bound with nobody holding it.
     _aborting = [False]
     _abort_entry = threading.Lock()
+    # Whether the bound really armed. Dropping a repeat request is only safe
+    # while something else is guaranteeing the exit.
+    _bound_holds = [False]
     # The thread already telling the backend this run failed, if any.
     _failure_report: List = [None]
     # Set just before the completed event goes out: from then on the backend
@@ -4480,6 +4490,10 @@ def main():
             # request must not restart it or cut short the failed report the
             # backend is waiting on, so leave it to that bound.
             if _aborting[0]:
+                # Safe to leave to the bound -- unless nothing armed, in which
+                # case this request is the only thing left that can end the run.
+                if not _bound_holds[0]:
+                    os._exit(1)
                 return
             _aborting[0] = True
             # Re-read now the flag is set: the run may have finished in between,
@@ -4487,7 +4501,7 @@ def main():
             # progress.
             if _finished[0]:
                 return
-            _arm_exit_backstop(ABORT_BACKSTOP_SECONDS)
+            _bound_holds[0] = _arm_exit_backstop(ABORT_BACKSTOP_SECONDS)
         finally:
             _abort_entry.release()
         logger.error(message)

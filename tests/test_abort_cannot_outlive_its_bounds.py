@@ -53,6 +53,16 @@ m.report_to_sentry = _stall
 m.ABORT_BACKSTOP_SECONDS = {backstop}
 if {hide_alarm}:
     del m.signal.alarm          # forces the timer fallback Windows relies on
+if {no_threads}:
+    # Thread exhaustion, for the bound's timer only: the watchdog's start() is
+    # not guarded in main(), so failing that one would crash before the handlers.
+    _Timer = m.threading.Timer
+    class _OutOfThreads(_Timer):
+        def start(self):
+            if self.interval == {backstop}:
+                raise RuntimeError("can't start new thread")
+            return _Timer.start(self)
+    m.threading.Timer = _OutOfThreads
 _Detector = m.AIToolsDetector
 class _Armed(_Detector):
     def __init__(self, *a, **k):
@@ -68,7 +78,7 @@ m.main()
                  "Windows has no in-process SIGTERM: send_signal terminates outright")
 class ARunWhoseCleanupStalled(unittest.TestCase):
 
-    def _start(self, backstop, hide_alarm=False):
+    def _start(self, backstop, hide_alarm=False, no_threads=False):
         self._budget, self._asked_at = backstop, None
         home = tempfile.mkdtemp(prefix="abort-bounds-")
         self.addCleanup(shutil.rmtree, home, ignore_errors=True)
@@ -79,7 +89,8 @@ class ARunWhoseCleanupStalled(unittest.TestCase):
         self.addCleanup(errors.close)
         proc = subprocess.Popen(
             [sys.executable, "-c", _DRIVER.format(
-                root=str(REPO_ROOT), backstop=backstop, hide_alarm=bool(hide_alarm))],
+                root=str(REPO_ROOT), backstop=backstop, hide_alarm=bool(hide_alarm),
+                no_threads=bool(no_threads))],
             cwd=str(REPO_ROOT), env=dict(os.environ, HOME=home, USERPROFILE=home),
             text=True, stdout=subprocess.PIPE, stderr=errors,
         )
@@ -177,6 +188,22 @@ class ARunWhoseCleanupStalled(unittest.TestCase):
                                msg="a repeat signal exited instead of letting cleanup run"):
             proc.wait(timeout=4)
         self._assert_ends(proc, "the budget did not end it after the repeat signal")
+
+    def test_a_repeat_request_ends_it_when_no_bound_could_be_armed(self):
+        """Dropping a repeat request is only safe while a bound holds the exit.
+        With no alarm on the platform and no thread to be had -- thread
+        exhaustion being a plausible reason the run stalled in the first place --
+        nothing holds it, and then the repeat request is the only thing left that
+        can end the run. Dropping it there would leave the run harder to kill
+        than before any of this."""
+        proc = self._start(backstop=5, hide_alarm=True, no_threads=True)
+        self._ask_to_terminate(proc)
+        self._wait_until_cleanup_has_started(proc)
+        self._ask_to_terminate(proc)
+
+        self._assert_ends(proc, "nothing was armed and the repeat request was"
+                                " dropped anyway, so the run could not be ended",
+                          expected=self.EXITED_VIA_THE_TIMER)
 
     def test_the_timer_fallback_also_ends_it(self):
         """Cover the only backstop a platform without alarm gets."""

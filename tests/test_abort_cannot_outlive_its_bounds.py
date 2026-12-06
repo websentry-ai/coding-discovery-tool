@@ -40,7 +40,10 @@ import sys, time
 sys.path.insert(0, {root!r})
 import scripts.coding_discovery_tools.ai_tools_discovery as m
 # Cleanup calls this before it can reach its exit; blocking here is the stall.
-m.report_to_sentry = lambda *a, **k: time.sleep(600)
+def _stall(*a, **k):
+    print("cleanup", flush=True)   # the first abort is in its cleanup from here
+    time.sleep(600)
+m.report_to_sentry = _stall
 m.ABORT_BACKSTOP_SECONDS = {backstop}
 if {hide_alarm}:
     del m.signal.alarm          # forces the timer fallback Windows relies on
@@ -75,6 +78,15 @@ class ARunWhoseCleanupStalled(unittest.TestCase):
         self.assertEqual("armed\n", proc.stdout.readline())
         return proc
 
+    def _wait_until_cleanup_has_started(self, proc):
+        """Standard signals are not queued: two sent back to back can collapse
+        into one handler call, and then a repeat-signal test never re-enters the
+        abort it exists to test. Waiting for the first abort to reach its cleanup
+        makes the second request a real second request."""
+        ready, _, _ = select.select([proc.stdout], [], [], 60)
+        self.assertTrue(ready, "the first abort never reached its cleanup")
+        self.assertEqual("cleanup\n", proc.stdout.readline())
+
     @staticmethod
     def _reap(proc):
         if proc.poll() is None:
@@ -106,7 +118,9 @@ class ARunWhoseCleanupStalled(unittest.TestCase):
     def test_repeated_signals_cannot_outlive_the_budget(self):
         """A repeat request must not extend the bound or restart cleanup."""
         proc = self._start(backstop=5)
-        for _ in range(3):
+        proc.send_signal(signal.SIGTERM)
+        self._wait_until_cleanup_has_started(proc)
+        for _ in range(2):
             proc.send_signal(signal.SIGTERM)
         self._assert_ends(proc, "repeated signals outlived the budget")
 
@@ -116,6 +130,7 @@ class ARunWhoseCleanupStalled(unittest.TestCase):
         than exiting on the spot and killing the in-flight report."""
         proc = self._start(backstop=25)
         proc.send_signal(signal.SIGTERM)
+        self._wait_until_cleanup_has_started(proc)
         proc.send_signal(signal.SIGTERM)
         with self.assertRaises(subprocess.TimeoutExpired,
                                msg="a repeat signal exited instead of letting cleanup run"):
@@ -191,7 +206,7 @@ class TheRealEntrypointIsBoundToo(unittest.TestCase):
                 continue
             line = proc.stderr.readline()
             if not line:
-                break
+                self.fail("the run ended before it had installed its handlers")
             if self.HANDLERS_INSTALLED in line:
                 break
         else:

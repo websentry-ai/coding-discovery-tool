@@ -333,15 +333,20 @@ def _disarm_exit_backstop() -> None:
     It outlives the call that armed it, so anything that carries on instead of
     exiting -- a watchdog firing into a clean finish, or a caller that stubs the
     exit -- would otherwise be killed by it later.
+
+    Does nothing when no bound of ours is armed. A process has one alarm, and
+    main() runs in-process callers that may own it, so clearing it unconditionally
+    would cancel someone else's timeout on every clean run.
     """
+    timer, _exit_backstop[0] = _exit_backstop[0], None
+    if timer is None:
+        return
     if hasattr(signal, "alarm"):
         try:
             signal.alarm(0)
         except (ValueError, OSError):
             pass
-    timer, _exit_backstop[0] = _exit_backstop[0], None
-    if timer is not None:
-        timer.cancel()
+    timer.cancel()
 
 
 def _is_grok_cli(tool) -> bool:
@@ -4356,8 +4361,11 @@ def main():
     _cleanup_done = [False]
     _finished = [False]
     # Set while the abort path is running, so a second termination request can
-    # tell cleanup-in-progress from cleanup-stalled.
+    # tell cleanup-in-progress from cleanup-stalled. Guarded because the watchdog
+    # thread and a main-thread signal handler can reach it at once, and two
+    # aborts arming would leave the first bound with nobody holding it.
     _aborting = [False]
+    _abort_entry = threading.Lock()
     # The thread already telling the backend this run failed, if any.
     _failure_report: List = [None]
     # Set just before the completed event goes out: from then on the backend
@@ -4453,17 +4461,26 @@ def main():
         # late Timer fire would otherwise os._exit(1) over a successful exit 0.
         if _finished[0]:
             return
-        # Cleanup is already running, under the bound armed below. A repeat
-        # request must not restart it or cut short the failed report the backend
-        # is waiting on, so leave it to that bound.
-        if _aborting[0]:
+        # Never waits: a signal is delivered to the main thread, so blocking here
+        # would deadlock an abort that is already in this section on that thread.
+        # Not getting in means another abort holds it and owns the exit.
+        if not _abort_entry.acquire(blocking=False):
             return
-        _aborting[0] = True
-        # Re-read now the flag is set: the run may have finished in between, and
-        # the teardown leaves the bound alone once it sees an abort in progress.
-        if _finished[0]:
-            return
-        _arm_exit_backstop(ABORT_BACKSTOP_SECONDS)
+        try:
+            # Cleanup is already running, under the bound armed below. A repeat
+            # request must not restart it or cut short the failed report the
+            # backend is waiting on, so leave it to that bound.
+            if _aborting[0]:
+                return
+            _aborting[0] = True
+            # Re-read now the flag is set: the run may have finished in between,
+            # and the teardown leaves the bound alone once it sees an abort in
+            # progress.
+            if _finished[0]:
+                return
+            _arm_exit_backstop(ABORT_BACKSTOP_SECONDS)
+        finally:
+            _abort_entry.release()
         logger.error(message)
         # Release the lock FIRST so a follow-up run is never blocked even if the
         # reports below stall. Surface the abort to Sentry (the observability path

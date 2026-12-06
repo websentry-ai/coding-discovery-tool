@@ -156,22 +156,11 @@ class _Backend:
 
 def _capturing_timer(armed):
     """Stands in for the watchdog's timer, handing the test its callback instead
-    of racing it."""
-    class _Captured:
-        def __init__(_self, interval, callback):
-            armed["interval"] = interval
-            armed["fire"] = callback
-        def start(_self):
-            pass
-        def cancel(_self):
-            armed["cancelled"] = True
-    return patch.object(adm.threading, "Timer", _Captured)
+    of racing it.
 
-
-def _capturing_watchdog(armed, interval_seconds):
-    """Hands the test the watchdog's callback instead of racing it, and leaves
-    every other timer real -- the abort backstop arms one too, and swallowing
-    that is swallowing the thing under test."""
+    Only the first timer is captured. The abort path arms one of its own, and
+    swallowing that would both clobber this capture and leave the bound under
+    test never actually armed."""
     real_timer = threading.Timer
 
     class _Captured:
@@ -183,10 +172,10 @@ def _capturing_watchdog(armed, interval_seconds):
             armed.get("on_cancel", lambda: None)()
 
     def _factory(interval, callback, *args, **kwargs):
-        if interval == interval_seconds:
-            armed["interval"], armed["fire"] = interval, callback
-            return _Captured()
-        return real_timer(interval, callback, *args, **kwargs)
+        if "fire" in armed:
+            return real_timer(interval, callback, *args, **kwargs)
+        armed["interval"], armed["fire"] = interval, callback
+        return _Captured()
 
     return patch.object(adm.threading, "Timer", _factory)
 
@@ -284,13 +273,15 @@ class _DrivesMain:
         utils_mod._SENTRY_DSN = ""
 
     def tearDown(self):
-        # Every run here stubs os._exit, so an abort path ARMS the exit backstop
-        # and then returns rather than ending the process. Left pending, it fires
-        # into whatever runs next and kills the whole runner -- which is how this
-        # first surfaced: "Alarm clock" on the macOS legs, with no failing test to
-        # point at. Read (and clear) it before the rest of the cleanup, assert at
-        # the end, so a leak can never take the suite down with it.
-        left_armed = signal.alarm(0) if hasattr(signal, "alarm") else 0
+        # Every run here stubs os._exit, so an abort path ARMS the exit bound and
+        # then returns rather than ending the process. Left armed, it fires into
+        # whatever runs next and kills the whole runner -- which is how this first
+        # surfaced: "Alarm clock" on the macOS legs, with no failing test to point
+        # at. Clear it before the rest of the cleanup and assert at the end, so a
+        # leak can never take the suite down with it. Both halves have to go: the
+        # timer ends the process by itself, and on Windows it is the only half.
+        left_armed = adm._exit_backstop[0] is not None
+        adm._disarm_exit_backstop()
         if self._prior_queue is None:
             os.environ.pop("AI_DISCOVERY_QUEUE_FILE", None)
         else:
@@ -301,9 +292,9 @@ class _DrivesMain:
             else:
                 os.environ[name] = value
         shutil.rmtree(self._dir, ignore_errors=True)
-        self.assertEqual(0, left_armed,
-                         "the run left its exit backstop armed; it would have"
-                         " ended a later test instead of this one")
+        self.assertFalse(left_armed,
+                         "the run left its exit bound armed; it would have ended"
+                         " a later test instead of this one")
 
     def seed_queue(self, reports, queued_at=None):
         stamp = queued_at or datetime.now(timezone.utc).isoformat()
@@ -2419,7 +2410,7 @@ class TheExitBackstopIsNeverLeftArmed(_DrivesMain, unittest.TestCase):
         self.run_main(
             timeout="900", backend=backend,
             patches=(
-                _capturing_watchdog(armed, 900),
+                _capturing_timer(armed),
                 patch.object(adm, "_arm_exit_backstop",
                              lambda seconds: (torn_down.wait(20), real_arm(seconds))[1]),
                 patch.object(adm, "get_all_users_linux",
@@ -2462,7 +2453,7 @@ class TheExitBackstopIsNeverLeftArmed(_DrivesMain, unittest.TestCase):
         self.run_main(
             timeout="900", backend=backend,
             patches=(
-                _capturing_watchdog(armed, 900),
+                _capturing_timer(armed),
                 # Stalls the abort's cleanup after it has armed, so the teardown
                 # runs while the bound is live.
                 patch.object(adm, "report_to_sentry", Mock(side_effect=_stall_once_armed)),

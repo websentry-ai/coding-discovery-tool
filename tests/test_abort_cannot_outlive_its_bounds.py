@@ -11,6 +11,7 @@ dir is derived from ``Path.home()`` at import, and sharing the real one would
 both wait on whatever holds it and leave a lock behind for the next run.
 """
 
+import io
 import os
 import select
 import shutil
@@ -65,11 +66,16 @@ class ARunWhoseCleanupStalled(unittest.TestCase):
     def _start(self, backstop, hide_alarm=False):
         home = tempfile.mkdtemp(prefix="abort-bounds-")
         self.addCleanup(shutil.rmtree, home, ignore_errors=True)
+        # Kept, not discarded: how the run ended is read from it, not just inferred
+        # from the exit code.
+        self._stderr_path = os.path.join(home, "stderr.log")
+        errors = io.open(self._stderr_path, "wb")
+        self.addCleanup(errors.close)
         proc = subprocess.Popen(
             [sys.executable, "-c", _DRIVER.format(
                 root=str(REPO_ROOT), backstop=backstop, hide_alarm=bool(hide_alarm))],
             cwd=str(REPO_ROOT), env=dict(os.environ, HOME=home, USERPROFILE=home),
-            text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, stdout=subprocess.PIPE, stderr=errors,
         )
         self.addCleanup(self._reap, proc)
         # Bounded: a child that stalls before arming must fail, not hang the suite.
@@ -95,20 +101,34 @@ class ARunWhoseCleanupStalled(unittest.TestCase):
         proc.stdout.close()
 
     # How the bound ends a run, which has to be asserted and not just the fact
-    # that it ended: a child that crashed would also "end", and Python exits 1
-    # for an unhandled exception, so only the signal death tells the two apart.
+    # that it ended: a child that crashed would also "end". Both halves are armed
+    # together and either can win -- measured: the alarm on one macOS runner, the
+    # timer on two others -- so the code alone cannot say which, and it cannot
+    # separate the timer's os._exit(1) from Python's own exit 1 on a traceback.
+    # The log line and the absence of a traceback do both.
     KILLED_BY_THE_ALARM = -getattr(signal, "SIGALRM", 14)
     EXITED_VIA_THE_TIMER = 1
+    CLEANUP_RAN = "cleaning up and exiting"
 
     def _assert_ends(self, proc, why, expected=None):
         try:
             proc.wait(timeout=90)
         except subprocess.TimeoutExpired:
             self.fail(why)
-        expected = self.KILLED_BY_THE_ALARM if expected is None else expected
-        self.assertEqual(expected, proc.returncode,
-                         f"the run ended with {proc.returncode}, not by the bound"
-                         " under test, so this proves nothing about it")
+        allowed = ((self.KILLED_BY_THE_ALARM, self.EXITED_VIA_THE_TIMER)
+                   if expected is None else (expected,))
+        errors = self._stderr()
+        self.assertIn(proc.returncode, allowed,
+                      f"the run ended with {proc.returncode}, not by the bound"
+                      " under test, so this proves nothing about it")
+        self.assertNotIn("Traceback", errors,
+                         "the run crashed rather than being ended by its bound")
+        self.assertIn(self.CLEANUP_RAN, errors,
+                      "the signal hit the default action, not the cleanup path")
+
+    def _stderr(self):
+        with io.open(self._stderr_path, encoding="utf-8", errors="replace") as f:
+            return f.read()
 
     def test_one_signal_cannot_outlive_the_budget(self):
         proc = self._start(backstop=5)

@@ -31,6 +31,9 @@ from typing import Dict, Iterator, List, Optional, Callable, Tuple
 # unbound-cli's discover.js (which pass --timeout and use a larger kill backstop).
 # 200 minutes. Pass --timeout <=0 to disable.
 DEFAULT_RUN_TIMEOUT_SECONDS = 12000
+# How long the abort path may take before the process is ended from outside it.
+# Comfortably over the bounded failure report it has to let finish.
+ABORT_BACKSTOP_SECONDS = 60
 
 # Ceiling on the queue drain (seconds). The queue is its own retry, so a backlog
 # that cannot go now waits for the next run rather than spending this one.
@@ -286,6 +289,104 @@ def _routing_name(tool) -> str:
     """The lowercased name the artifact branches switch on."""
     name = (tool.get("name") or "").lower()
     return _ROUTING_ALIASES.get(name, name)
+
+
+# The timer standing in for SIGALRM where there is no alarm, kept so it can be
+# cancelled again.
+_exit_backstop: List = [None]
+
+
+def _backstop_seconds(seconds) -> int:
+    """At least one second: zero cancels an alarm and fires a timer at once."""
+    try:
+        return max(1, int(seconds))
+    except (TypeError, ValueError):
+        return ABORT_BACKSTOP_SECONDS
+
+
+def _alarm_is_blocked() -> bool:
+    """Whether SIGALRM is blocked, and so cannot be delivered however it is set.
+
+    An inherited mask survives exec, so a run can start with it already blocked.
+    Unknown counts as blocked: claiming a bound that does not hold is the one
+    answer that leaves a stalled run with nothing to end it.
+    """
+    try:
+        return signal.SIGALRM in signal.pthread_sigmask(signal.SIG_BLOCK, [])
+    except (AttributeError, ValueError, OSError):
+        return True
+
+
+def _arm_exit_backstop(seconds: int) -> bool:
+    """End the process within ``seconds`` whatever the interpreter is doing.
+
+    Cleanup waits on locks, threads and the network, so if one of those never
+    returns then no Python runs again and no in-process timer can fire.
+
+    Both mechanisms are armed because each covers the other's blind spot: an
+    alarm needs no interpreter, so it survives a thread that never yields the
+    GIL, while the timer still fires if an inherited SIG_IGN disposition leaves
+    the alarm inert -- and Windows has no alarm at all.
+
+    Nothing here may raise into the abort: a throw would skip the lock release
+    and the failed report that follow it. The timer is recorded before either
+    half is live, so a half that armed is always one the disarm can find.
+
+    Returns whether a half is really holding the exit. The caller drops repeat
+    termination requests on the strength of that, so it must not be assumed.
+    """
+    seconds = _backstop_seconds(seconds)
+    armed = False
+    backstop = threading.Timer(seconds, lambda: os._exit(1))
+    backstop.daemon = True
+    # This slot is module-wide while the abort's flags are per-run, so a second
+    # arm in one process would otherwise leave the first timer running past
+    # every disarm -- to fire os._exit(1) later, out of any run's reach.
+    previous, _exit_backstop[0] = _exit_backstop[0], backstop
+    if previous is not None:
+        previous.cancel()
+    if hasattr(signal, "alarm"):
+        try:
+            signal.alarm(seconds)
+            # Setting it is not holding it. It has to be deliverable AND end the
+            # run: an inherited SIG_IGN leaves it inert, a handler someone else
+            # installed need not exit, and a blocked signal never arrives at all
+            # while still reading as the default action.
+            if (signal.getsignal(signal.SIGALRM) is signal.SIG_DFL
+                    and not _alarm_is_blocked()):
+                armed = True
+        except (ValueError, OSError):
+            pass
+    try:
+        backstop.start()
+        armed = True
+    except RuntimeError:
+        # Out of threads -- which is itself a plausible reason the run stalled.
+        # A cancel on a timer that never started is harmless.
+        pass
+    return armed
+
+
+def _disarm_exit_backstop() -> None:
+    """Drop the backstop once the run no longer needs ending from outside.
+
+    It outlives the call that armed it, so anything that carries on instead of
+    exiting -- a watchdog firing into a clean finish, or a caller that stubs the
+    exit -- would otherwise be killed by it later.
+
+    Does nothing when no bound of ours is armed. A process has one alarm, and
+    main() runs in-process callers that may own it, so clearing it unconditionally
+    would cancel someone else's timeout on every clean run.
+    """
+    timer, _exit_backstop[0] = _exit_backstop[0], None
+    if timer is None:
+        return
+    if hasattr(signal, "alarm"):
+        try:
+            signal.alarm(0)
+        except (ValueError, OSError):
+            pass
+    timer.cancel()
 
 
 def _is_grok_cli(tool) -> bool:
@@ -4299,6 +4400,15 @@ def main():
     # of one idempotent "failed" event.
     _cleanup_done = [False]
     _finished = [False]
+    # Set while the abort path is running, so a second termination request can
+    # tell cleanup-in-progress from cleanup-stalled. Guarded because the watchdog
+    # thread and a main-thread signal handler can reach it at once, and two
+    # aborts arming would leave the first bound with nobody holding it.
+    _aborting = [False]
+    _abort_entry = threading.Lock()
+    # Whether the bound really armed. Dropping a repeat request is only safe
+    # while something else is guaranteeing the exit.
+    _bound_holds = [False]
     # The thread already telling the backend this run failed, if any.
     _failure_report: List = [None]
     # Set just before the completed event goes out: from then on the backend
@@ -4394,28 +4504,63 @@ def main():
         # late Timer fire would otherwise os._exit(1) over a successful exit 0.
         if _finished[0]:
             return
-        logger.error(message)
-        # Release the lock FIRST so a follow-up run is never blocked even if the
-        # reports below stall. Surface the abort to Sentry (the observability path
-        # an endpoint scanner actually has — no Prometheus here), on top of the
-        # "failed" scan event whose error_type already lets the backend graph
-        # timeout vs signal vs crash.
-        _release_lock_and_heartbeat()
+        # Never waits: a signal is delivered to the main thread, so blocking here
+        # would deadlock an abort that is already in this section on that thread.
+        # Not getting in means another abort holds it and owns the exit.
+        if not _abort_entry.acquire(blocking=False):
+            return
         try:
-            report_to_sentry(
-                RuntimeError(message),
-                {**sentry_ctx, "phase": "abort", "abort_reason": error_type},
-                level="warning",
-            )
-        except Exception:
-            pass
-        if not _completed_attempted[0] or _backend_lacks_the_outcome():
-            usage = None if _metrics_sent[0] else {
-                **_process_usage(),
-                "metadata": {"os": platform.system(), "script_version": SCRIPT_VERSION},
-            }
-            _report_failed_bounded(error_type, message, usage=usage)
-        os._exit(1)
+            # Cleanup is already running, under the bound armed below. A repeat
+            # request must not restart it or cut short the failed report the
+            # backend is waiting on, so leave it to that bound.
+            if _aborting[0]:
+                # Safe to leave to the bound -- unless nothing armed, in which
+                # case this request is the only thing left that can end the run.
+                if not _bound_holds[0]:
+                    # Leaves the lock alone: the release is an unconditional
+                    # unlink, a stall this long may have let the stale path hand
+                    # the lock to another run, and the next run steals a dead
+                    # owner's lock at once anyway.
+                    os._exit(1)
+                return
+            _aborting[0] = True
+            # Re-read now the flag is set: the run may have finished in between,
+            # and the teardown leaves the bound alone once it sees an abort in
+            # progress.
+            if _finished[0]:
+                return
+            _bound_holds[0] = _arm_exit_backstop(ABORT_BACKSTOP_SECONDS)
+        finally:
+            _abort_entry.release()
+        try:
+            logger.error(message)
+            # Release the lock FIRST so a follow-up run is never blocked even if
+            # the reports below stall. Surface the abort to Sentry (the
+            # observability path an endpoint scanner actually has — no Prometheus
+            # here), on top of the "failed" scan event whose error_type already
+            # lets the backend graph timeout vs signal vs crash.
+            _release_lock_and_heartbeat()
+            try:
+                report_to_sentry(
+                    RuntimeError(message),
+                    {**sentry_ctx, "phase": "abort", "abort_reason": error_type},
+                    level="warning",
+                )
+            except Exception:
+                pass
+            if not _completed_attempted[0] or _backend_lacks_the_outcome():
+                usage = None if _metrics_sent[0] else {
+                    **_process_usage(),
+                    "metadata": {"os": platform.system(), "script_version": SCRIPT_VERSION},
+                }
+                _report_failed_bounded(error_type, message, usage=usage)
+        finally:
+            # Cleanup is over, and the teardown will not drop a running abort's
+            # bound, so this is the only point that knows the stall has ended.
+            # All of cleanup sits in the try because a raise anywhere in it (the
+            # failed report needs a thread) would leave the bound with no owner.
+            _disarm_exit_backstop()
+            os._exit(1)
 
     def _on_watchdog_timeout() -> None:
         # Runs in the watchdog thread — can't safely raise into main, so it
@@ -5373,6 +5518,8 @@ def main():
         # (cancel() doesn't stop an already-dispatched callback) no-ops in _abort
         # instead of os._exit(1)-ing over a clean finish.
         _finished[0] = True
+        if not _aborting[0]:
+            _disarm_exit_backstop()
         if _watchdog is not None:
             _watchdog.cancel()
         for _sig, _prev in _prev_signal_handlers.items():

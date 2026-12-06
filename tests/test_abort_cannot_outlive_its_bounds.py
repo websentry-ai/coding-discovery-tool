@@ -53,6 +53,10 @@ m.report_to_sentry = _stall
 m.ABORT_BACKSTOP_SECONDS = {backstop}
 if {hide_alarm}:
     del m.signal.alarm          # forces the timer fallback Windows relies on
+if {ignore_alarm}:
+    # Set but inert, as an inherited disposition leaves it: the alarm fires and
+    # nothing happens.
+    m.signal.signal(m.signal.SIGALRM, m.signal.SIG_IGN)
 if {no_threads}:
     # Thread exhaustion, for the bound's timer only: the watchdog's start() is
     # not guarded in main(), so failing that one would crash before the handlers.
@@ -78,7 +82,8 @@ m.main()
                  "Windows has no in-process SIGTERM: send_signal terminates outright")
 class ARunWhoseCleanupStalled(unittest.TestCase):
 
-    def _start(self, backstop, hide_alarm=False, no_threads=False):
+    def _start(self, backstop, hide_alarm=False, no_threads=False,
+               ignore_alarm=False):
         self._budget, self._asked_at = backstop, None
         home = tempfile.mkdtemp(prefix="abort-bounds-")
         self.addCleanup(shutil.rmtree, home, ignore_errors=True)
@@ -90,8 +95,9 @@ class ARunWhoseCleanupStalled(unittest.TestCase):
         proc = subprocess.Popen(
             [sys.executable, "-c", _DRIVER.format(
                 root=str(REPO_ROOT), backstop=backstop, hide_alarm=bool(hide_alarm),
-                no_threads=bool(no_threads))],
-            cwd=str(REPO_ROOT), env=dict(os.environ, HOME=home, USERPROFILE=home),
+                no_threads=bool(no_threads), ignore_alarm=bool(ignore_alarm))],
+            cwd=str(REPO_ROOT), env=dict(os.environ, HOME=home, USERPROFILE=home,
+                     AI_DISCOVERY_SENTRY_DSN=""),
             text=True, stdout=subprocess.PIPE, stderr=errors,
         )
         self.addCleanup(self._reap, proc)
@@ -205,6 +211,21 @@ class ARunWhoseCleanupStalled(unittest.TestCase):
                                 " dropped anyway, so the run could not be ended",
                           expected=self.EXITED_VIA_THE_TIMER)
 
+    def test_an_alarm_that_cannot_fire_does_not_count_as_a_bound(self):
+        """The combination the two halves exist to cover for each other, both
+        failing at once: the alarm is set but inert, as an inherited SIG_IGN
+        leaves it, and no thread can be had for the timer. Counting the alarm
+        merely because it was accepted would drop every later request and leave
+        the run running indefinitely."""
+        proc = self._start(backstop=5, no_threads=True, ignore_alarm=True)
+        self._ask_to_terminate(proc)
+        self._wait_until_cleanup_has_started(proc)
+        self._ask_to_terminate(proc)
+
+        self._assert_ends(proc, "an alarm that cannot fire was counted as a bound,"
+                                " so the run could not be ended",
+                          expected=self.EXITED_VIA_THE_TIMER)
+
     def test_the_timer_fallback_also_ends_it(self):
         """Cover the only backstop a platform without alarm gets."""
         proc = self._start(backstop=5, hide_alarm=True)
@@ -269,7 +290,8 @@ class TheRealEntrypointIsBoundToo(unittest.TestCase):
         proc = subprocess.Popen(
             [sys.executable, "-m", "scripts.coding_discovery_tools.ai_tools_discovery",
              "--api-key", "k", "--domain", "http://127.0.0.1:9"],
-            cwd=str(REPO_ROOT), env=dict(os.environ, HOME=home, USERPROFILE=home),
+            cwd=str(REPO_ROOT), env=dict(os.environ, HOME=home, USERPROFILE=home,
+                     AI_DISCOVERY_SENTRY_DSN=""),
             text=True, stdout=subprocess.DEVNULL, stderr=sink,
         )
         self.addCleanup(self._reap, proc)

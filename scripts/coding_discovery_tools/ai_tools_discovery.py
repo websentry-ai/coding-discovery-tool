@@ -330,7 +330,11 @@ def _arm_exit_backstop(seconds: int) -> bool:
     if hasattr(signal, "alarm"):
         try:
             signal.alarm(seconds)
-            armed = True
+            # Setting it is not holding it. Only the default action is known to
+            # end the run: an inherited SIG_IGN leaves the alarm inert, and a
+            # handler someone else installed need not exit at all.
+            if signal.getsignal(signal.SIGALRM) is signal.SIG_DFL:
+                armed = True
         except (ValueError, OSError):
             pass
     try:

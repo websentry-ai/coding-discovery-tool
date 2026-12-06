@@ -4517,12 +4517,10 @@ def main():
                 # Safe to leave to the bound -- unless nothing armed, in which
                 # case this request is the only thing left that can end the run.
                 if not _bound_holds[0]:
-                    # The abort may still be short of its own release below, and
-                    # the lock outlives the process: left behind with a fresh
-                    # heartbeat it costs the next run the full stale window. An
-                    # unlink and an Event.set(), so it cannot block the exit it
-                    # is delaying.
-                    _release_lock_and_heartbeat()
+                    # Leaves the lock alone: the release is an unconditional
+                    # unlink, a stall this long may have let the stale path hand
+                    # the lock to another run, and the next run steals a dead
+                    # owner's lock at once anyway.
                     os._exit(1)
                 return
             _aborting[0] = True

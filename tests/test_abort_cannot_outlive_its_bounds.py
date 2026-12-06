@@ -108,6 +108,7 @@ class ARunWhoseCleanupStalled(unittest.TestCase):
         self._budget, self._asked_at = backstop, None
         home = tempfile.mkdtemp(prefix="abort-bounds-")
         self.addCleanup(shutil.rmtree, home, ignore_errors=True)
+        self._home = home
         self._lock_path_file = os.path.join(home, "where-the-lock-is")
         # Kept, not discarded: how the run ended is read from it, not just inferred
         # from the exit code.
@@ -142,6 +143,23 @@ class ARunWhoseCleanupStalled(unittest.TestCase):
         ready, _, _ = select.select([proc.stdout], [], [], 60)
         self.assertTrue(ready, why)
         self.assertEqual(token + "\n", proc.stdout.readline(), why)
+
+    _ACQUIRE = (
+        "import sys; sys.path.insert(0, {root!r});"
+        " import scripts.coding_discovery_tools.cache as c;"
+        " c.acquire_lock(); print(c.last_lock_outcome)"
+    )
+
+    def _what_the_next_run_makes_of_the_lock(self):
+        """Runs the real acquire in a fresh process on the same HOME, so the
+        answer comes from the shipped lock code rather than from this test's
+        reading of it."""
+        out = subprocess.check_output(
+            [sys.executable, "-c", self._ACQUIRE.format(root=str(REPO_ROOT))],
+            cwd=str(REPO_ROOT), text=True,
+            env=dict(os.environ, HOME=self._home, USERPROFILE=self._home),
+        )
+        return out.strip().splitlines()[-1]
 
     def _lock_path(self):
         with io.open(self._lock_path_file, encoding="utf-8") as f:
@@ -242,33 +260,53 @@ class ARunWhoseCleanupStalled(unittest.TestCase):
                                 " dropped anyway, so the run could not be ended",
                           expected=self.EXITED_VIA_THE_TIMER)
 
-    def test_a_repeat_request_does_not_strand_the_single_flight_lock(self):
-        """The abort releases the lock ahead of everything that can stall, so a
-        stalled cleanup never blocks the next run. The repeat request taken when
-        nothing is holding the exit can get in ahead of that release, and the
-        lock left behind carries a fresh heartbeat -- so the next run will not
-        steal it as a zombie either: it waits out the whole stale window with
-        nothing actually running. A second signal used to re-run cleanup,
-        release included, so this path is this change's to close.
-
-        Reaching it needs the stall to land in that one statement AND nothing
-        armed, hence no alarm and no thread for the timer."""
+    def test_the_repeat_request_exit_leaves_another_run_s_lock_alone(self):
+        """The exit must not clear the lock on its way out. A stall can last
+        days, by which time the stale path has let another run take the lock --
+        and the release is an unconditional unlink with no check that the lock
+        is still ours, so clearing it here would delete a live run's lock and
+        let the run after that start a second concurrent scan."""
         proc = self._start(backstop=5, hide_alarm=True, no_threads=True,
                            stall_log=True)
         self._ask_to_terminate(proc)
         self._wait_for(proc, "in-the-window",
                        "the first abort never reached the window before its release")
         lock = Path(self._lock_path())
-        self.assertTrue(lock.exists(),
-                        "the run should still hold its lock in this window, so"
-                        " this run proves nothing about releasing it")
+        # The other run, which this process stands in for: a live PID, and not
+        # the child's.
+        lock.write_text("%d 2026-01-01T00:00:00Z\n" % os.getpid())
 
         self._ask_to_terminate(proc)
         self._assert_ends(proc, "the repeat request did not end the stalled run",
                           expected=self.EXITED_VIA_THE_TIMER)
-        self.assertFalse(lock.exists(),
-                         "the run exited leaving its single-flight lock behind,"
-                         " which costs the next run the full stale window")
+        self.assertTrue(lock.exists(),
+                        "the exiting run deleted a lock it no longer owned, so"
+                        " the next run can start a second concurrent scan")
+        self.assertIn(str(os.getpid()), lock.read_text(),
+                      "the exiting run overwrote another run's lock")
+
+    def test_the_lock_left_by_the_exit_does_not_block_the_next_run(self):
+        """Why leaving it is safe. The exit skips cleanup, so the lock stays on
+        disk with this run's PID in it -- but the next run reads that PID, finds
+        it dead and steals the lock at once rather than waiting out the stale
+        window. The heartbeat's fresh mtime does not keep it alive: the PID
+        answers first."""
+        proc = self._start(backstop=5, hide_alarm=True, no_threads=True,
+                           stall_log=True)
+        self._ask_to_terminate(proc)
+        self._wait_for(proc, "in-the-window",
+                       "the first abort never reached the window before its release")
+        lock = Path(self._lock_path())
+
+        self._ask_to_terminate(proc)
+        self._assert_ends(proc, "the repeat request did not end the stalled run",
+                          expected=self.EXITED_VIA_THE_TIMER)
+        self.assertTrue(lock.exists(),
+                        "the run cleared the lock, so this says nothing about"
+                        " what a left-behind one costs")
+        self.assertEqual("stolen_dead_pid", self._what_the_next_run_makes_of_the_lock(),
+                         "the next run did not take the lock straight from the"
+                         " dead owner, so the exit does have to clear it")
 
     def test_an_alarm_that_cannot_fire_does_not_count_as_a_bound(self):
         """The combination the two halves exist to cover for each other, both

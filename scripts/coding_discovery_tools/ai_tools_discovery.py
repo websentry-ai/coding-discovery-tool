@@ -4547,18 +4547,21 @@ def main():
             )
         except Exception:
             pass
-        if not _completed_attempted[0] or _backend_lacks_the_outcome():
-            usage = None if _metrics_sent[0] else {
-                **_process_usage(),
-                "metadata": {"os": platform.system(), "script_version": SCRIPT_VERSION},
-            }
-            _report_failed_bounded(error_type, message, usage=usage)
-        # Cleanup is over, so the bound has nothing left to guard. Dropped here
-        # and not in the teardown, which has to leave a still-running abort's
-        # bound alone: this is the only point that knows the stall has ended.
-        # A caller that stubs the exit below would otherwise be killed later.
-        _disarm_exit_backstop()
-        os._exit(1)
+        try:
+            if not _completed_attempted[0] or _backend_lacks_the_outcome():
+                usage = None if _metrics_sent[0] else {
+                    **_process_usage(),
+                    "metadata": {"os": platform.system(), "script_version": SCRIPT_VERSION},
+                }
+                _report_failed_bounded(error_type, message, usage=usage)
+        finally:
+            # Cleanup is over, and the teardown will not drop a running abort's
+            # bound, so this is the only point that knows the stall has ended.
+            # In a finally because the report above runs on a thread and so
+            # raises when threads are exhausted, and a bound left armed then
+            # fires into whatever had the process next.
+            _disarm_exit_backstop()
+            os._exit(1)
 
     def _on_watchdog_timeout() -> None:
         # Runs in the watchdog thread — can't safely raise into main, so it

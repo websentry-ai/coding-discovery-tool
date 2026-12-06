@@ -2394,6 +2394,49 @@ class TheExitBackstopIsNeverLeftArmed(_DrivesMain, unittest.TestCase):
         armed["thread"].join(30)
         self.assertFalse(armed["thread"].is_alive(), "the abort never finished")
 
+    def _out_of_threads_for_the_failed_report(self):
+        """Thread exhaustion aimed at the failure report alone: the abort's own
+        thread has to keep working, or the run never reaches the report."""
+        real = adm.threading.Thread
+
+        class _OutOfThreads(real):
+            def start(self):
+                target = getattr(self, "_target", None)
+                if getattr(target, "__name__", "") == "_mark_run_failed":
+                    raise RuntimeError("can't start new thread")
+                return real.start(self)
+
+        return patch.object(adm.threading, "Thread", _OutOfThreads)
+
+    def test_a_failed_report_that_cannot_start_still_drops_the_bound(self):
+        """The failed report runs on a thread, so it raises outright when threads
+        are exhausted -- the same pressure that makes a run stall in the first
+        place. The bound still has to come down on the way out: the teardown
+        leaves a running abort's bound alone, so nothing else will, and an alarm
+        left pending ends whatever holds the process next -- including an
+        in-process caller that main() returns to normally."""
+        self._keep_the_exit_stubbed()
+        armed = {}
+        backend = _Backend(None)
+        self.addCleanup(backend.close)
+
+        self.run_main(
+            timeout="900", backend=backend,
+            patches=(
+                _capturing_timer(armed),
+                self._out_of_threads_for_the_failed_report(),
+                patch.object(adm, "get_all_users_linux",
+                             self._fire_the_watchdog_off_thread(armed)),
+            ),
+        )
+
+        self._join_the_abort(armed)
+        # The alarm half is read by the shared tearDown, which owns it: reading
+        # it here would clear it and leave that guard nothing to find.
+        self.assertIsNone(adm._exit_backstop[0],
+                          "the abort left its bound armed after the failed"
+                          " report could not start a thread")
+
     @unittest.skipUnless(hasattr(signal, "alarm"), "no alarm on this platform")
     def test_an_abort_that_arms_after_the_teardown_leaves_nothing_armed(self):
         """The abort is held between its finished re-check and arming, so the

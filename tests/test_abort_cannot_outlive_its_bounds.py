@@ -60,6 +60,20 @@ if {ignore_alarm}:
 if {block_alarm}:
     # Deliverable to nobody, but still reading as the default action.
     m.signal.pthread_sigmask(m.signal.SIG_BLOCK, [m.signal.SIGALRM])
+if {stall_log}:
+    # Stall in the one statement between the abort claiming the run and its lock
+    # release -- the only window where a repeat request's exit can get ahead of
+    # that release and strand the lock.
+    _real_logger = m.logger
+    class _StallsInTheAbortLog(object):
+        def __getattr__(self, name):
+            return getattr(_real_logger, name)
+        def error(self, msg, *a, **k):
+            _real_logger.error(msg, *a, **k)
+            if "cleaning up and exiting" in str(msg):
+                print("in-the-window", flush=True)
+                time.sleep(600)
+    m.logger = _StallsInTheAbortLog()
 if {no_threads}:
     # Thread exhaustion, for the bound's timer only: the watchdog's start() is
     # not guarded in main(), so failing that one would crash before the handlers.
@@ -73,6 +87,10 @@ if {no_threads}:
 _Detector = m.AIToolsDetector
 class _Armed(_Detector):
     def __init__(self, *a, **k):
+        # Written from here, not before main(): acquiring the lock can relocate
+        # it, and by this point that has settled.
+        with open({lock_out!r}, "w") as f:
+            f.write(str(m.discovery_cache.LOCK_PATH))
         print("armed", flush=True)
         super().__init__(*a, **k)
 m.AIToolsDetector = _Armed
@@ -86,10 +104,11 @@ m.main()
 class ARunWhoseCleanupStalled(unittest.TestCase):
 
     def _start(self, backstop, hide_alarm=False, no_threads=False,
-               ignore_alarm=False, block_alarm=False):
+               ignore_alarm=False, block_alarm=False, stall_log=False):
         self._budget, self._asked_at = backstop, None
         home = tempfile.mkdtemp(prefix="abort-bounds-")
         self.addCleanup(shutil.rmtree, home, ignore_errors=True)
+        self._lock_path_file = os.path.join(home, "where-the-lock-is")
         # Kept, not discarded: how the run ended is read from it, not just inferred
         # from the exit code.
         self._stderr_path = os.path.join(home, "stderr.log")
@@ -99,7 +118,8 @@ class ARunWhoseCleanupStalled(unittest.TestCase):
             [sys.executable, "-c", _DRIVER.format(
                 root=str(REPO_ROOT), backstop=backstop, hide_alarm=bool(hide_alarm),
                 no_threads=bool(no_threads), ignore_alarm=bool(ignore_alarm),
-                block_alarm=bool(block_alarm))],
+                block_alarm=bool(block_alarm), stall_log=bool(stall_log),
+                lock_out=self._lock_path_file)],
             cwd=str(REPO_ROOT), env=dict(os.environ, HOME=home, USERPROFILE=home,
                      AI_DISCOVERY_SENTRY_DSN=""),
             text=True, stdout=subprocess.PIPE, stderr=errors,
@@ -116,9 +136,16 @@ class ARunWhoseCleanupStalled(unittest.TestCase):
         into one handler call, and then a repeat-signal test never re-enters the
         abort it exists to test. Waiting for the first abort to reach its cleanup
         makes the second request a real second request."""
+        self._wait_for(proc, "cleanup", "the first abort never reached its cleanup")
+
+    def _wait_for(self, proc, token, why):
         ready, _, _ = select.select([proc.stdout], [], [], 60)
-        self.assertTrue(ready, "the first abort never reached its cleanup")
-        self.assertEqual("cleanup\n", proc.stdout.readline())
+        self.assertTrue(ready, why)
+        self.assertEqual(token + "\n", proc.stdout.readline(), why)
+
+    def _lock_path(self):
+        with io.open(self._lock_path_file, encoding="utf-8") as f:
+            return f.read().strip()
 
     @staticmethod
     def _reap(proc):
@@ -214,6 +241,34 @@ class ARunWhoseCleanupStalled(unittest.TestCase):
         self._assert_ends(proc, "nothing was armed and the repeat request was"
                                 " dropped anyway, so the run could not be ended",
                           expected=self.EXITED_VIA_THE_TIMER)
+
+    def test_a_repeat_request_does_not_strand_the_single_flight_lock(self):
+        """The abort releases the lock ahead of everything that can stall, so a
+        stalled cleanup never blocks the next run. The repeat request taken when
+        nothing is holding the exit can get in ahead of that release, and the
+        lock left behind carries a fresh heartbeat -- so the next run will not
+        steal it as a zombie either: it waits out the whole stale window with
+        nothing actually running. A second signal used to re-run cleanup,
+        release included, so this path is this change's to close.
+
+        Reaching it needs the stall to land in that one statement AND nothing
+        armed, hence no alarm and no thread for the timer."""
+        proc = self._start(backstop=5, hide_alarm=True, no_threads=True,
+                           stall_log=True)
+        self._ask_to_terminate(proc)
+        self._wait_for(proc, "in-the-window",
+                       "the first abort never reached the window before its release")
+        lock = Path(self._lock_path())
+        self.assertTrue(lock.exists(),
+                        "the run should still hold its lock in this window, so"
+                        " this run proves nothing about releasing it")
+
+        self._ask_to_terminate(proc)
+        self._assert_ends(proc, "the repeat request did not end the stalled run",
+                          expected=self.EXITED_VIA_THE_TIMER)
+        self.assertFalse(lock.exists(),
+                         "the run exited leaving its single-flight lock behind,"
+                         " which costs the next run the full stale window")
 
     def test_an_alarm_that_cannot_fire_does_not_count_as_a_bound(self):
         """The combination the two halves exist to cover for each other, both

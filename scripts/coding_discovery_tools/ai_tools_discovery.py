@@ -314,7 +314,7 @@ def _alarm_is_blocked() -> bool:
     try:
         return signal.SIGALRM in signal.pthread_sigmask(signal.SIG_BLOCK, [])
     except (AttributeError, ValueError, OSError):
-        return not hasattr(signal, "pthread_sigmask")
+        return True
 
 
 def _arm_exit_backstop(seconds: int) -> bool:
@@ -4517,6 +4517,12 @@ def main():
                 # Safe to leave to the bound -- unless nothing armed, in which
                 # case this request is the only thing left that can end the run.
                 if not _bound_holds[0]:
+                    # The abort may still be short of its own release below, and
+                    # the lock outlives the process: left behind with a fresh
+                    # heartbeat it costs the next run the full stale window. An
+                    # unlink and an Event.set(), so it cannot block the exit it
+                    # is delaying.
+                    _release_lock_and_heartbeat()
                     os._exit(1)
                 return
             _aborting[0] = True

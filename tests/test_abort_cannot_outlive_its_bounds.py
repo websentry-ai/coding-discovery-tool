@@ -41,7 +41,12 @@ import sys, time
 sys.path.insert(0, {root!r})
 import scripts.coding_discovery_tools.ai_tools_discovery as m
 # Cleanup calls this before it can reach its exit; blocking here is the stall.
-def _stall(*a, **k):
+def _stall(exc=None, context=None, **k):
+    # Only the abort's own report stalls. The run calls this from ~50 other
+    # places, and blocking one of those would both print the barrier early and
+    # wedge the child for reasons that have nothing to do with the abort.
+    if not (isinstance(context, dict) and context.get("phase") == "abort"):
+        return None
     print("cleanup", flush=True)   # the first abort is in its cleanup from here
     time.sleep(600)
 m.report_to_sentry = _stall
@@ -228,23 +233,28 @@ class TheRealEntrypointIsBoundToo(unittest.TestCase):
     def test_a_sigterm_reaches_the_cleanup_path_through_the_module_entrypoint(self):
         home = tempfile.mkdtemp(prefix="abort-entry-")
         self.addCleanup(shutil.rmtree, home, ignore_errors=True)
+        # A real run logs far more than a pipe holds, and nothing reads the pipe
+        # once the barrier is seen -- a full buffer would wedge the child and be
+        # misread as the product failing to exit. A file cannot fill.
+        log = os.path.join(home, "stderr.log")
+        sink = io.open(log, "wb")
+        self.addCleanup(sink.close)
         proc = subprocess.Popen(
             [sys.executable, "-m", "scripts.coding_discovery_tools.ai_tools_discovery",
              "--api-key", "k", "--domain", "http://127.0.0.1:9"],
             cwd=str(REPO_ROOT), env=dict(os.environ, HOME=home, USERPROFILE=home),
-            text=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            text=True, stdout=subprocess.DEVNULL, stderr=sink,
         )
         self.addCleanup(self._reap, proc)
 
         deadline = time.monotonic() + 120
         while time.monotonic() < deadline:
-            if not select.select([proc.stderr], [], [], 5)[0]:
-                continue
-            line = proc.stderr.readline()
-            if not line:
+            with io.open(log, encoding="utf-8", errors="replace") as f:
+                if self.HANDLERS_INSTALLED in f.read():
+                    break
+            if proc.poll() is not None:
                 self.fail("the run ended before it had installed its handlers")
-            if self.HANDLERS_INSTALLED in line:
-                break
+            time.sleep(0.5)
         else:
             self.fail("the run never reached the handler-installed state")
 
@@ -264,7 +274,6 @@ class TheRealEntrypointIsBoundToo(unittest.TestCase):
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=10)
-        proc.stderr.close()
 
 
 class TheBoundOwnsOneSlotPerProcess(unittest.TestCase):

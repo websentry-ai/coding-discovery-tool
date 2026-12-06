@@ -280,7 +280,8 @@ class _DrivesMain:
         # at. Clear it before the rest of the cleanup and assert at the end, so a
         # leak can never take the suite down with it. Both halves have to go: the
         # timer ends the process by itself, and on Windows it is the only half.
-        left_armed = adm._exit_backstop[0] is not None
+        pending = signal.alarm(0) if hasattr(signal, "alarm") else 0
+        left_armed = bool(pending) or adm._exit_backstop[0] is not None
         adm._disarm_exit_backstop()
         if self._prior_queue is None:
             os.environ.pop("AI_DISCOVERY_QUEUE_FILE", None)

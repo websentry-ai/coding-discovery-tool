@@ -314,17 +314,26 @@ def _arm_exit_backstop(seconds: int) -> None:
     alarm needs no interpreter, so it survives a thread that never yields the
     GIL, while the timer still fires if an inherited SIG_IGN disposition leaves
     the alarm inert -- and Windows has no alarm at all.
+
+    Nothing here may raise into the abort: a throw would skip the lock release
+    and the failed report that follow it. The timer is recorded before either
+    half is live, so a half that armed is always one the disarm can find.
     """
     seconds = _backstop_seconds(seconds)
+    backstop = threading.Timer(seconds, lambda: os._exit(1))
+    backstop.daemon = True
+    _exit_backstop[0] = backstop
     if hasattr(signal, "alarm"):
         try:
             signal.alarm(seconds)
         except (ValueError, OSError):
             pass
-    backstop = threading.Timer(seconds, lambda: os._exit(1))
-    backstop.daemon = True
-    _exit_backstop[0] = backstop
-    backstop.start()
+    try:
+        backstop.start()
+    except RuntimeError:
+        # Out of threads. The alarm above still stands where there is one, and
+        # a cancel on a timer that never started is harmless.
+        pass
 
 
 def _disarm_exit_backstop() -> None:

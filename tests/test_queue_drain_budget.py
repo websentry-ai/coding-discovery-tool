@@ -2408,6 +2408,36 @@ class TheExitBackstopIsNeverLeftArmed(_DrivesMain, unittest.TestCase):
 
         return patch.object(adm.threading, "Thread", _OutOfThreads)
 
+    def test_a_cleanup_that_raises_before_the_report_still_drops_the_bound(self):
+        """The bound is armed before cleanup starts, so all of cleanup has to be
+        inside the guard that drops it again -- not only the report at the end.
+        A log call that raises stands in for the rest of it."""
+        self._keep_the_exit_stubbed()
+        armed = {}
+        backend = _Backend(None)
+        self.addCleanup(backend.close)
+        real_error = adm.logger.error
+
+        def _a_log_that_fails(msg, *a, **k):
+            if "aborting and cleaning up" in str(msg):
+                raise RuntimeError("the log handler failed")
+            return real_error(msg, *a, **k)
+
+        self.run_main(
+            timeout="900", backend=backend,
+            patches=(
+                _capturing_timer(armed),
+                patch.object(adm.logger, "error", _a_log_that_fails),
+                patch.object(adm, "get_all_users_linux",
+                             self._fire_the_watchdog_off_thread(armed)),
+            ),
+        )
+
+        self._join_the_abort(armed)
+        self.assertIsNone(adm._exit_backstop[0],
+                          "the abort left its bound armed after cleanup raised"
+                          " before reaching the report")
+
     def test_a_failed_report_that_cannot_start_still_drops_the_bound(self):
         """The failed report runs on a thread, so it raises outright when threads
         are exhausted -- the same pressure that makes a run stall in the first

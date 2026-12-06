@@ -4532,22 +4532,22 @@ def main():
             _bound_holds[0] = _arm_exit_backstop(ABORT_BACKSTOP_SECONDS)
         finally:
             _abort_entry.release()
-        logger.error(message)
-        # Release the lock FIRST so a follow-up run is never blocked even if the
-        # reports below stall. Surface the abort to Sentry (the observability path
-        # an endpoint scanner actually has — no Prometheus here), on top of the
-        # "failed" scan event whose error_type already lets the backend graph
-        # timeout vs signal vs crash.
-        _release_lock_and_heartbeat()
         try:
-            report_to_sentry(
-                RuntimeError(message),
-                {**sentry_ctx, "phase": "abort", "abort_reason": error_type},
-                level="warning",
-            )
-        except Exception:
-            pass
-        try:
+            logger.error(message)
+            # Release the lock FIRST so a follow-up run is never blocked even if
+            # the reports below stall. Surface the abort to Sentry (the
+            # observability path an endpoint scanner actually has — no Prometheus
+            # here), on top of the "failed" scan event whose error_type already
+            # lets the backend graph timeout vs signal vs crash.
+            _release_lock_and_heartbeat()
+            try:
+                report_to_sentry(
+                    RuntimeError(message),
+                    {**sentry_ctx, "phase": "abort", "abort_reason": error_type},
+                    level="warning",
+                )
+            except Exception:
+                pass
             if not _completed_attempted[0] or _backend_lacks_the_outcome():
                 usage = None if _metrics_sent[0] else {
                     **_process_usage(),
@@ -4557,9 +4557,8 @@ def main():
         finally:
             # Cleanup is over, and the teardown will not drop a running abort's
             # bound, so this is the only point that knows the stall has ended.
-            # In a finally because the report above runs on a thread and so
-            # raises when threads are exhausted, and a bound left armed then
-            # fires into whatever had the process next.
+            # All of cleanup sits in the try because a raise anywhere in it (the
+            # failed report needs a thread) would leave the bound with no owner.
             _disarm_exit_backstop()
             os._exit(1)
 

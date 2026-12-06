@@ -64,6 +64,7 @@ m.main()
 class ARunWhoseCleanupStalled(unittest.TestCase):
 
     def _start(self, backstop, hide_alarm=False):
+        self._budget, self._asked_at = backstop, None
         home = tempfile.mkdtemp(prefix="abort-bounds-")
         self.addCleanup(shutil.rmtree, home, ignore_errors=True)
         # Kept, not discarded: how the run ended is read from it, not just inferred
@@ -110,11 +111,26 @@ class ARunWhoseCleanupStalled(unittest.TestCase):
     EXITED_VIA_THE_TIMER = 1
     CLEANUP_RAN = "cleaning up and exiting"
 
+    # Room for process teardown and a loaded runner. Generous, but far inside the
+    # bare "it ended eventually" the wait below would otherwise be asserting.
+    BUDGET_GRACE_SECONDS = 25
+
+    def _ask_to_terminate(self, proc):
+        """Sends the signal and starts the clock, so the budget can be asserted
+        from when the exit was first asked for rather than from the run's start."""
+        if self._asked_at is None:
+            self._asked_at = time.monotonic()
+        proc.send_signal(signal.SIGTERM)
+
     def _assert_ends(self, proc, why, expected=None):
         try:
             proc.wait(timeout=90)
         except subprocess.TimeoutExpired:
             self.fail(why)
+        took = time.monotonic() - self._asked_at
+        self.assertLessEqual(took, self._budget + self.BUDGET_GRACE_SECONDS,
+                             f"ended after {took:.1f}s on a {self._budget}s budget,"
+                             " so it ended eventually rather than to the budget")
         allowed = ((self.KILLED_BY_THE_ALARM, self.EXITED_VIA_THE_TIMER)
                    if expected is None else (expected,))
         errors = self._stderr()
@@ -132,16 +148,16 @@ class ARunWhoseCleanupStalled(unittest.TestCase):
 
     def test_one_signal_cannot_outlive_the_budget(self):
         proc = self._start(backstop=5)
-        proc.send_signal(signal.SIGTERM)
+        self._ask_to_terminate(proc)
         self._assert_ends(proc, "the budget did not end a run whose cleanup stalled")
 
     def test_repeated_signals_cannot_outlive_the_budget(self):
         """A repeat request must not extend the bound or restart cleanup."""
         proc = self._start(backstop=5)
-        proc.send_signal(signal.SIGTERM)
+        self._ask_to_terminate(proc)
         self._wait_until_cleanup_has_started(proc)
         for _ in range(2):
-            proc.send_signal(signal.SIGTERM)
+            self._ask_to_terminate(proc)
         self._assert_ends(proc, "repeated signals outlived the budget")
 
     def test_a_repeat_signal_does_not_cut_cleanup_short(self):
@@ -149,9 +165,9 @@ class ARunWhoseCleanupStalled(unittest.TestCase):
         guarantees the exit -- so a repeat request must leave it running rather
         than exiting on the spot and killing the in-flight report."""
         proc = self._start(backstop=25)
-        proc.send_signal(signal.SIGTERM)
+        self._ask_to_terminate(proc)
         self._wait_until_cleanup_has_started(proc)
-        proc.send_signal(signal.SIGTERM)
+        self._ask_to_terminate(proc)
         with self.assertRaises(subprocess.TimeoutExpired,
                                msg="a repeat signal exited instead of letting cleanup run"):
             proc.wait(timeout=4)
@@ -160,7 +176,7 @@ class ARunWhoseCleanupStalled(unittest.TestCase):
     def test_the_timer_fallback_also_ends_it(self):
         """Cover the only backstop a platform without alarm gets."""
         proc = self._start(backstop=5, hide_alarm=True)
-        proc.send_signal(signal.SIGTERM)
+        self._ask_to_terminate(proc)
         self._assert_ends(proc, "the timer fallback did not end a stalled cleanup",
                           expected=self.EXITED_VIA_THE_TIMER)
 

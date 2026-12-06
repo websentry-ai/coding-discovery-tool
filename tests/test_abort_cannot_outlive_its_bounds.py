@@ -18,6 +18,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -25,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from scripts.coding_discovery_tools.ai_tools_discovery import (  # noqa: E402
     _arm_exit_backstop,
+    _backstop_seconds,
     _disarm_exit_backstop,
 )
 
@@ -80,11 +82,21 @@ class ARunWhoseCleanupStalled(unittest.TestCase):
             proc.wait(timeout=10)
         proc.stdout.close()
 
-    def _assert_ends(self, proc, why):
+    # How the bound ends a run, which has to be asserted and not just the fact
+    # that it ended: a child that crashed would also "end", and Python exits 1
+    # for an unhandled exception, so only the signal death tells the two apart.
+    KILLED_BY_THE_ALARM = -getattr(signal, "SIGALRM", 14)
+    EXITED_VIA_THE_TIMER = 1
+
+    def _assert_ends(self, proc, why, expected=None):
         try:
             proc.wait(timeout=90)
         except subprocess.TimeoutExpired:
             self.fail(why)
+        expected = self.KILLED_BY_THE_ALARM if expected is None else expected
+        self.assertEqual(expected, proc.returncode,
+                         f"the run ended with {proc.returncode}, not by the bound"
+                         " under test, so this proves nothing about it")
 
     def test_one_signal_cannot_outlive_the_budget(self):
         proc = self._start(backstop=5)
@@ -94,16 +106,28 @@ class ARunWhoseCleanupStalled(unittest.TestCase):
     def test_repeated_signals_cannot_outlive_the_budget(self):
         """A repeat request must not extend the bound or restart cleanup."""
         proc = self._start(backstop=5)
-        proc.send_signal(signal.SIGTERM)
-        proc.send_signal(signal.SIGTERM)
-        proc.send_signal(signal.SIGTERM)
+        for _ in range(3):
+            proc.send_signal(signal.SIGTERM)
         self._assert_ends(proc, "repeated signals outlived the budget")
+
+    def test_a_repeat_signal_does_not_cut_cleanup_short(self):
+        """Cleanup owes the backend a failed report, and the bound already
+        guarantees the exit -- so a repeat request must leave it running rather
+        than exiting on the spot and killing the in-flight report."""
+        proc = self._start(backstop=25)
+        proc.send_signal(signal.SIGTERM)
+        proc.send_signal(signal.SIGTERM)
+        with self.assertRaises(subprocess.TimeoutExpired,
+                               msg="a repeat signal exited instead of letting cleanup run"):
+            proc.wait(timeout=4)
+        self._assert_ends(proc, "the budget did not end it after the repeat signal")
 
     def test_the_timer_fallback_also_ends_it(self):
         """Cover the only backstop a platform without alarm gets."""
         proc = self._start(backstop=5, hide_alarm=True)
         proc.send_signal(signal.SIGTERM)
-        self._assert_ends(proc, "the timer fallback did not end a stalled cleanup")
+        self._assert_ends(proc, "the timer fallback did not end a stalled cleanup",
+                          expected=self.EXITED_VIA_THE_TIMER)
 
 
 class TheBackstopLeavesNothingArmed(unittest.TestCase):
@@ -119,29 +143,97 @@ class TheBackstopLeavesNothingArmed(unittest.TestCase):
         _disarm_exit_backstop()
         self.assertEqual(0, signal.alarm(0), "an alarm was left pending")
 
-    def test_disarming_cancels_the_timer_fallback(self):
+    def test_disarming_cancels_the_timer(self):
         from scripts.coding_discovery_tools import ai_tools_discovery as m
-        real_alarm = getattr(signal, "alarm", None)
-        if real_alarm is not None:
-            del signal.alarm
-        try:
-            _arm_exit_backstop(60)
-            timer = m._exit_backstop[0]
-            self.assertIsNotNone(timer, "the fallback timer was never armed")
-            _disarm_exit_backstop()
-            # cancel() releases the wait; the thread then winds down on its own.
-            timer.join(10)
-            self.assertFalse(timer.is_alive(), "the fallback timer was left running")
-            self.assertIsNone(m._exit_backstop[0], "the cancelled timer was kept")
-        finally:
-            if real_alarm is not None:
-                signal.alarm = real_alarm
+        _arm_exit_backstop(60)
+        timer = m._exit_backstop[0]
+        self.assertIsNotNone(timer, "the timer was never armed")
+        _disarm_exit_backstop()
+        # cancel() releases the wait; the thread then winds down on its own.
+        timer.join(10)
+        self.assertFalse(timer.is_alive(), "the timer was left running")
+        self.assertIsNone(m._exit_backstop[0], "the cancelled timer was kept")
 
-    def test_a_zero_budget_does_not_disable_the_backstop(self):
-        """Zero cancels an alarm, so it must not be passed through as one."""
-        _arm_exit_backstop(0)
-        if hasattr(signal, "alarm"):
-            self.assertGreater(signal.alarm(0), 0, "a zero budget disarmed the backstop")
+    def test_a_budget_is_never_short_enough_to_disable_the_backstop(self):
+        """Zero cancels an alarm and fires a timer at once, so it cannot pass
+        through. Asserted on the clamp rather than by arming one: a real alarm
+        here would be a process-killer racing the runner."""
+        for given in (0, -1, 0.4, None, "x"):
+            self.assertGreaterEqual(_backstop_seconds(given), 1, f"{given!r} disarmed it")
+
+
+class TheRealEntrypointIsBoundToo(unittest.TestCase):
+    """The tests above drive main() through a -c harness so they can inject a
+    stall. This one goes through the front door a device actually runs, with
+    nothing injected, so the handlers being installed at all is what it proves."""
+
+    # Logged immediately after main() installs its handlers, and the only safe
+    # barrier here: the single-flight lock is taken well before them, so waiting
+    # on the lock file would signal a run that still has the default disposition.
+    HANDLERS_INSTALLED = "Scan run_id:"
+
+    @unittest.skipIf(os.name == "nt",
+                     "Windows has no in-process SIGTERM: send_signal terminates outright")
+    def test_a_sigterm_reaches_the_cleanup_path_through_the_module_entrypoint(self):
+        home = tempfile.mkdtemp(prefix="abort-entry-")
+        self.addCleanup(shutil.rmtree, home, ignore_errors=True)
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "scripts.coding_discovery_tools.ai_tools_discovery",
+             "--api-key", "k", "--domain", "http://127.0.0.1:9"],
+            cwd=str(REPO_ROOT), env=dict(os.environ, HOME=home, USERPROFILE=home),
+            text=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        )
+        self.addCleanup(self._reap, proc)
+
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
+            if not select.select([proc.stderr], [], [], 5)[0]:
+                continue
+            line = proc.stderr.readline()
+            if not line:
+                break
+            if self.HANDLERS_INSTALLED in line:
+                break
+        else:
+            self.fail("the run never reached the handler-installed state")
+
+        proc.send_signal(signal.SIGTERM)
+        try:
+            proc.wait(timeout=90)
+        except subprocess.TimeoutExpired:
+            self.fail("a signal to the real entrypoint did not end the run")
+        # The handler cleans up and exits 1. Killed by the default action instead
+        # (-SIGTERM) would mean the run was signalled before it trapped anything,
+        # so the barrier above is wrong rather than the product.
+        self.assertEqual(1, proc.returncode,
+                         f"ended with {proc.returncode}: the cleanup path never ran")
+
+    @staticmethod
+    def _reap(proc):
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=10)
+        proc.stderr.close()
+
+
+class TheBoundOwnsOneSlotPerProcess(unittest.TestCase):
+    """A process has exactly one alarm, and this suite has another user of it
+    (test_claudeai_connector_extraction bounds a read the same way). Arming
+    replaces what was pending instead of stacking, so the two must never be
+    live at once. Pinned so a future second user shows up as a failure here
+    rather than as someone's timeout quietly never arriving."""
+
+    def tearDown(self):
+        _disarm_exit_backstop()
+
+    @unittest.skipUnless(hasattr(signal, "alarm"), "no alarm on this platform")
+    def test_arming_takes_over_an_alarm_that_was_already_pending(self):
+        signal.alarm(45)                      # stands in for the other user
+        self.addCleanup(signal.alarm, 0)
+        _arm_exit_backstop(90)
+
+        self.assertGreater(signal.alarm(0), 45,
+                           "the pending alarm survived, so the bound never armed")
 
 
 if __name__ == "__main__":

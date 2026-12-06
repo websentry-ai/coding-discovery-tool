@@ -296,21 +296,29 @@ def _routing_name(tool) -> str:
 _exit_backstop: List = [None]
 
 
+def _backstop_seconds(seconds) -> int:
+    """At least one second: zero cancels an alarm and fires a timer at once."""
+    try:
+        return max(1, int(seconds))
+    except (TypeError, ValueError):
+        return ABORT_BACKSTOP_SECONDS
+
+
 def _arm_exit_backstop(seconds: int) -> None:
     """End the process within ``seconds`` whatever the interpreter is doing.
 
     Cleanup waits on locks, threads and the network, so if one of those never
-    returns then no Python runs again and no in-process timer can fire. SIGALRM
-    is never trapped here, so its default action still ends us from the kernel.
-    Windows has no alarm; a daemon timer is the nearest thing it offers.
+    returns then no Python runs again and no in-process timer can fire.
+
+    Both mechanisms are armed because each covers the other's blind spot: an
+    alarm needs no interpreter, so it survives a thread that never yields the
+    GIL, while the timer still fires if an inherited SIG_IGN disposition leaves
+    the alarm inert -- and Windows has no alarm at all.
     """
-    # Floor at one second: zero cancels an alarm but fires a timer at once, and
-    # a negative value is an error only the alarm path raises.
-    seconds = max(1, int(seconds))
+    seconds = _backstop_seconds(seconds)
     if hasattr(signal, "alarm"):
         try:
             signal.alarm(seconds)
-            return
         except (ValueError, OSError):
             pass
     backstop = threading.Timer(seconds, lambda: os._exit(1))
@@ -4451,6 +4459,10 @@ def main():
         if _aborting[0]:
             return
         _aborting[0] = True
+        # Re-read now the flag is set: the run may have finished in between, and
+        # the teardown leaves the bound alone once it sees an abort in progress.
+        if _finished[0]:
+            return
         _arm_exit_backstop(ABORT_BACKSTOP_SECONDS)
         logger.error(message)
         # Release the lock FIRST so a follow-up run is never blocked even if the
@@ -4473,6 +4485,11 @@ def main():
                 "metadata": {"os": platform.system(), "script_version": SCRIPT_VERSION},
             }
             _report_failed_bounded(error_type, message, usage=usage)
+        # Cleanup is over, so the bound has nothing left to guard. Dropped here
+        # and not in the teardown, which has to leave a still-running abort's
+        # bound alone: this is the only point that knows the stall has ended.
+        # A caller that stubs the exit below would otherwise be killed later.
+        _disarm_exit_backstop()
         os._exit(1)
 
     def _on_watchdog_timeout() -> None:
@@ -5431,7 +5448,8 @@ def main():
         # (cancel() doesn't stop an already-dispatched callback) no-ops in _abort
         # instead of os._exit(1)-ing over a clean finish.
         _finished[0] = True
-        _disarm_exit_backstop()
+        if not _aborting[0]:
+            _disarm_exit_backstop()
         if _watchdog is not None:
             _watchdog.cancel()
         for _sig, _prev in _prev_signal_handlers.items():

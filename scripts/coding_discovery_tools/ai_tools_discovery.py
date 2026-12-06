@@ -304,6 +304,19 @@ def _backstop_seconds(seconds) -> int:
         return ABORT_BACKSTOP_SECONDS
 
 
+def _alarm_is_blocked() -> bool:
+    """Whether SIGALRM is blocked, and so cannot be delivered however it is set.
+
+    An inherited mask survives exec, so a run can start with it already blocked.
+    Unknown counts as blocked: claiming a bound that does not hold is the one
+    answer that leaves a stalled run with nothing to end it.
+    """
+    try:
+        return signal.SIGALRM in signal.pthread_sigmask(signal.SIG_BLOCK, [])
+    except (AttributeError, ValueError, OSError):
+        return not hasattr(signal, "pthread_sigmask")
+
+
 def _arm_exit_backstop(seconds: int) -> bool:
     """End the process within ``seconds`` whatever the interpreter is doing.
 
@@ -326,14 +339,21 @@ def _arm_exit_backstop(seconds: int) -> bool:
     armed = False
     backstop = threading.Timer(seconds, lambda: os._exit(1))
     backstop.daemon = True
-    _exit_backstop[0] = backstop
+    # This slot is module-wide while the abort's flags are per-run, so a second
+    # arm in one process would otherwise leave the first timer running past
+    # every disarm -- to fire os._exit(1) later, out of any run's reach.
+    previous, _exit_backstop[0] = _exit_backstop[0], backstop
+    if previous is not None:
+        previous.cancel()
     if hasattr(signal, "alarm"):
         try:
             signal.alarm(seconds)
-            # Setting it is not holding it. Only the default action is known to
-            # end the run: an inherited SIG_IGN leaves the alarm inert, and a
-            # handler someone else installed need not exit at all.
-            if signal.getsignal(signal.SIGALRM) is signal.SIG_DFL:
+            # Setting it is not holding it. It has to be deliverable AND end the
+            # run: an inherited SIG_IGN leaves it inert, a handler someone else
+            # installed need not exit, and a blocked signal never arrives at all
+            # while still reading as the default action.
+            if (signal.getsignal(signal.SIGALRM) is signal.SIG_DFL
+                    and not _alarm_is_blocked()):
                 armed = True
         except (ValueError, OSError):
             pass

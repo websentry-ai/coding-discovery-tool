@@ -57,6 +57,9 @@ if {ignore_alarm}:
     # Set but inert, as an inherited disposition leaves it: the alarm fires and
     # nothing happens.
     m.signal.signal(m.signal.SIGALRM, m.signal.SIG_IGN)
+if {block_alarm}:
+    # Deliverable to nobody, but still reading as the default action.
+    m.signal.pthread_sigmask(m.signal.SIG_BLOCK, [m.signal.SIGALRM])
 if {no_threads}:
     # Thread exhaustion, for the bound's timer only: the watchdog's start() is
     # not guarded in main(), so failing that one would crash before the handlers.
@@ -83,7 +86,7 @@ m.main()
 class ARunWhoseCleanupStalled(unittest.TestCase):
 
     def _start(self, backstop, hide_alarm=False, no_threads=False,
-               ignore_alarm=False):
+               ignore_alarm=False, block_alarm=False):
         self._budget, self._asked_at = backstop, None
         home = tempfile.mkdtemp(prefix="abort-bounds-")
         self.addCleanup(shutil.rmtree, home, ignore_errors=True)
@@ -95,7 +98,8 @@ class ARunWhoseCleanupStalled(unittest.TestCase):
         proc = subprocess.Popen(
             [sys.executable, "-c", _DRIVER.format(
                 root=str(REPO_ROOT), backstop=backstop, hide_alarm=bool(hide_alarm),
-                no_threads=bool(no_threads), ignore_alarm=bool(ignore_alarm))],
+                no_threads=bool(no_threads), ignore_alarm=bool(ignore_alarm),
+                block_alarm=bool(block_alarm))],
             cwd=str(REPO_ROOT), env=dict(os.environ, HOME=home, USERPROFILE=home,
                      AI_DISCOVERY_SENTRY_DSN=""),
             text=True, stdout=subprocess.PIPE, stderr=errors,
@@ -226,6 +230,20 @@ class ARunWhoseCleanupStalled(unittest.TestCase):
                                 " so the run could not be ended",
                           expected=self.EXITED_VIA_THE_TIMER)
 
+    def test_a_blocked_alarm_does_not_count_as_a_bound(self):
+        """A blocked alarm still reads as the default action, so checking the
+        disposition alone is not enough -- and a mask is inherited, so a run can
+        start with one already in place. With the timer unable to start too,
+        nothing holds the exit and the repeat request has to be honoured."""
+        proc = self._start(backstop=5, no_threads=True, block_alarm=True)
+        self._ask_to_terminate(proc)
+        self._wait_until_cleanup_has_started(proc)
+        self._ask_to_terminate(proc)
+
+        self._assert_ends(proc, "an alarm that cannot be delivered was counted as"
+                                " a bound, so the run could not be ended",
+                          expected=self.EXITED_VIA_THE_TIMER)
+
     def test_the_timer_fallback_also_ends_it(self):
         """Cover the only backstop a platform without alarm gets."""
         proc = self._start(backstop=5, hide_alarm=True)
@@ -257,6 +275,21 @@ class TheBackstopLeavesNothingArmed(unittest.TestCase):
         timer.join(10)
         self.assertFalse(timer.is_alive(), "the timer was left running")
         self.assertIsNone(m._exit_backstop[0], "the cancelled timer was kept")
+
+    def test_arming_again_does_not_leave_the_first_timer_running(self):
+        """The slot is module-wide while the abort's flags are per-run, so a
+        replaced timer would otherwise outlive every disarm and fire os._exit(1)
+        with no run left to own it."""
+        from scripts.coding_discovery_tools import ai_tools_discovery as m
+        _arm_exit_backstop(60)
+        first = m._exit_backstop[0]
+        self.assertIsNotNone(first, "nothing was armed")
+
+        _arm_exit_backstop(60)
+
+        first.join(10)
+        self.assertFalse(first.is_alive(), "the replaced timer was left running")
+        self.assertIsNot(first, m._exit_backstop[0], "the slot was not replaced")
 
     def test_a_budget_is_never_short_enough_to_disable_the_backstop(self):
         """Zero cancels an alarm and fires a timer at once, so it cannot pass

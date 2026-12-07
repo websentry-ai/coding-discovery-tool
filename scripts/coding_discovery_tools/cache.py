@@ -452,9 +452,8 @@ def _pid_alive(pid: int) -> bool:
     except ProcessLookupError:
         return False
     except OverflowError:
-        # Past this platform's pid_t, so no process. Not an OSError, so it would
-        # otherwise escape acquire_lock(), which runs outside main()'s try and
-        # before the unlink -- leaving the lock to crash every later run too.
+        # Past this platform's pid_t, so no process. Not an OSError: uncaught, it
+        # escapes acquire_lock() before the unlink and crashes every later run.
         return False
     except OSError:
         return True
@@ -503,9 +502,8 @@ def _owner_alive(pid: Optional[int]) -> Optional[bool]:
     if pid is None:
         return None
     if pid <= 0 or pid > _PID_CEILING:
-        # Names no process, and must be caught before the probes: Windows passes
-        # it as a DWORD, which truncates silently, so 4294968530 would ask about
-        # live pid 1234 and the lock would be believed for the whole window.
+        # Names no process. Caught before the probes because Windows passes it as
+        # a DWORD, which truncates silently onto some unrelated live pid.
         return False
     if os.name == "posix":
         return _pid_alive(pid)
@@ -563,11 +561,12 @@ def acquire_lock() -> str:
             _steal_reason = "stolen_stale"
             logger.info("stealing stale discovery lock (heartbeat older than the stale window)")
         try:
-            # The loser of two concurrent steals finds it already gone. That is
-            # the winner's doing, not a broken state dir, and setup_failed would
-            # send it on to scan lock-less. Not a full fix: a winner that has
-            # already re-created the lock can still lose it here.
-            LOCK_PATH.unlink(missing_ok=True)
+            LOCK_PATH.unlink()
+        except FileNotFoundError:
+            # The winner of a concurrent steal removed it: not a broken state dir
+            # (setup_failed would scan lock-less), and nothing stolen to report.
+            # A winner that already re-created the lock can still lose it here.
+            _steal_reason = None
         except OSError as e:
             last_lock_error = str(e)
             last_lock_outcome = "setup_failed"

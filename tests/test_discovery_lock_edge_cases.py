@@ -52,10 +52,10 @@ class _LockInAThrowawayDir(unittest.TestCase):
 
 class AnImpossiblePidIsNotAnOwner(_LockInAThrowawayDir):
 
-    def test_one_past_32_bits_is_not_alive(self):
-        """POSIX raises OverflowError from os.kill(); Windows truncates it to a
-        DWORD, so the same number would ask about an unrelated live process."""
-        self._write_lock("4294967296000 2026-01-01T00:00:00Z\n")
+    def test_one_past_the_ceiling_is_not_alive(self):
+        """Stopped by the ceiling before either probe. Windows is why that has to
+        happen first: it truncates to a DWORD, and would ask about pid 0."""
+        self._write_lock("4294967296 2026-01-01T00:00:00Z\n")
         self.assertFalse(discovery_cache._lock_is_live(),
                          "a lock naming an impossible PID was treated as held")
         self.assertEqual("acquired", discovery_cache.acquire_lock(),
@@ -125,6 +125,8 @@ class TwoRunsStealingTheSameLock(_LockInAThrowawayDir):
                             "the run read another run's steal as a broken state"
                             " dir, and main() would now scan with no lock at all")
         self.assertEqual("acquired", outcome)
+        self.assertEqual("acquired", discovery_cache.last_lock_outcome,
+                         "the loser stole nothing but reported a steal to the backend")
 
     def test_the_loser_backs_off_once_the_winner_holds_it(self):
         """The other order: the winner has already stamped a fresh lock by the

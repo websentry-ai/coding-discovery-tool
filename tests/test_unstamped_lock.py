@@ -10,6 +10,8 @@ about the lock's behaviour moved.
 Seams:
   - TheUnstampedLock: discovery_cache directly, with the whole state dir
     relocated into a throwaway one -- the decision under test is one function's.
+  - ALockWeCannotReadIsNotUnstamped: a lock whose bytes we cannot see is not a
+    lock without an owner, and must keep the long window.
   - AStampedLockIsUnchanged: the same function on the cases that already worked,
     so the grace cannot quietly become the answer for all of them.
   - TheRealRunIsNotTurnedAway: the shipped CLI against an aged unstamped lock in
@@ -96,6 +98,38 @@ class TheUnstampedLock(_LockInAThrowawayDir):
                          "a lock with an unreadable PID held the next run off")
 
 
+class ALockWeCannotReadIsNotUnstamped(_LockInAThrowawayDir):
+    """The grace is for a lock that HAS no owner PID, not for one we are merely
+    unable to read. Locks are created 0600, and the state dir deliberately
+    supports a shared home, so a lock belonging to another UID reads as
+    unreadable while its owner is perfectly alive. Stealing that would start the
+    second concurrent scan the lock exists to prevent."""
+
+    @unittest.skipIf(os.name == "nt", "POSIX permission bits")
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0,
+                     "root reads any mode, so the lock would never look unreadable")
+    def test_it_keeps_the_full_window(self):
+        self._write_lock(f"{os.getpid()} 2026-01-01T00:00:00Z\n",
+                         age_seconds=discovery_cache.UNSTAMPED_LOCK_GRACE_SECONDS + 120)
+        os.chmod(self.lock, 0)
+        self.addCleanup(os.chmod, self.lock, 0o600)
+        self.assertTrue(discovery_cache._lock_is_live(),
+                        "a lock we simply could not read was treated as having no"
+                        " owner, so a live owner's lock would be stolen from under it")
+
+    @unittest.skipIf(os.name == "nt", "POSIX permission bits")
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0,
+                     "root reads any mode, so the lock would never look unreadable")
+    def test_it_is_still_stealable_once_the_heartbeat_dies(self):
+        """Unreadable only costs it the short grace, not the usual stale path:
+        an owner that stopped heartbeating still loses the lock."""
+        self._write_lock(f"{os.getpid()} 2026-01-01T00:00:00Z\n",
+                         age_seconds=discovery_cache.STALE_LOCK_SECONDS + 60)
+        os.chmod(self.lock, 0)
+        self.addCleanup(os.chmod, self.lock, 0o600)
+        self.assertFalse(discovery_cache._lock_is_live())
+
+
 class AStampedLockIsUnchanged(_LockInAThrowawayDir):
 
     def test_a_live_owner_still_holds_it(self):
@@ -142,14 +176,26 @@ class TheRealRunIsNotTurnedAway(unittest.TestCase):
 
         proc = subprocess.run(
             [sys.executable, "-m", "scripts.coding_discovery_tools.ai_tools_discovery",
-             "--api-key", "k", "--domain", "http://127.0.0.1:9", "--timeout", "45"],
+             # A short self-timeout: the lock is decided before any scanning
+             # starts, so the run does not have to finish to prove it got in.
+             "--api-key", "k", "--domain", "http://127.0.0.1:9", "--timeout", "5"],
             cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=600,
+            # The run reports to a closed port, so it walks the whole retry
+            # curve. These are the knobs utils exposes for exactly that, and
+            # they shorten the sleeps without skipping a single attempt.
             env=dict(os.environ, HOME=home, USERPROFILE=home,
-                     AI_DISCOVERY_SENTRY_DSN=""),
+                     AI_DISCOVERY_SENTRY_DSN="",
+                     AI_DISCOVERY_BACKOFF_BASE_SECONDS="0.01",
+                     AI_DISCOVERY_BACKOFF_CAP_SECONDS="0.05"),
         )
         output = proc.stdout + proc.stderr
-        self.assertNotIn("another discovery run", output.lower(),
+        # The exact words the CLI prints when the lock turns it away -- asserted
+        # against a string it really emits, since the pre-change run was proven
+        # to print this one.
+        self.assertNotIn("another discovery process is running", output.lower(),
                          "the run was turned away by a lock nobody owns")
+        self.assertNotIn("scan skipped", output.lower(),
+                         "the run reported itself skipped over an abandoned lock")
         self.assertIn("stealing", output.lower(),
                       "the run did not report taking over the abandoned lock")
 

@@ -507,6 +507,27 @@ def _owner_alive(pid: Optional[int]) -> Optional[bool]:
     return None
 
 
+def _lock_pid_is_missing() -> bool:
+    """True only when the lock could be READ and carries no usable PID.
+
+    A lock we merely cannot read is a different thing entirely: on a shared home
+    its 0600 file belongs to another UID, and that owner may well be alive. Only
+    a lock we can see into, and that has nothing in it to probe, is unstamped.
+    """
+    try:
+        with LOCK_PATH.open("r", encoding="utf-8") as f:
+            tokens = f.readline().split()
+    except OSError:
+        return False
+    if not tokens:
+        return True
+    try:
+        int(tokens[0])
+    except ValueError:
+        return True
+    return False
+
+
 def _lock_is_live() -> bool:
     """True if the lock is held by a still-running process.
 
@@ -527,13 +548,13 @@ def _lock_is_live() -> bool:
     alive = _owner_alive(pid)
     if alive is not None:
         return alive and fresh
-    if pid is None:
-        # Nothing to probe, so freshness is all there is -- but held to the
-        # short grace, because an unstamped lock means the owner died before it
-        # could stamp itself. Believing it for the full window would hand the
-        # next run a 15-minute wait on a lock nobody holds. The cost is the
-        # reverse case: an owner stalled over its own stamp for longer than the
-        # grace loses the lock, which takes a stuck filesystem mid-write.
+    if pid is None and _lock_pid_is_missing():
+        # Readable and carrying no PID: the owner died before it could stamp
+        # itself, so there is nothing to probe and never will be. Believing it
+        # for the full window would hand the next run a 15-minute wait on a lock
+        # nobody holds. The cost is the reverse case -- an owner stalled over its
+        # own stamp past the grace loses the lock -- which takes a filesystem
+        # wedged mid-write.
         return age < UNSTAMPED_LOCK_GRACE_SECONDS
     return fresh
 
@@ -564,7 +585,14 @@ def acquire_lock() -> str:
             logger.info(f"stealing discovery lock from dead PID {_stale_pid} (predecessor killed without cleanup)")
         else:
             _steal_reason = "stolen_stale"
-            logger.info("stealing stale discovery lock (heartbeat older than the stale window)")
+            # Same outcome either way -- the backend's lock_outcome vocabulary is
+            # fixed -- but the two get here for different reasons and an operator
+            # reading the log needs to know which.
+            if _lock_pid_is_missing():
+                logger.info("stealing abandoned discovery lock (no owner PID in it: "
+                            "the previous run died before it could stamp itself)")
+            else:
+                logger.info("stealing stale discovery lock (heartbeat older than the stale window)")
         try:
             LOCK_PATH.unlink()
         except OSError as e:

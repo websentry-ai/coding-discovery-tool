@@ -40,7 +40,8 @@ class _LockInAThrowawayDir(unittest.TestCase):
         # which re-resolves the others from _HOME_STATE_DIR and would otherwise
         # drag the test back onto the real state dir mid-call -- and then really
         # take the developer's own lock.
-        for name, value in (("_HOME_STATE_DIR", Path(self._dir)),
+        for name, value in (("_guard_unusable", False),
+                            ("_HOME_STATE_DIR", Path(self._dir)),
                             ("UNBOUND_DIR", Path(self._dir)),
                             ("CACHE_PATH", Path(self._dir) / discovery_cache._CACHE_FILENAME),
                             ("LOCK_PATH", self.lock)):
@@ -96,6 +97,11 @@ class AcquiresAreSerialised(_LockInAThrowawayDir):
     def _stale(self):
         self._write_lock("", age_seconds=discovery_cache.STALE_LOCK_SECONDS + 60)
 
+    def _patch_wait(self, seconds):
+        patcher = patch.object(discovery_cache, "_ACQUIRE_GUARD_WAIT_SECONDS", seconds)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def _acquire_in_the_background(self):
         result = {}
         thread = threading.Thread(
@@ -108,6 +114,9 @@ class AcquiresAreSerialised(_LockInAThrowawayDir):
         """The stale lock is the bait: unguarded, the second run would steal it
         while the first is mid-take, and both would come away holding it."""
         self._stale()
+        # Long, so a descheduled runner cannot run the waiter out of patience
+        # and turn this into a test of the timeout instead.
+        self._patch_wait(30)
         with discovery_cache._acquire_guard() as held:
             self.assertIs(True, held, "the test could not take the guard itself")
             thread, result = self._acquire_in_the_background()
@@ -128,11 +137,28 @@ class AcquiresAreSerialised(_LockInAThrowawayDir):
         filesystem that refuses locks shows up, since every LockFile failure is
         reported the same way -- and refusing to go on would mean discovery
         never runs there."""
-        with patch.object(discovery_cache, "_kernel_lock", return_value=False), \
-                patch.object(discovery_cache, "_ACQUIRE_GUARD_WAIT_SECONDS", 0.2):
+        self._patch_wait(0)
+        with patch.object(discovery_cache, "_kernel_lock", return_value=False):
             self.assertEqual("acquired", discovery_cache.acquire_lock(),
                              "a guard that never came free turned the run away,"
                              " which on such a device is every run")
+
+    def test_a_guard_that_never_freed_is_not_waited_on_again(self):
+        """On a filesystem that refuses locks the wait is paid on every acquire
+        otherwise, and the MCP path acquires repeatedly inside a five-second
+        budget -- at two seconds a go it would get two attempts, not fifty."""
+        self._patch_wait(0)
+        calls = []
+        with patch.object(discovery_cache, "_kernel_lock",
+                          side_effect=lambda fd: calls.append(fd) or False):
+            discovery_cache.acquire_lock()
+            self.assertTrue(calls, "the guard was never tried, so nothing was tested")
+            calls.clear()
+            discovery_cache.release_lock()
+            discovery_cache.acquire_lock()
+        self.assertEqual([], calls,
+                         "the process kept asking for a guard that had already"
+                         " spent a whole wait never freeing")
 
     def test_a_holder_that_dies_never_leaves_it_stuck(self):
         """The property the lock file itself lacks: a guard held by a process
@@ -157,14 +183,14 @@ class AcquiresAreSerialised(_LockInAThrowawayDir):
         # Long enough that only a released guard can let it finish in time --
         # Windows frees a dead process's locks asynchronously, so this also
         # gives that its bounded moment.
-        with patch.object(discovery_cache, "_ACQUIRE_GUARD_WAIT_SECONDS", 30):
-            thread, result = self._acquire_in_the_background()
-            time.sleep(0.5)
-            self.assertTrue(thread.is_alive(),
-                            "the child's guard did not hold, so this proves nothing")
-            child.kill()
-            child.wait(timeout=30)
-            thread.join(30)
+        self._patch_wait(30)
+        thread, result = self._acquire_in_the_background()
+        time.sleep(0.5)
+        self.assertTrue(thread.is_alive(),
+                        "the child's guard did not hold, so this proves nothing")
+        child.kill()
+        child.wait(timeout=30)
+        thread.join(30)
         self.assertEqual("acquired", result.get("outcome"),
                          "a guard whose holder was killed stayed held")
 

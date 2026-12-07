@@ -552,6 +552,10 @@ def acquire_lock() -> str:
 
 # Far longer than the guarded step, a handful of syscalls, ever takes.
 _ACQUIRE_GUARD_WAIT_SECONDS = 2.0
+# Set once a whole wait has passed without the guard freeing. The process then
+# stops asking, so a filesystem that refuses locks costs one wait rather than
+# one per acquire -- the MCP path retries every 0.1s within a few seconds.
+_guard_unusable = False
 
 
 def _kernel_lock(fd: int) -> Optional[bool]:
@@ -581,6 +585,10 @@ def _acquire_guard():
     holder dies, so unlike the lock file it can never go stale. Yields whether
     it is held; the caller goes on either way, as it always did.
     """
+    global _guard_unusable
+    if _guard_unusable:
+        yield None
+        return
     # Never deleted: two processes opening it either side of an unlink would
     # lock different files and both believe they hold it.
     guard = LOCK_PATH.with_name(LOCK_PATH.name + ".guard")
@@ -593,11 +601,15 @@ def _acquire_guard():
     # Waits out another run's check-and-take, but only so long, then goes on
     # regardless: Windows reports every LockFile failure the same way, so a
     # guard that never frees is also how a filesystem refusing locks shows up,
-    # and that must not stop discovery running.
+    # and that must not stop discovery running. The cost is the one thing this
+    # cannot serialise -- a holder paused mid-step for longer than the wait --
+    # which is left to the re-check in _take_lock().
     deadline = time.monotonic() + _ACQUIRE_GUARD_WAIT_SECONDS
     while held is False and time.monotonic() < deadline:
         time.sleep(0.05)
         held = _kernel_lock(fd)
+    if held is False:
+        _guard_unusable = True
     try:
         yield held
     finally:

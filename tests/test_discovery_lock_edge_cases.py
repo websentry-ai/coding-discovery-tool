@@ -7,12 +7,16 @@ not one run's problem but every later run's.
 Seams:
   - AnImpossiblePidIsNotAnOwner: a lock naming a number no process can have is
     treated as having no live owner, on both platforms, without throwing.
-  - TwoRunsStealingTheSameLock: the run that loses a steal race backs off
-    instead of falling back to a lock-less scan beside the winner.
+  - AcquiresAreSerialised: two runs cannot be inside acquire_lock() at once,
+    and the guard that ensures it can never go stale or stop discovery running.
+  - TwoRunsStealingTheSameLock: the steal when something bypasses the guard --
+    the loser backs off rather than scanning lock-less beside the winner.
 """
 
+import errno
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -83,14 +87,90 @@ class AnImpossiblePidIsNotAnOwner(_LockInAThrowawayDir):
                               " where Windows would truncate it onto a live process")
 
 
+class AcquiresAreSerialised(_LockInAThrowawayDir):
+    """Two runs inside acquire_lock() at once is how both came away holding it.
+    A kernel lock on a side file makes the whole check-and-take a single step."""
+
+    def _stale(self):
+        self._write_lock("", age_seconds=discovery_cache.STALE_LOCK_SECONDS + 60)
+
+    def test_a_run_waits_out_another_already_acquiring(self):
+        """The stale lock is the bait: unguarded, this run would steal it."""
+        self._stale()
+        with discovery_cache._acquire_guard() as held:
+            self.assertIs(True, held, "the test could not take the guard itself")
+            outcome = discovery_cache.acquire_lock()
+        self.assertEqual("contended", outcome,
+                         "a run stole the lock while another was mid-acquire, so"
+                         " both can come away holding it")
+        self.assertEqual("", self.lock.read_text(),
+                         "the stale lock was touched while another run held the step")
+
+    def test_a_holder_that_dies_never_leaves_it_stuck(self):
+        """The property the lock file itself lacks: a guard held by a process
+        that is killed outright is released by the kernel, not left to go
+        stale and turn every later run away."""
+        guard = self.lock.with_name(self.lock.name + ".guard")
+        marker = Path(self._dir) / "held"
+        child = subprocess.Popen([sys.executable, "-c", (
+            "import os, sys, time\n"
+            "fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600)\n"
+            "if os.name == 'nt':\n"
+            "    import msvcrt; msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)\n"
+            "else:\n"
+            "    import fcntl; fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+            "open(sys.argv[2], 'w').close()\n"
+            "time.sleep(600)\n"), str(guard), str(marker)])
+        self.addCleanup(lambda: child.poll() is None and child.kill())
+        deadline = time.monotonic() + 30
+        while not marker.exists():
+            self.assertLess(time.monotonic(), deadline, "the child never took the guard")
+            time.sleep(0.05)
+
+        self.assertEqual("contended", discovery_cache.acquire_lock(),
+                         "the child's guard did not hold, so this proves nothing")
+
+        child.kill()
+        child.wait(timeout=30)
+        # Windows releases a dead process's byte-range locks asynchronously
+        # ("depends upon available system resources", per LockFileEx), so give
+        # it a bounded moment; POSIX has already released it on reaping.
+        deadline = time.monotonic() + 10
+        outcome = discovery_cache.acquire_lock()
+        while outcome == "contended" and time.monotonic() < deadline:
+            time.sleep(0.1)
+            outcome = discovery_cache.acquire_lock()
+        self.assertEqual("acquired", outcome,
+                         "a guard whose holder was killed stayed held, so every"
+                         " later run would be turned away")
+
+    def test_no_kernel_lock_here_still_gets_a_lock(self):
+        """Never worse than before: where the filesystem cannot provide a kernel
+        lock, acquiring must go ahead as it always did. Reading that as
+        contention would mean discovery never runs on that device."""
+        with patch.object(discovery_cache, "_kernel_lock", return_value=None):
+            self.assertEqual("acquired", discovery_cache.acquire_lock(),
+                             "no kernel lock available was treated as contention")
+
+    @unittest.skipIf(os.name == "nt", "fcntl is the POSIX lock")
+    def test_an_unsupported_filesystem_reads_as_no_lock_not_contention(self):
+        """NFS without lockd answers ENOLCK. That has to come back as
+        unavailable, the case above -- not as held by someone, and not raised."""
+        import fcntl
+        fd = os.open(str(Path(self._dir) / "probe"), os.O_RDWR | os.O_CREAT, 0o600)
+        self.addCleanup(os.close, fd)
+        with patch.object(fcntl, "flock", side_effect=OSError(errno.ENOLCK, "No locks available")):
+            self.assertIsNone(discovery_cache._kernel_lock(fd))
+
+
 class TwoRunsStealingTheSameLock(_LockInAThrowawayDir):
-    """Two runs can judge one stale lock abandoned at once -- two hooks firing
-    together after a long idle is enough. Whatever the winner has done by the
-    time the loser acts, exactly one may come away holding the lock, and the
-    loser must never read the winner's work as a broken state dir, because
-    main() answers setup_failed by scanning lock-less. Not covered: a re-create
-    landing in the single statement between the loser's re-check and its
-    unlink, which needs a kernel-held lock to close."""
+    """The steal when something bypasses the guard -- an older binary still
+    running mid-upgrade, or a filesystem with no kernel locks. The winner here
+    acts inside the loser's own critical section, which a guarded run never
+    could. Whatever it has done by the time the loser acts, exactly one may come
+    away holding the lock, and the loser must never read the winner's work as a
+    broken state dir, because main() answers setup_failed by scanning
+    lock-less."""
 
     def _stale(self):
         self._write_lock("", age_seconds=discovery_cache.STALE_LOCK_SECONDS + 60)

@@ -85,16 +85,17 @@ class AnImpossiblePidIsNotAnOwner(_LockInAThrowawayDir):
 
 class TwoRunsStealingTheSameLock(_LockInAThrowawayDir):
     """Two runs can judge one stale lock abandoned at once -- two hooks firing
-    together after a long idle is enough. The loser must not mistake the
-    winner's unlink for a broken state dir, because main() answers setup_failed
-    by scanning lock-less. Not covered, and not fixed: a winner that has already
-    re-created the lock before the loser's unlink, which needs a kernel-held
-    lock to close."""
+    together after a long idle is enough. Whatever the winner has done by the
+    time the loser acts, exactly one may come away holding the lock, and the
+    loser must never read the winner's work as a broken state dir, because
+    main() answers setup_failed by scanning lock-less. Not covered: a re-create
+    landing in the single statement between the loser's re-check and its
+    unlink, which needs a kernel-held lock to close."""
 
     def _stale(self):
         self._write_lock("", age_seconds=discovery_cache.STALE_LOCK_SECONDS + 60)
 
-    def _the_other_run_steals_it_first(self):
+    def _the_other_run_steals_it_first(self, and_restamps=False):
         """Lands the winner's unlink in the one window that matters: after this
         run has decided to steal, before its own unlink. acquire_lock() re-checks
         that the lock exists once it has judged it stale, so removing it any
@@ -106,6 +107,9 @@ class TwoRunsStealingTheSameLock(_LockInAThrowawayDir):
         def winner_unlinks_now(msg, *a, **k):
             if str(msg).startswith("stealing") and self.lock.exists():
                 self.lock.unlink()
+                if and_restamps:
+                    # The winner's whole steal: a fresh lock, its live PID in it.
+                    self.lock.write_text(f"{os.getpid()} 2026-01-01T00:00:00Z\n")
                 self._raced = True
             return real_info(msg, *a, **k)
         return patch.object(discovery_cache.logger, "info", winner_unlinks_now)
@@ -130,6 +134,20 @@ class TwoRunsStealingTheSameLock(_LockInAThrowawayDir):
         # another run did the unlink would leave the recovery counted by nobody.
         self.assertEqual("stolen_stale", discovery_cache.last_lock_outcome,
                          "the recovered stale lock went unreported to the backend")
+
+    def test_the_loser_leaves_alone_a_lock_the_winner_has_already_re_created(self):
+        """The ordering the loser cannot see coming: by the time it acts, the
+        winner has stolen the lock and stamped a fresh one. Unlinking that would
+        put two scans in flight, each believing it holds the lock."""
+        self._stale()
+        with self._the_other_run_steals_it_first(and_restamps=True):
+            outcome = discovery_cache.acquire_lock()
+        self._assert_the_race_happened()
+        self.assertEqual("contended", outcome,
+                         "the loser deleted the winner's fresh lock and took it,"
+                         " so both runs now hold it")
+        self.assertEqual("contended", discovery_cache.last_lock_outcome)
+        self.assertTrue(self.lock.exists(), "the winner's lock was deleted")
 
     def test_the_loser_backs_off_once_the_winner_holds_it(self):
         """The other order: the winner has already stamped a fresh lock by the

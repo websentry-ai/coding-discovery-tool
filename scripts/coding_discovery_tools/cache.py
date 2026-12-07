@@ -562,12 +562,18 @@ def acquire_lock() -> str:
         else:
             _steal_reason = "stolen_stale"
             logger.info("stealing stale discovery lock (heartbeat older than the stale window)")
+        # Re-checked at the last moment: another run may have stolen and
+        # re-created it since it was judged stale, and unlinking that would put
+        # two scans in flight. Only a re-create landing between here and the
+        # unlink still slips through; closing that needs a kernel-held lock.
+        if _lock_is_live():
+            logger.info("another run took over the discovery lock first; backing off")
+            last_lock_outcome = "contended"
+            return "contended"
         try:
-            # Already gone means the winner of a concurrent steal removed it, not
-            # a broken state dir (setup_failed would scan lock-less). The steal
-            # reason stays, so the one recovered lock is reported once, by
-            # whichever run takes the slot. A winner that already re-created the
-            # lock can still lose it here.
+            # Already gone means a concurrent stealer removed it, not a broken
+            # state dir (setup_failed would scan lock-less). The steal reason
+            # stays, so whichever run takes the slot reports the recovery.
             LOCK_PATH.unlink(missing_ok=True)
         except OSError as e:
             last_lock_error = str(e)

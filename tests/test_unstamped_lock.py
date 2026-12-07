@@ -15,6 +15,7 @@ Seams:
   - TwoRunsStealingTheSameLock: exactly one comes away holding it, and the
     loser never falls back to scanning lock-less.
   - ARunPausedBeforeItsStamp: one robbed while suspended notices and backs off.
+  - TheWriteFailureCleanup: removes its own ghost, never another run's lock.
   - ALockWeCannotReadIsNotUnstamped: a lock whose bytes we cannot see is not a
     lock without an owner, and must keep the long window.
   - AStampedLockIsUnchanged: the same function on the cases that already worked,
@@ -191,6 +192,8 @@ class TwoRunsStealingTheSameLock(_LockInAThrowawayDir):
                          "two runs both came away holding the lock")
 
 
+@unittest.skipIf(os.name == "nt", "Windows will not delete a file another handle "
+                 "has open, so the lock cannot be taken from a run mid-stamp there")
 class ARunPausedBeforeItsStamp(_LockInAThrowawayDir):
     """The cost of the short grace: a run suspended between the create and the
     stamp -- laptop sleep, SIGSTOP, a paused VM -- can have its lock judged
@@ -218,6 +221,29 @@ class ARunPausedBeforeItsStamp(_LockInAThrowawayDir):
                          " would scan beside the run that took it")
         self.assertIn("999999", self.lock.read_text(),
                       "the paused run disturbed the lock that replaced its own")
+
+
+class TheWriteFailureCleanup(_LockInAThrowawayDir):
+    """A failed stamp removes the file it created, so the next run is not
+    turned away by a ghost -- but only while that file is still the lock."""
+
+    def test_it_removes_its_own_unstamped_file(self):
+        with patch.object(discovery_cache.os, "write", side_effect=OSError("ENOSPC")):
+            self.assertEqual("setup_failed", discovery_cache.acquire_lock())
+        self.assertFalse(self.lock.exists(), "a failed stamp left a ghost lock behind")
+
+    @unittest.skipIf(os.name == "nt", "Windows will not delete a file another handle "
+                     "has open, so the lock cannot be taken from a run mid-stamp there")
+    def test_it_leaves_alone_a_lock_another_run_has_taken(self):
+        def robbed_then_the_write_fails(fd, data):
+            self.lock.unlink()
+            self.lock.write_text("999999 2026-01-01T00:00:00Z\n")
+            raise OSError("EIO")
+
+        with patch.object(discovery_cache.os, "write", robbed_then_the_write_fails):
+            self.assertEqual("setup_failed", discovery_cache.acquire_lock())
+        self.assertTrue(self.lock.exists(), "the cleanup deleted another run's live lock")
+        self.assertIn("999999", self.lock.read_text())
 
 
 class ALockWeCannotReadIsNotUnstamped(_LockInAThrowawayDir):
@@ -307,6 +333,9 @@ class TheRealRunIsNotTurnedAway(unittest.TestCase):
             # they shorten the sleeps without skipping a single attempt.
             env=dict(os.environ, HOME=home, USERPROFILE=home,
                      AI_DISCOVERY_SENTRY_DSN="",
+                     # Its reports cannot be delivered, so they queue -- and the
+                     # queue is per-uid outside HOME unless pointed elsewhere.
+                     AI_DISCOVERY_QUEUE_FILE=str(Path(home) / "report-queue.json"),
                      AI_DISCOVERY_BACKOFF_BASE_SECONDS="0.01",
                      AI_DISCOVERY_BACKOFF_CAP_SECONDS="0.05"),
         )

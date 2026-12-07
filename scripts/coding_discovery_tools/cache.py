@@ -545,6 +545,18 @@ def _lock_pid_is_missing() -> bool:
     return False
 
 
+def _lock_held_by_another() -> bool:
+    """True only when the lock positively names another process.
+
+    Deliberately one-sided: a lock we cannot read, or that has no PID yet, is
+    not evidence of anyone else, and treating it as such would make a run back
+    off from -- and so abandon -- its own lock. Comparing inodes instead would
+    risk the same on filesystems where stat and fstat report different IDs.
+    """
+    pid = _read_lock_pid()
+    return pid is not None and pid != os.getpid()
+
+
 def _lock_is_live() -> bool:
     """True if the lock is held by a still-running process.
 
@@ -603,8 +615,7 @@ def acquire_lock() -> str:
             # One outcome either way, since the backend's lock_outcome vocabulary
             # is fixed, but an operator still needs to see which case this was.
             if _lock_pid_is_missing():
-                logger.info("stealing abandoned discovery lock (no owner PID in it: "
-                            "the previous run died before it could stamp itself)")
+                logger.info("stealing abandoned discovery lock (no readable owner PID in it)")
             else:
                 logger.info("stealing stale discovery lock (heartbeat older than the stale window)")
         try:
@@ -633,7 +644,6 @@ def acquire_lock() -> str:
     try:
         try:
             os.write(fd, f"{os.getpid()} {_now_iso()}\n".encode("utf-8"))
-            ours = os.fstat(fd).st_ino
         finally:
             os.close(fd)
     except OSError as e:
@@ -641,20 +651,18 @@ def acquire_lock() -> str:
         last_lock_outcome = "setup_failed"
         logger.warning(f"could not write lock: {e}")
         # Remove the lock file we just created so a write failure can't leave a
-        # fresh ghost lock that makes the next run see false contention.
-        try:
-            LOCK_PATH.unlink(missing_ok=True)
-        except OSError:
-            pass
+        # fresh ghost lock that makes the next run see false contention -- unless
+        # it is no longer ours, which a run paused past the grace can find.
+        if not _lock_held_by_another():
+            try:
+                LOCK_PATH.unlink(missing_ok=True)
+            except OSError:
+                pass
         return "setup_failed"
     # A run paused between the create and the stamp for longer than the unstamped
     # grace can have been robbed meanwhile, its stamp landing in an unlinked
     # file. Back off rather than scan beside the run that took it.
-    try:
-        holder = os.stat(LOCK_PATH).st_ino
-    except OSError:
-        holder = None
-    if ours and holder != ours:
+    if _lock_held_by_another():
         last_lock_outcome = "contended"
         return "contended"
     last_lock_outcome = _steal_reason or "acquired"

@@ -608,7 +608,11 @@ def acquire_lock() -> str:
             else:
                 logger.info("stealing stale discovery lock (heartbeat older than the stale window)")
         try:
-            LOCK_PATH.unlink()
+            # Two runs can judge the same lock stale at once. The loser finds it
+            # already gone, and that is the winner's doing, not a broken state
+            # dir: setup_failed would send it on to scan lock-less beside the
+            # winner. Falling through to the O_EXCL create settles it instead.
+            LOCK_PATH.unlink(missing_ok=True)
         except OSError as e:
             last_lock_error = str(e)
             last_lock_outcome = "setup_failed"

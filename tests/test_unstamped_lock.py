@@ -12,6 +12,8 @@ Seams:
     relocated into a throwaway one -- the decision under test is one function's.
   - ALockThatCannotBeParsedNeverCrashesTheRun: reading it must not throw, since
     the throw would outlive the run and take every later one with it.
+  - TwoRunsStealingTheSameLock: exactly one comes away holding it, and the
+    loser never falls back to scanning lock-less.
   - ALockWeCannotReadIsNotUnstamped: a lock whose bytes we cannot see is not a
     lock without an owner, and must keep the long window.
   - AStampedLockIsUnchanged: the same function on the cases that already worked,
@@ -138,6 +140,53 @@ class ALockThatCannotBeParsedNeverCrashesTheRun(_LockInAThrowawayDir):
                 self.assertIs(False, discovery_cache._owner_alive(2 ** 32),
                               "an out-of-range PID was handed to the platform probe,"
                               " where Windows would truncate it onto a live process")
+
+
+class TwoRunsStealingTheSameLock(_LockInAThrowawayDir):
+    """A grace this short makes it ordinary for two runs to judge one lock
+    abandoned at the same moment. Only one may come away holding it -- and the
+    loser must not mistake the winner's unlink for a broken state dir, because
+    main() answers setup_failed by scanning lock-less alongside the winner."""
+
+    def _the_other_run_steals_it_first(self):
+        """Lands the winner's unlink in the one window that matters: after this
+        run has decided to steal, before its own unlink. acquire_lock() re-checks
+        that the lock exists once it has judged it stale, so removing it any
+        earlier skips the steal path and tests nothing. The "stealing" log line
+        is emitted exactly in that window."""
+        real_info = discovery_cache.logger.info
+
+        def winner_unlinks_now(msg, *a, **k):
+            if str(msg).startswith("stealing") and self.lock.exists():
+                self.lock.unlink()
+            return real_info(msg, *a, **k)
+        return patch.object(discovery_cache.logger, "info", winner_unlinks_now)
+
+    def test_the_loser_does_not_fall_back_to_a_lock_less_scan(self):
+        self._write_lock("", age_seconds=discovery_cache.UNSTAMPED_LOCK_GRACE_SECONDS + 30)
+        with self._the_other_run_steals_it_first():
+            outcome = discovery_cache.acquire_lock()
+        self.assertNotEqual("setup_failed", outcome,
+                            "the run read another run's steal as a broken state"
+                            " dir, and main() would now scan with no lock at all")
+        self.assertEqual("acquired", outcome)
+
+    def test_the_loser_backs_off_once_the_winner_holds_it(self):
+        """The other order: the winner has already stamped a fresh lock by the
+        time the loser gets to create its own, so O_EXCL settles it."""
+        self._write_lock("", age_seconds=discovery_cache.UNSTAMPED_LOCK_GRACE_SECONDS + 30)
+        real_open = os.open
+
+        def winner_creates_first(path, flags, *a, **k):
+            if str(path) == str(self.lock) and flags & os.O_EXCL and not self.lock.exists():
+                self.lock.write_text(f"{os.getpid()} 2026-01-01T00:00:00Z\n")
+            return real_open(path, flags, *a, **k)
+
+        with self._the_other_run_steals_it_first(), \
+                patch.object(discovery_cache.os, "open", winner_creates_first):
+            outcome = discovery_cache.acquire_lock()
+        self.assertEqual("contended", outcome,
+                         "two runs both came away holding the lock")
 
 
 class ALockWeCannotReadIsNotUnstamped(_LockInAThrowawayDir):

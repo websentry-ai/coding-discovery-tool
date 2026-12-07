@@ -1454,7 +1454,7 @@ def resolve_windows_shortcut(shortcut_path: Path) -> Optional[Path]:
             f'$shortcut = $shell.CreateShortcut({repr(str(shortcut_path))}); '
             f'$shortcut.TargetPath'
         )
-        output = run_command(["powershell", "-Command", ps_command], VERSION_TIMEOUT)
+        output = run_command(["powershell", "-NoProfile", "-Command", ps_command], VERSION_TIMEOUT)
         if output and Path(output).exists():
             return Path(output)
     except Exception:

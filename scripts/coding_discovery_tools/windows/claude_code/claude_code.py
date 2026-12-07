@@ -69,7 +69,10 @@ class WindowsClaudeDetector(BaseToolDetector):
         if output:
             return extract_version_number(output)
 
-        # Try npx
+        # npx as SYSTEM would fetch and run a package chosen by the user's .npmrc.
+        from ...windows_extraction_helpers import _running_as_local_system
+        if _running_as_local_system():
+            return None
         output = run_command(["npx", "@anthropic-ai/claude-code", "--version"], COMMAND_TIMEOUT)
         if output:
             return extract_version_number(output)

@@ -294,7 +294,7 @@ class WindowsReplitDetector(BaseToolDetector):
             ps_command = (
                 f"(Get-Item -LiteralPath '{escaped}').VersionInfo.FileVersion"
             )
-            output = run_command(["powershell", "-Command", ps_command], VERSION_TIMEOUT)
+            output = run_command(["powershell", "-NoProfile", "-Command", ps_command], VERSION_TIMEOUT)
             if output:
                 output = output.strip()
                 if output:

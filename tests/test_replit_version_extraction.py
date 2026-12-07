@@ -95,7 +95,7 @@ class TestWindowsReplitVersion(unittest.TestCase):
                 version = self.detector.get_version()
 
         self.assertEqual(version, "3.0.0-rc.1")
-        ps_command = rc.call_args.args[0][2]
+        ps_command = rc.call_args.args[0][-1]
         self.assertIn("-LiteralPath", ps_command)
         self.assertNotIn("\\\\", ps_command)
 
@@ -116,7 +116,7 @@ class TestWindowsReplitVersion(unittest.TestCase):
             with patch.object(self.mod, "run_command", return_value="0.1.0\n") as rc:
                 self.detector.get_version()
 
-        ps_command = rc.call_args.args[0][2]
+        ps_command = rc.call_args.args[0][-1]
         self.assertIn("user''s", ps_command)
 
 

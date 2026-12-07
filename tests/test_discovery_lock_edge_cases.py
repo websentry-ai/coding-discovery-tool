@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -89,27 +90,53 @@ class AnImpossiblePidIsNotAnOwner(_LockInAThrowawayDir):
 
 class AcquiresAreSerialised(_LockInAThrowawayDir):
     """Two runs inside acquire_lock() at once is how both came away holding it.
-    A kernel lock on a side file makes the whole check-and-take a single step."""
+    A kernel lock on a side file makes the whole check-and-take a single step:
+    a second run waits for the first to finish it, then sees what it left."""
 
     def _stale(self):
         self._write_lock("", age_seconds=discovery_cache.STALE_LOCK_SECONDS + 60)
 
-    def test_a_run_waits_out_another_already_acquiring(self):
-        """The stale lock is the bait: unguarded, this run would steal it."""
+    def _acquire_in_the_background(self):
+        result = {}
+        thread = threading.Thread(
+            target=lambda: result.update(outcome=discovery_cache.acquire_lock()),
+            daemon=True)
+        thread.start()
+        return thread, result
+
+    def test_a_run_waits_for_another_to_finish_acquiring(self):
+        """The stale lock is the bait: unguarded, the second run would steal it
+        while the first is mid-take, and both would come away holding it."""
         self._stale()
         with discovery_cache._acquire_guard() as held:
             self.assertIs(True, held, "the test could not take the guard itself")
-            outcome = discovery_cache.acquire_lock()
-        self.assertEqual("contended", outcome,
-                         "a run stole the lock while another was mid-acquire, so"
-                         " both can come away holding it")
-        self.assertEqual("", self.lock.read_text(),
-                         "the stale lock was touched while another run held the step")
+            thread, result = self._acquire_in_the_background()
+            time.sleep(0.3)
+            self.assertTrue(thread.is_alive(),
+                            "the second run did not wait, so it is acting while the"
+                            " first is still mid-take")
+            # The first run finishes its take: a fresh lock, a live PID in it.
+            self.lock.write_text(f"{os.getpid()} 2026-01-01T00:00:00Z\n")
+        thread.join(10)
+        self.assertEqual("contended", result.get("outcome"),
+                         "the second run took the lock the first had just taken")
+        self.assertIn(str(os.getpid()), self.lock.read_text())
+
+    def test_a_guard_that_never_frees_does_not_stop_discovery(self):
+        """The step takes a handful of syscalls, so a guard still busy long
+        after is not another run. On Windows it is also exactly how a
+        filesystem that refuses locks shows up, since every LockFile failure is
+        reported the same way -- and refusing to go on would mean discovery
+        never runs there."""
+        with patch.object(discovery_cache, "_kernel_lock", return_value=False), \
+                patch.object(discovery_cache, "_ACQUIRE_GUARD_WAIT_SECONDS", 0.2):
+            self.assertEqual("acquired", discovery_cache.acquire_lock(),
+                             "a guard that never came free turned the run away,"
+                             " which on such a device is every run")
 
     def test_a_holder_that_dies_never_leaves_it_stuck(self):
         """The property the lock file itself lacks: a guard held by a process
-        that is killed outright is released by the kernel, not left to go
-        stale and turn every later run away."""
+        that is killed outright is released by the kernel, not left to go stale."""
         guard = self.lock.with_name(self.lock.name + ".guard")
         marker = Path(self._dir) / "held"
         child = subprocess.Popen([sys.executable, "-c", (
@@ -127,40 +154,59 @@ class AcquiresAreSerialised(_LockInAThrowawayDir):
             self.assertLess(time.monotonic(), deadline, "the child never took the guard")
             time.sleep(0.05)
 
-        self.assertEqual("contended", discovery_cache.acquire_lock(),
-                         "the child's guard did not hold, so this proves nothing")
-
-        child.kill()
-        child.wait(timeout=30)
-        # Windows releases a dead process's byte-range locks asynchronously
-        # ("depends upon available system resources", per LockFileEx), so give
-        # it a bounded moment; POSIX has already released it on reaping.
-        deadline = time.monotonic() + 10
-        outcome = discovery_cache.acquire_lock()
-        while outcome == "contended" and time.monotonic() < deadline:
-            time.sleep(0.1)
-            outcome = discovery_cache.acquire_lock()
-        self.assertEqual("acquired", outcome,
-                         "a guard whose holder was killed stayed held, so every"
-                         " later run would be turned away")
+        # Long enough that only a released guard can let it finish in time --
+        # Windows frees a dead process's locks asynchronously, so this also
+        # gives that its bounded moment.
+        with patch.object(discovery_cache, "_ACQUIRE_GUARD_WAIT_SECONDS", 30):
+            thread, result = self._acquire_in_the_background()
+            time.sleep(0.5)
+            self.assertTrue(thread.is_alive(),
+                            "the child's guard did not hold, so this proves nothing")
+            child.kill()
+            child.wait(timeout=30)
+            thread.join(30)
+        self.assertEqual("acquired", result.get("outcome"),
+                         "a guard whose holder was killed stayed held")
 
     def test_no_kernel_lock_here_still_gets_a_lock(self):
-        """Never worse than before: where the filesystem cannot provide a kernel
-        lock, acquiring must go ahead as it always did. Reading that as
-        contention would mean discovery never runs on that device."""
+        """Never worse than before: where the filesystem cannot provide one,
+        acquiring goes ahead at once, as it always did."""
         with patch.object(discovery_cache, "_kernel_lock", return_value=None):
-            self.assertEqual("acquired", discovery_cache.acquire_lock(),
-                             "no kernel lock available was treated as contention")
+            self.assertEqual("acquired", discovery_cache.acquire_lock())
 
     @unittest.skipIf(os.name == "nt", "fcntl is the POSIX lock")
     def test_an_unsupported_filesystem_reads_as_no_lock_not_contention(self):
-        """NFS without lockd answers ENOLCK. That has to come back as
-        unavailable, the case above -- not as held by someone, and not raised."""
+        """NFS without lockd answers ENOLCK. That must come back as unavailable,
+        so the run goes ahead at once instead of waiting on it."""
         import fcntl
         fd = os.open(str(Path(self._dir) / "probe"), os.O_RDWR | os.O_CREAT, 0o600)
         self.addCleanup(os.close, fd)
         with patch.object(fcntl, "flock", side_effect=OSError(errno.ENOLCK, "No locks available")):
             self.assertIsNone(discovery_cache._kernel_lock(fd))
+
+    def test_a_release_racing_this_run_is_not_reported_as_a_recovery(self):
+        """The holder can still release its own lock while this run is looking
+        -- release_lock() does not take the guard. Then there is nothing to
+        steal, and reporting a recovery would count one that never happened."""
+        self._stale()
+        real_read = discovery_cache._read_lock_pid
+        released = []
+
+        def released_while_reading():
+            if self.lock.exists():
+                self.lock.unlink()
+                released.append(True)
+            return real_read()
+
+        # Liveness is decided first without a read, so the release lands on the
+        # read that picks the steal reason. _lock_is_live() reads the PID itself,
+        # and a release there would come before either order can differ.
+        with patch.object(discovery_cache, "_lock_is_live", return_value=False), \
+                patch.object(discovery_cache, "_read_lock_pid", released_while_reading):
+            self.assertEqual("acquired", discovery_cache.acquire_lock())
+        self.assertTrue(released, "the release never landed, so nothing was tested")
+        self.assertEqual("acquired", discovery_cache.last_lock_outcome,
+                         "a normal release was reported as a recovered stale lock")
 
 
 class TwoRunsStealingTheSameLock(_LockInAThrowawayDir):

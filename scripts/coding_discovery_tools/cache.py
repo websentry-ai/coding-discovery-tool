@@ -546,13 +546,12 @@ def acquire_lock() -> str:
         # False -> setup_failed); no redundant blind mkdir here (TOCTOU).
         last_lock_outcome = "setup_failed"
         return "setup_failed"
-    with _acquire_guard() as guarded:
-        if guarded is False:
-            # Another run is inside this same step right now: it either takes
-            # the lock or finds it held, and either way this run is contended.
-            last_lock_outcome = "contended"
-            return "contended"
+    with _acquire_guard():
         return _take_lock()
+
+
+# Far longer than the guarded step, a handful of syscalls, ever takes.
+_ACQUIRE_GUARD_WAIT_SECONDS = 2.0
 
 
 def _kernel_lock(fd: int) -> Optional[bool]:
@@ -579,8 +578,8 @@ def _acquire_guard():
     Taking the lock means checking the file and then acting on it, and two runs
     doing that at once can both come away holding it. A kernel lock on a side
     file makes the check-and-take a single step, and the kernel drops it if its
-    holder dies, so unlike the lock file it can never go stale. None means no
-    kernel lock is available here, and the caller proceeds as it always did.
+    holder dies, so unlike the lock file it can never go stale. Yields whether
+    it is held; the caller goes on either way, as it always did.
     """
     # Never deleted: two processes opening it either side of an unlink would
     # lock different files and both believe they hold it.
@@ -591,6 +590,14 @@ def _acquire_guard():
         yield None
         return
     held = _kernel_lock(fd)
+    # Waits out another run's check-and-take, but only so long, then goes on
+    # regardless: Windows reports every LockFile failure the same way, so a
+    # guard that never frees is also how a filesystem refusing locks shows up,
+    # and that must not stop discovery running.
+    deadline = time.monotonic() + _ACQUIRE_GUARD_WAIT_SECONDS
+    while held is False and time.monotonic() < deadline:
+        time.sleep(0.05)
+        held = _kernel_lock(fd)
     try:
         yield held
     finally:
@@ -612,11 +619,13 @@ def _take_lock() -> str:
         return "contended"
 
     _steal_reason = None
+    _stale_pid = _read_lock_pid()
+    # Checked after the read, so a holder that released it in between is seen
+    # as gone: there is then nothing to steal, and no recovery to report.
     if LOCK_PATH.exists():
         # Log WHY we're stealing so a rerun is distinguishable in logs: recovery
         # from a predecessor killed without cleanup (dead PID) vs a plain stale
         # (heartbeat-died) lock.
-        _stale_pid = _read_lock_pid()
         if _stale_pid is not None and _owner_alive(_stale_pid) is False:
             _steal_reason = "stolen_dead_pid"
             logger.info(f"stealing discovery lock from dead PID {_stale_pid} (predecessor killed without cleanup)")
@@ -625,8 +634,8 @@ def _take_lock() -> str:
             logger.info("stealing stale discovery lock (heartbeat older than the stale window)")
         # The guard serialises acquirers, so this matters only for one that
         # bypasses it -- an older binary still running mid-upgrade, or a
-        # filesystem with no kernel locks. For those, re-check at the last
-        # moment rather than unlink a lock another run has just re-created.
+        # filesystem with no kernel locks. For those it narrows the race to the
+        # statement between here and the unlink; it cannot close it.
         if _lock_is_live():
             logger.info("another run took over the discovery lock first; backing off")
             last_lock_outcome = "contended"

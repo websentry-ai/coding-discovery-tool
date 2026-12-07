@@ -552,8 +552,12 @@ def acquire_lock() -> str:
 
 # Far longer than the guarded step, a handful of syscalls, ever takes.
 _ACQUIRE_GUARD_WAIT_SECONDS = 2.0
-# Set once a whole wait has passed without the guard freeing. The process then
-# stops asking, so a filesystem that refuses locks costs one wait rather than
+# Windows reports every LockFile failure as one error, so there a guard that
+# never frees may be a filesystem refusing locks rather than a holder. POSIX
+# tells the two apart (ENOLCK), and a busy guard there is always a real holder.
+_LOCK_FAILURES_ARE_AMBIGUOUS = os.name == "nt"
+# Set where they are, once a whole wait passes without the guard freeing: the
+# process then stops asking, so a filesystem refusing locks costs one wait, not
 # one per acquire -- the MCP path retries every 0.1s within a few seconds.
 _guard_unusable = False
 
@@ -608,7 +612,7 @@ def _acquire_guard():
     while held is False and time.monotonic() < deadline:
         time.sleep(0.05)
         held = _kernel_lock(fd)
-    if held is False:
+    if held is False and _LOCK_FAILURES_ARE_AMBIGUOUS:
         _guard_unusable = True
     try:
         yield held

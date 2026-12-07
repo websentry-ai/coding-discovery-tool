@@ -147,18 +147,31 @@ class AcquiresAreSerialised(_LockInAThrowawayDir):
         """On a filesystem that refuses locks the wait is paid on every acquire
         otherwise, and the MCP path acquires repeatedly inside a five-second
         budget -- at two seconds a go it would get two attempts, not fifty."""
+        self.assertEqual([], self._asks_on_a_second_acquire(ambiguous=True),
+                         "the process kept asking for a guard that had already"
+                         " spent a whole wait never freeing")
+
+    def test_a_slow_holder_does_not_switch_the_guard_off_on_posix(self):
+        """Giving up only makes sense where a busy guard might be a filesystem
+        refusing locks. On POSIX it is always a real holder, so one slow one
+        must not turn the guard off for everything after it."""
+        self.assertNotEqual([], self._asks_on_a_second_acquire(ambiguous=False),
+                            "one slow holder switched the guard off for the rest"
+                            " of the process, where a busy guard means a real run")
+
+    def _asks_on_a_second_acquire(self, ambiguous):
+        """How often a second acquire asks for a guard the first waited out."""
         self._patch_wait(0)
         calls = []
-        with patch.object(discovery_cache, "_kernel_lock",
-                          side_effect=lambda fd: calls.append(fd) or False):
+        with patch.object(discovery_cache, "_LOCK_FAILURES_ARE_AMBIGUOUS", ambiguous), \
+                patch.object(discovery_cache, "_kernel_lock",
+                             side_effect=lambda fd: calls.append(fd) or False):
             discovery_cache.acquire_lock()
             self.assertTrue(calls, "the guard was never tried, so nothing was tested")
             calls.clear()
             discovery_cache.release_lock()
             discovery_cache.acquire_lock()
-        self.assertEqual([], calls,
-                         "the process kept asking for a guard that had already"
-                         " spent a whole wait never freeing")
+        return calls
 
     def test_a_holder_that_dies_never_leaves_it_stuck(self):
         """The property the lock file itself lacks: a guard held by a process
@@ -211,9 +224,11 @@ class AcquiresAreSerialised(_LockInAThrowawayDir):
             self.assertIsNone(discovery_cache._kernel_lock(fd))
 
     def test_a_release_racing_this_run_is_not_reported_as_a_recovery(self):
-        """The holder can still release its own lock while this run is looking
-        -- release_lock() does not take the guard. Then there is nothing to
-        steal, and reporting a recovery would count one that never happened."""
+        """A holder releasing its own lock while this run reads the PID --
+        release_lock() does not take the guard. There is then nothing to steal,
+        and reporting a recovery would count one that never happened. A release
+        landing later, between the steal decision and the unlink, still reports
+        one; that window is not covered here."""
         self._stale()
         real_read = discovery_cache._read_lock_pid
         released = []

@@ -101,17 +101,26 @@ class TwoRunsStealingTheSameLock(_LockInAThrowawayDir):
         earlier skips the steal path and tests nothing. The "stealing" log line
         is emitted exactly in that window."""
         real_info = discovery_cache.logger.info
+        self._raced = False
 
         def winner_unlinks_now(msg, *a, **k):
             if str(msg).startswith("stealing") and self.lock.exists():
                 self.lock.unlink()
+                self._raced = True
             return real_info(msg, *a, **k)
         return patch.object(discovery_cache.logger, "info", winner_unlinks_now)
+
+    def _assert_the_race_happened(self):
+        # Keyed on the steal's log line, so a reworded one would quietly turn
+        # this into an uncontested acquire that passes without testing anything.
+        self.assertTrue(self._raced, "the winner's unlink never landed, so the race"
+                                     " under test never happened")
 
     def test_the_loser_does_not_fall_back_to_a_lock_less_scan(self):
         self._stale()
         with self._the_other_run_steals_it_first():
             outcome = discovery_cache.acquire_lock()
+        self._assert_the_race_happened()
         self.assertNotEqual("setup_failed", outcome,
                             "the run read another run's steal as a broken state"
                             " dir, and main() would now scan with no lock at all")
@@ -131,6 +140,7 @@ class TwoRunsStealingTheSameLock(_LockInAThrowawayDir):
         with self._the_other_run_steals_it_first(), \
                 patch.object(discovery_cache.os, "open", winner_creates_first):
             outcome = discovery_cache.acquire_lock()
+        self._assert_the_race_happened()
         self.assertEqual("contended", outcome,
                          "two runs both came away holding the lock")
 

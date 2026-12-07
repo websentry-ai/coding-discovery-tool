@@ -37,6 +37,11 @@ CACHE_PATH = UNBOUND_DIR / _CACHE_FILENAME
 LOCK_PATH = UNBOUND_DIR / _LOCK_FILENAME
 
 STALE_LOCK_SECONDS = 15 * 60
+# How long a lock with no PID in it is still believed. acquire_lock() publishes
+# the file with O_EXCL and stamps the PID as a second step, so a kill in between
+# leaves it empty -- and an empty lock has no PID to probe. Its owner is either
+# moments old or gone, so it gets a short grace instead of the full stale window.
+UNSTAMPED_LOCK_GRACE_SECONDS = 60
 HEARTBEAT_INTERVAL_SECONDS = 60
 
 # Auto-resume window: a run left "in_progress" (interrupted without a clean
@@ -510,16 +515,26 @@ def _lock_is_live() -> bool:
     subprocess timeout fires) does not block the next run for the full
     STALE_LOCK_SECONDS window. A live owner still needs a fresh heartbeat to
     count as live, matching the original zombie tolerance and guarding against
-    PID reuse. Falls back to mtime freshness only when the PID can't be read or
-    the platform can't probe process liveness."""
+    PID reuse. Falls back to mtime freshness when the platform can't probe
+    process liveness, and to a much shorter grace when the lock carries no PID
+    to probe at all."""
     try:
         age = time.time() - LOCK_PATH.stat().st_mtime
     except OSError:
         return False
     fresh = age < STALE_LOCK_SECONDS
-    alive = _owner_alive(_read_lock_pid())
+    pid = _read_lock_pid()
+    alive = _owner_alive(pid)
     if alive is not None:
         return alive and fresh
+    if pid is None:
+        # Nothing to probe, so freshness is all there is -- but held to the
+        # short grace, because an unstamped lock means the owner died before it
+        # could stamp itself. Believing it for the full window would hand the
+        # next run a 15-minute wait on a lock nobody holds. The cost is the
+        # reverse case: an owner stalled over its own stamp for longer than the
+        # grace loses the lock, which takes a stuck filesystem mid-write.
+        return age < UNSTAMPED_LOCK_GRACE_SECONDS
     return fresh
 
 

@@ -35,9 +35,13 @@ class ScannerChildProcessTest(unittest.TestCase):
             for match in re.finditer(rf'\[\s*"{program}",\s*"([^"]+)"', path.read_text(encoding="utf-8")):
                 yield path.name, match.group(1)
 
-    def test_every_curl_skips_curlrc(self):
-        for name, first in self._argv_literals("curl"):
-            self.assertEqual(first, "-q", f"curl in {name} must pass -q first")
+    def test_system_scan_points_curl_at_an_empty_curlrc(self):
+        install = INSTALL_PS1.read_text(encoding="utf-8")
+        switch = install.index("$env:USERPROFILE  = $UserDir")
+        system = install.index('if ($CurrentID -eq "NT AUTHORITY\\SYSTEM")')
+        for line in ('(Join-Path $TEMP_DIR ".curlrc")', "$env:CURL_HOME    = $TEMP_DIR"):
+            self.assertLess(system, install.index(line))
+            self.assertLess(install.index(line), switch)
 
     def test_every_powershell_skips_the_profile(self):
         for name, first in self._argv_literals("powershell"):

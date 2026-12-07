@@ -94,7 +94,7 @@ def report(domain, api_key, server_obj):
     )
     return subprocess.run(
         [
-            "curl", "-q", "-s", "-X", "POST", "--config", "-",
+            "curl", "-s", "-X", "POST", "--config", "-",
             "--max-time", "60",
             "-w", "\n%{http_code}",
             url,

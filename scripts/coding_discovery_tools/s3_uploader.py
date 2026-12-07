@@ -264,7 +264,7 @@ def _curl_post_json(url: str, api_key: str, body: Dict, timeout: int,
     try:
         result = subprocess.run(
             [
-                "curl", "-q", "-s",
+                "curl", "-s",
                 "-X", "POST",
                 "-H", f"Authorization: Bearer {api_key}",
                 "-H", "Content-Type: application/json",
@@ -310,7 +310,7 @@ def _curl_put_to_s3(upload_url: str, body_json: str,
         try:
             result = subprocess.run(
                 [
-                    "curl", "-q", "-s",
+                    "curl", "-s",
                     "-X", "PUT",
                     "-H", "Content-Type: application/json",
                     "--data-binary", f"@{tmp_path}",

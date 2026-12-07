@@ -187,6 +187,10 @@ function Main {
                 
                 if (Test-Path $UserDir) {
                     Write-Success "Targeting user profile: $CleanUser"
+                    # curl reads the first .curlrc it finds, CURL_HOME first; this empty one hides the user's;
+                    # set first so a failure here leaves the profile untouched.
+                    New-Item -ItemType File -Path (Join-Path $TEMP_DIR ".curlrc") -Force -ErrorAction Stop | Out-Null
+                    $env:CURL_HOME    = $TEMP_DIR
                     $env:USERPROFILE  = $UserDir
                     $env:APPDATA      = "$UserDir\AppData\Roaming"
                     $env:LOCALAPPDATA = "$UserDir\AppData\Local"

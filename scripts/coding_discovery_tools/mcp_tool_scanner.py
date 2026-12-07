@@ -518,7 +518,7 @@ def _curl_request(
     Headers are piped to curl via `-K -` (config-file mode read from stdin)
     rather than `-H` flags so bearer tokens never appear in the OS process
     table where any local user could read them with `ps`."""
-    args = ["curl", "-q", "-sS", "-i", "-X", method, "--max-time", str(timeout), "-K", "-"]
+    args = ["curl", "-sS", "-i", "-X", method, "--max-time", str(timeout), "-K", "-"]
     if body is not None:
         args += ["--data-binary", body]
     # `--` ends option parsing so a config-supplied URL starting with `-` can't inject curl options.

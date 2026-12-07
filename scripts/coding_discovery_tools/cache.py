@@ -37,7 +37,9 @@ CACHE_PATH = UNBOUND_DIR / _CACHE_FILENAME
 LOCK_PATH = UNBOUND_DIR / _LOCK_FILENAME
 
 STALE_LOCK_SECONDS = 15 * 60
-# Widest pid_t any platform here uses; past it a number cannot name a process.
+# The Windows DWORD limit: past it a number cannot name a process anywhere.
+# POSIX pid_t is narrower; values in between are left to _pid_alive's
+# OverflowError catch, which this does not make redundant.
 _PID_CEILING = 2 ** 32 - 1
 HEARTBEAT_INTERVAL_SECONDS = 60
 
@@ -561,12 +563,12 @@ def acquire_lock() -> str:
             _steal_reason = "stolen_stale"
             logger.info("stealing stale discovery lock (heartbeat older than the stale window)")
         try:
-            LOCK_PATH.unlink()
-        except FileNotFoundError:
-            # The winner of a concurrent steal removed it: not a broken state dir
-            # (setup_failed would scan lock-less), and nothing stolen to report.
-            # A winner that already re-created the lock can still lose it here.
-            _steal_reason = None
+            # Already gone means the winner of a concurrent steal removed it, not
+            # a broken state dir (setup_failed would scan lock-less). The steal
+            # reason stays, so the one recovered lock is reported once, by
+            # whichever run takes the slot. A winner that already re-created the
+            # lock can still lose it here.
+            LOCK_PATH.unlink(missing_ok=True)
         except OSError as e:
             last_lock_error = str(e)
             last_lock_outcome = "setup_failed"

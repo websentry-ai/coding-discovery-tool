@@ -125,8 +125,11 @@ class TwoRunsStealingTheSameLock(_LockInAThrowawayDir):
                             "the run read another run's steal as a broken state"
                             " dir, and main() would now scan with no lock at all")
         self.assertEqual("acquired", outcome)
-        self.assertEqual("acquired", discovery_cache.last_lock_outcome,
-                         "the loser stole nothing but reported a steal to the backend")
+        # One stale lock was recovered, so exactly one run must report it, and
+        # here that is this one: it holds the slot. Clearing the reason because
+        # another run did the unlink would leave the recovery counted by nobody.
+        self.assertEqual("stolen_stale", discovery_cache.last_lock_outcome,
+                         "the recovered stale lock went unreported to the backend")
 
     def test_the_loser_backs_off_once_the_winner_holds_it(self):
         """The other order: the winner has already stamped a fresh lock by the

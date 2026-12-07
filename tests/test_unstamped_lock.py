@@ -48,7 +48,7 @@ class _LockInAThrowawayDir(unittest.TestCase):
         # then really take the developer's own lock.
         for name, value in (("_HOME_STATE_DIR", Path(self._dir)),
                             ("UNBOUND_DIR", Path(self._dir)),
-                            ("CACHE_PATH", Path(self._dir) / "ai_tools_cache.json"),
+                            ("CACHE_PATH", Path(self._dir) / discovery_cache._CACHE_FILENAME),
                             ("LOCK_PATH", self.lock)):
             patcher = patch.object(discovery_cache, name, value)
             patcher.start()
@@ -118,14 +118,26 @@ class ALockThatCannotBeParsedNeverCrashesTheRun(_LockInAThrowawayDir):
                          "the next run could not take over a corrupt lock")
 
     def test_a_pid_too_large_for_the_platform_is_not_alive(self):
-        """os.kill() raises OverflowError, not OSError, for a number outside
-        pid_t -- so the liveness probe let it through."""
+        """POSIX raises OverflowError from os.kill(); Windows does something
+        worse and truncates to a DWORD, so the same number would ask about an
+        unrelated live process."""
         self._write_lock("4294967296000 2026-01-01T00:00:00Z\n")
 
         self.assertFalse(discovery_cache._lock_is_live(),
                          "a lock naming an impossible PID was treated as held")
         self.assertEqual("acquired", discovery_cache.acquire_lock(),
                          "the next run could not take over that lock")
+
+    def test_an_impossible_pid_never_reaches_the_platform_probe(self):
+        """Where it has to be caught, and the only assertion that means the same
+        on every OS: the truncation that makes this dangerous happens inside the
+        Windows probe, so the number must not get that far."""
+        for probe in ("_pid_alive", "_pid_alive_windows"):
+            with patch.object(discovery_cache, probe,
+                              side_effect=AssertionError(f"{probe} was asked about it")):
+                self.assertIs(False, discovery_cache._owner_alive(2 ** 32),
+                              "an out-of-range PID was handed to the platform probe,"
+                              " where Windows would truncate it onto a live process")
 
 
 class ALockWeCannotReadIsNotUnstamped(_LockInAThrowawayDir):

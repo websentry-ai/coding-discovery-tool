@@ -37,6 +37,8 @@ CACHE_PATH = UNBOUND_DIR / _CACHE_FILENAME
 LOCK_PATH = UNBOUND_DIR / _LOCK_FILENAME
 
 STALE_LOCK_SECONDS = 15 * 60
+# Widest pid_t any platform here uses; past it a number cannot name a process.
+_PID_CEILING = 2 ** 32 - 1
 # How long a lock carrying no PID is still believed. acquire_lock() publishes the
 # file with O_EXCL and stamps the PID as a second step, so a kill in between
 # leaves it empty, and an empty lock has no owner to probe for.
@@ -503,6 +505,12 @@ def _owner_alive(pid: Optional[int]) -> Optional[bool]:
     on BOTH platforms instead of waiting out the full STALE_LOCK_SECONDS window."""
     if pid is None:
         return None
+    if pid <= 0 or pid > _PID_CEILING:
+        # No pid_t is this wide, so it names nothing -- and it must be caught
+        # before the probes: Windows converts it to a DWORD, which silently
+        # truncates, so 4294968530 would go on to ask about live pid 1234 and
+        # the lock would be believed for the whole stale window.
+        return False
     if os.name == "posix":
         return _pid_alive(pid)
     if os.name == "nt":

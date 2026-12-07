@@ -608,10 +608,10 @@ def acquire_lock() -> str:
             else:
                 logger.info("stealing stale discovery lock (heartbeat older than the stale window)")
         try:
-            # Two runs can judge the same lock stale at once. The loser finds it
-            # already gone, and that is the winner's doing, not a broken state
-            # dir: setup_failed would send it on to scan lock-less beside the
-            # winner. Falling through to the O_EXCL create settles it instead.
+            # The loser of two concurrent steals finds it already gone. That is
+            # the winner's doing, not a broken state dir, and setup_failed would
+            # send it on to scan lock-less. Not a full fix: a winner that has
+            # already re-created the lock can still lose it here.
             LOCK_PATH.unlink(missing_ok=True)
         except OSError as e:
             last_lock_error = str(e)
@@ -633,6 +633,7 @@ def acquire_lock() -> str:
     try:
         try:
             os.write(fd, f"{os.getpid()} {_now_iso()}\n".encode("utf-8"))
+            ours = os.fstat(fd).st_ino
         finally:
             os.close(fd)
     except OSError as e:
@@ -646,6 +647,16 @@ def acquire_lock() -> str:
         except OSError:
             pass
         return "setup_failed"
+    # A run paused between the create and the stamp for longer than the unstamped
+    # grace can have been robbed meanwhile, its stamp landing in an unlinked
+    # file. Back off rather than scan beside the run that took it.
+    try:
+        holder = os.stat(LOCK_PATH).st_ino
+    except OSError:
+        holder = None
+    if ours and holder != ours:
+        last_lock_outcome = "contended"
+        return "contended"
     last_lock_outcome = _steal_reason or "acquired"
     return "acquired"
 

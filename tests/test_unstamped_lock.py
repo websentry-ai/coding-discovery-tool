@@ -14,6 +14,7 @@ Seams:
     the throw would outlive the run and take every later one with it.
   - TwoRunsStealingTheSameLock: exactly one comes away holding it, and the
     loser never falls back to scanning lock-less.
+  - ARunPausedBeforeItsStamp: one robbed while suspended notices and backs off.
   - ALockWeCannotReadIsNotUnstamped: a lock whose bytes we cannot see is not a
     lock without an owner, and must keep the long window.
   - AStampedLockIsUnchanged: the same function on the cases that already worked,
@@ -144,9 +145,10 @@ class ALockThatCannotBeParsedNeverCrashesTheRun(_LockInAThrowawayDir):
 
 class TwoRunsStealingTheSameLock(_LockInAThrowawayDir):
     """A grace this short makes it ordinary for two runs to judge one lock
-    abandoned at the same moment. Only one may come away holding it -- and the
-    loser must not mistake the winner's unlink for a broken state dir, because
-    main() answers setup_failed by scanning lock-less alongside the winner."""
+    abandoned at once. The loser must not mistake the winner's unlink for a
+    broken state dir, because main() answers setup_failed by scanning lock-less.
+    Not covered, and not fixed: a winner that has already re-created the lock
+    before the loser's unlink. Closing that needs a kernel-held lock."""
 
     def _the_other_run_steals_it_first(self):
         """Lands the winner's unlink in the one window that matters: after this
@@ -189,6 +191,35 @@ class TwoRunsStealingTheSameLock(_LockInAThrowawayDir):
                          "two runs both came away holding the lock")
 
 
+class ARunPausedBeforeItsStamp(_LockInAThrowawayDir):
+    """The cost of the short grace: a run suspended between the create and the
+    stamp -- laptop sleep, SIGSTOP, a paused VM -- can have its lock judged
+    abandoned and taken. When it wakes, its stamp lands in a file that is no
+    longer the lock, so it must notice and back off."""
+
+    def test_it_backs_off_when_the_lock_was_taken_while_it_slept(self):
+        real_write = os.write
+        mine = str(os.getpid()).encode()
+        robbed = []
+
+        def taken_while_asleep(fd, data):
+            if not robbed and mine in data:
+                robbed.append(True)
+                self.lock.unlink()                       # judged abandoned...
+                self.lock.write_text("999999 2026-01-01T00:00:00Z\n")  # ...and taken
+            return real_write(fd, data)
+
+        with patch.object(discovery_cache.os, "write", taken_while_asleep):
+            outcome = discovery_cache.acquire_lock()
+
+        self.assertTrue(robbed, "the stamp was never written, so nothing was tested")
+        self.assertEqual("contended", outcome,
+                         "a run robbed while paused claimed the lock anyway, and"
+                         " would scan beside the run that took it")
+        self.assertIn("999999", self.lock.read_text(),
+                      "the paused run disturbed the lock that replaced its own")
+
+
 class ALockWeCannotReadIsNotUnstamped(_LockInAThrowawayDir):
     """The grace is for a lock that HAS no owner PID, not for one we are merely
     unable to read. Locks are created 0600, and the state dir deliberately
@@ -212,8 +243,8 @@ class ALockWeCannotReadIsNotUnstamped(_LockInAThrowawayDir):
     @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0,
                      "root reads any mode, so the lock would never look unreadable")
     def test_it_is_still_stealable_once_the_heartbeat_dies(self):
-        """Unreadable only costs it the short grace, not the usual stale path:
-        an owner that stopped heartbeating still loses the lock."""
+        """It stays on the usual stale path rather than the short grace, so it
+        is still recovered once its owner stops heartbeating."""
         self._write_lock(f"{os.getpid()} 2026-01-01T00:00:00Z\n",
                          age_seconds=discovery_cache.STALE_LOCK_SECONDS + 60)
         os.chmod(self.lock, 0)
@@ -270,7 +301,7 @@ class TheRealRunIsNotTurnedAway(unittest.TestCase):
              # A short self-timeout: the lock is decided before any scanning
              # starts, so the run does not have to finish to prove it got in.
              "--api-key", "k", "--domain", "http://127.0.0.1:9", "--timeout", "5"],
-            cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=600,
+            cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=60,
             # The run reports to a closed port, so it walks the whole retry
             # curve. These are the knobs utils exposes for exactly that, and
             # they shorten the sleeps without skipping a single attempt.

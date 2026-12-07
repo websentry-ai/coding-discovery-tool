@@ -37,12 +37,6 @@ CACHE_PATH = UNBOUND_DIR / _CACHE_FILENAME
 LOCK_PATH = UNBOUND_DIR / _LOCK_FILENAME
 
 STALE_LOCK_SECONDS = 15 * 60
-# Widest pid_t any platform here uses; past it a number cannot name a process.
-_PID_CEILING = 2 ** 32 - 1
-# How long a lock carrying no PID is still believed. acquire_lock() publishes the
-# file with O_EXCL and stamps the PID as a second step, so a kill in between
-# leaves it empty, and an empty lock has no owner to probe for.
-UNSTAMPED_LOCK_GRACE_SECONDS = 60
 HEARTBEAT_INTERVAL_SECONDS = 60
 
 # Auto-resume window: a run left "in_progress" (interrupted without a clean
@@ -455,10 +449,6 @@ def _pid_alive(pid: int) -> bool:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    except OverflowError:
-        # Too large for a pid_t, so it names no process -- and it is not an
-        # OSError, so it would otherwise escape into acquire_lock().
-        return False
     except OSError:
         return True
     return True
@@ -505,56 +495,11 @@ def _owner_alive(pid: Optional[int]) -> Optional[bool]:
     on BOTH platforms instead of waiting out the full STALE_LOCK_SECONDS window."""
     if pid is None:
         return None
-    if pid <= 0 or pid > _PID_CEILING:
-        # No pid_t is this wide, so it names nothing -- and it must be caught
-        # before the probes: Windows converts it to a DWORD, which silently
-        # truncates, so 4294968530 would go on to ask about live pid 1234 and
-        # the lock would be believed for the whole stale window.
-        return False
     if os.name == "posix":
         return _pid_alive(pid)
     if os.name == "nt":
         return _pid_alive_windows(pid)
     return None
-
-
-def _lock_pid_is_missing() -> bool:
-    """True only when the lock could be READ and carries no usable PID.
-
-    A lock we merely cannot read is a different thing entirely: on a shared home
-    its 0600 file belongs to another UID, and that owner may well be alive. Only
-    a lock we can see into, and that has nothing in it to probe, is unstamped.
-    """
-    try:
-        with LOCK_PATH.open("r", encoding="utf-8") as f:
-            tokens = f.readline().split()
-    except OSError:
-        return False
-    except ValueError:
-        # Not even text (UnicodeDecodeError is a ValueError), so it holds no PID.
-        # It must not escape: acquire_lock() runs outside main()'s try and before
-        # the unlink, so the throw would leave the bad lock to kill every run
-        # after this one too.
-        return True
-    if not tokens:
-        return True
-    try:
-        int(tokens[0])
-    except ValueError:
-        return True
-    return False
-
-
-def _lock_held_by_another() -> bool:
-    """True only when the lock positively names another process.
-
-    Deliberately one-sided: a lock we cannot read, or that has no PID yet, is
-    not evidence of anyone else, and treating it as such would make a run back
-    off from -- and so abandon -- its own lock. Comparing inodes instead would
-    risk the same on filesystems where stat and fstat report different IDs.
-    """
-    pid = _read_lock_pid()
-    return pid is not None and pid != os.getpid()
 
 
 def _lock_is_live() -> bool:
@@ -565,24 +510,16 @@ def _lock_is_live() -> bool:
     subprocess timeout fires) does not block the next run for the full
     STALE_LOCK_SECONDS window. A live owner still needs a fresh heartbeat to
     count as live, matching the original zombie tolerance and guarding against
-    PID reuse. Falls back to mtime freshness when the platform can't probe
-    process liveness, and to a much shorter grace when the lock carries no PID
-    to probe at all."""
+    PID reuse. Falls back to mtime freshness only when the PID can't be read or
+    the platform can't probe process liveness."""
     try:
         age = time.time() - LOCK_PATH.stat().st_mtime
     except OSError:
         return False
     fresh = age < STALE_LOCK_SECONDS
-    pid = _read_lock_pid()
-    alive = _owner_alive(pid)
+    alive = _owner_alive(_read_lock_pid())
     if alive is not None:
         return alive and fresh
-    if pid is None and _lock_pid_is_missing():
-        # Nothing to probe and never will be, so the full window would cost the
-        # next run 15 minutes on a lock nobody holds. Not zero either: the gap it
-        # comes from is microseconds wide, and stealing an owner mid-create
-        # starts a second concurrent scan.
-        return age < UNSTAMPED_LOCK_GRACE_SECONDS
     return fresh
 
 
@@ -612,18 +549,9 @@ def acquire_lock() -> str:
             logger.info(f"stealing discovery lock from dead PID {_stale_pid} (predecessor killed without cleanup)")
         else:
             _steal_reason = "stolen_stale"
-            # One outcome either way, since the backend's lock_outcome vocabulary
-            # is fixed, but an operator still needs to see which case this was.
-            if _lock_pid_is_missing():
-                logger.info("stealing abandoned discovery lock (no readable owner PID in it)")
-            else:
-                logger.info("stealing stale discovery lock (heartbeat older than the stale window)")
+            logger.info("stealing stale discovery lock (heartbeat older than the stale window)")
         try:
-            # The loser of two concurrent steals finds it already gone. That is
-            # the winner's doing, not a broken state dir, and setup_failed would
-            # send it on to scan lock-less. Not a full fix: a winner that has
-            # already re-created the lock can still lose it here.
-            LOCK_PATH.unlink(missing_ok=True)
+            LOCK_PATH.unlink()
         except OSError as e:
             last_lock_error = str(e)
             last_lock_outcome = "setup_failed"
@@ -651,20 +579,12 @@ def acquire_lock() -> str:
         last_lock_outcome = "setup_failed"
         logger.warning(f"could not write lock: {e}")
         # Remove the lock file we just created so a write failure can't leave a
-        # fresh ghost lock that makes the next run see false contention -- unless
-        # it is no longer ours, which a run paused past the grace can find.
-        if not _lock_held_by_another():
-            try:
-                LOCK_PATH.unlink(missing_ok=True)
-            except OSError:
-                pass
+        # fresh ghost lock that makes the next run see false contention.
+        try:
+            LOCK_PATH.unlink(missing_ok=True)
+        except OSError:
+            pass
         return "setup_failed"
-    # A run paused between the create and the stamp for longer than the unstamped
-    # grace can have been robbed meanwhile, its stamp landing in an unlinked
-    # file. Back off rather than scan beside the run that took it.
-    if _lock_held_by_another():
-        last_lock_outcome = "contended"
-        return "contended"
     last_lock_outcome = _steal_reason or "acquired"
     return "acquired"
 

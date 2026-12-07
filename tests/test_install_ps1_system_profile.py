@@ -39,7 +39,8 @@ class ScannerChildProcessTest(unittest.TestCase):
         install = INSTALL_PS1.read_text(encoding="utf-8")
         switch = install.index("$env:USERPROFILE  = $UserDir")
         system = install.index('if ($CurrentID -eq "NT AUTHORITY\\SYSTEM")')
-        for line in ('(Join-Path $TEMP_DIR ".curlrc")', "$env:CURL_HOME    = $TEMP_DIR"):
+        self.assertIn('foreach ($rc in ".curlrc", "_curlrc")', install)
+        for line in ("(Join-Path $TEMP_DIR $rc)", "$env:CURL_HOME    = $TEMP_DIR"):
             self.assertLess(system, install.index(line))
             self.assertLess(install.index(line), switch)
 

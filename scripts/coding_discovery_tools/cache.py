@@ -37,10 +37,9 @@ CACHE_PATH = UNBOUND_DIR / _CACHE_FILENAME
 LOCK_PATH = UNBOUND_DIR / _LOCK_FILENAME
 
 STALE_LOCK_SECONDS = 15 * 60
-# How long a lock with no PID in it is still believed. acquire_lock() publishes
-# the file with O_EXCL and stamps the PID as a second step, so a kill in between
-# leaves it empty -- and an empty lock has no PID to probe. Its owner is either
-# moments old or gone, so it gets a short grace instead of the full stale window.
+# How long a lock carrying no PID is still believed. acquire_lock() publishes the
+# file with O_EXCL and stamps the PID as a second step, so a kill in between
+# leaves it empty, and an empty lock has no owner to probe for.
 UNSTAMPED_LOCK_GRACE_SECONDS = 60
 HEARTBEAT_INTERVAL_SECONDS = 60
 
@@ -454,6 +453,10 @@ def _pid_alive(pid: int) -> bool:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
+    except OverflowError:
+        # Too large for a pid_t, so it names no process -- and it is not an
+        # OSError, so it would otherwise escape into acquire_lock().
+        return False
     except OSError:
         return True
     return True
@@ -519,6 +522,12 @@ def _lock_pid_is_missing() -> bool:
             tokens = f.readline().split()
     except OSError:
         return False
+    except ValueError:
+        # Not even text (UnicodeDecodeError is a ValueError), so it holds no PID.
+        # It must not escape: acquire_lock() runs outside main()'s try and before
+        # the unlink, so the throw would leave the bad lock to kill every run
+        # after this one too.
+        return True
     if not tokens:
         return True
     try:
@@ -549,12 +558,10 @@ def _lock_is_live() -> bool:
     if alive is not None:
         return alive and fresh
     if pid is None and _lock_pid_is_missing():
-        # Readable and carrying no PID: the owner died before it could stamp
-        # itself, so there is nothing to probe and never will be. Believing it
-        # for the full window would hand the next run a 15-minute wait on a lock
-        # nobody holds. The cost is the reverse case -- an owner stalled over its
-        # own stamp past the grace loses the lock -- which takes a filesystem
-        # wedged mid-write.
+        # Nothing to probe and never will be, so the full window would cost the
+        # next run 15 minutes on a lock nobody holds. Not zero either: the gap it
+        # comes from is microseconds wide, and stealing an owner mid-create
+        # starts a second concurrent scan.
         return age < UNSTAMPED_LOCK_GRACE_SECONDS
     return fresh
 
@@ -585,9 +592,8 @@ def acquire_lock() -> str:
             logger.info(f"stealing discovery lock from dead PID {_stale_pid} (predecessor killed without cleanup)")
         else:
             _steal_reason = "stolen_stale"
-            # Same outcome either way -- the backend's lock_outcome vocabulary is
-            # fixed -- but the two get here for different reasons and an operator
-            # reading the log needs to know which.
+            # One outcome either way, since the backend's lock_outcome vocabulary
+            # is fixed, but an operator still needs to see which case this was.
             if _lock_pid_is_missing():
                 logger.info("stealing abandoned discovery lock (no owner PID in it: "
                             "the previous run died before it could stamp itself)")

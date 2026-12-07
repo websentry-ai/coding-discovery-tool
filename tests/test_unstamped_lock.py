@@ -10,6 +10,8 @@ about the lock's behaviour moved.
 Seams:
   - TheUnstampedLock: discovery_cache directly, with the whole state dir
     relocated into a throwaway one -- the decision under test is one function's.
+  - ALockThatCannotBeParsedNeverCrashesTheRun: reading it must not throw, since
+    the throw would outlive the run and take every later one with it.
   - ALockWeCannotReadIsNotUnstamped: a lock whose bytes we cannot see is not a
     lock without an owner, and must keep the long window.
   - AStampedLockIsUnchanged: the same function on the cases that already worked,
@@ -96,6 +98,34 @@ class TheUnstampedLock(_LockInAThrowawayDir):
                          age_seconds=discovery_cache.UNSTAMPED_LOCK_GRACE_SECONDS + 30)
         self.assertFalse(discovery_cache._lock_is_live(),
                          "a lock with an unreadable PID held the next run off")
+
+
+class ALockThatCannotBeParsedNeverCrashesTheRun(_LockInAThrowawayDir):
+    """Reading the lock happens in acquire_lock(), which runs OUTSIDE main()'s
+    try block and BEFORE the unlink that would clear a bad lock. So a throw in
+    here does not just fail one run: the lock survives it and every later run
+    dies the same way, with no scan and nothing to clean it up."""
+
+    def test_bytes_that_are_not_text_are_treated_as_having_no_owner(self):
+        """UnicodeDecodeError is a ValueError, not an OSError."""
+        self.lock.write_bytes(b"\xff\xfe\x00 not utf-8 at all\n")
+        when = time.time() - (discovery_cache.UNSTAMPED_LOCK_GRACE_SECONDS + 120)
+        os.utime(self.lock, (when, when))
+
+        self.assertFalse(discovery_cache._lock_is_live(),
+                         "a corrupt lock was believed instead of being recovered")
+        self.assertEqual("acquired", discovery_cache.acquire_lock(),
+                         "the next run could not take over a corrupt lock")
+
+    def test_a_pid_too_large_for_the_platform_is_not_alive(self):
+        """os.kill() raises OverflowError, not OSError, for a number outside
+        pid_t -- so the liveness probe let it through."""
+        self._write_lock("4294967296000 2026-01-01T00:00:00Z\n")
+
+        self.assertFalse(discovery_cache._lock_is_live(),
+                         "a lock naming an impossible PID was treated as held")
+        self.assertEqual("acquired", discovery_cache.acquire_lock(),
+                         "the next run could not take over that lock")
 
 
 class ALockWeCannotReadIsNotUnstamped(_LockInAThrowawayDir):

@@ -2,8 +2,13 @@
 import re
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-INSTALL_PS1 = Path(__file__).resolve().parents[1] / "install.ps1"
+from scripts.coding_discovery_tools.windows.claude_code import claude_code
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+INSTALL_PS1 = REPO_ROOT / "install.ps1"
+SCRIPTS = REPO_ROOT / "scripts" / "coding_discovery_tools"
 
 
 class SystemProfileOrderTest(unittest.TestCase):
@@ -20,6 +25,30 @@ class SystemProfileOrderTest(unittest.TestCase):
         self.assertEqual(len(lines), 2)
         for line in lines:
             self.assertIn('@("-s", "-m", ', line)
+
+
+class ScannerChildProcessTest(unittest.TestCase):
+    """The scan inherits the user's profile env, so its children must not read that profile's config."""
+
+    def _argv_literals(self, program):
+        for path in SCRIPTS.rglob("*.py"):
+            for match in re.finditer(rf'\[\s*"{program}",\s*"([^"]+)"', path.read_text(encoding="utf-8")):
+                yield path.name, match.group(1)
+
+    def test_every_curl_skips_curlrc(self):
+        for name, first in self._argv_literals("curl"):
+            self.assertEqual(first, "-q", f"curl in {name} must pass -q first")
+
+    def test_every_powershell_skips_the_profile(self):
+        for name, first in self._argv_literals("powershell"):
+            self.assertEqual(first, "-NoProfile", f"powershell in {name} must pass -NoProfile")
+
+    def test_npx_never_runs_as_system(self):
+        with patch("scripts.coding_discovery_tools.windows_extraction_helpers._running_as_local_system",
+                   return_value=True), \
+             patch.object(claude_code, "run_command", return_value=None) as run:
+            self.assertIsNone(claude_code.WindowsClaudeDetector().get_version())
+        self.assertNotIn("npx", [call.args[0][0] for call in run.call_args_list])
 
 
 if __name__ == "__main__":

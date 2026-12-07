@@ -176,7 +176,7 @@ def fetch_unresolved_uuids(domain, api_key, max_time=LIST_MAX_TIME,
     """GET the opaque list of UUIDs the backend still needs resolved."""
     url = f"{_normalize_url(domain)}{LIST_PATH}"
     http_code, body = _run_curl(
-        ["curl", "-s", "--config", "-", "--max-time", str(max_time),
+        ["curl", "-q", "-s", "--config", "-", "--max-time", str(max_time),
          "-w", "\n%{http_code}", url],
         _auth_header(api_key), timeout=max_time + kill_grace,
     )
@@ -206,7 +206,7 @@ def report_connector(domain, api_key, connector_uuid, name, tools,
         + f'data = "{_curl_config_quote(payload)}"\n'
     )
     return _run_curl(
-        ["curl", "-s", "-X", "POST", "--config", "-", "--max-time", str(max_time),
+        ["curl", "-q", "-s", "-X", "POST", "--config", "-", "--max-time", str(max_time),
          "-w", "\n%{http_code}", endpoint],
         curl_config, timeout=max_time + kill_grace,
     )

@@ -1454,7 +1454,7 @@ def resolve_windows_shortcut(shortcut_path: Path) -> Optional[Path]:
             f'$shortcut = $shell.CreateShortcut({repr(str(shortcut_path))}); '
             f'$shortcut.TargetPath'
         )
-        output = run_command(["powershell", "-Command", ps_command], VERSION_TIMEOUT)
+        output = run_command(["powershell", "-NoProfile", "-Command", ps_command], VERSION_TIMEOUT)
         if output and Path(output).exists():
             return Path(output)
     except Exception:
@@ -1774,7 +1774,7 @@ def send_report_to_backend(backend_url: str, api_key: str, report: Dict, app_nam
                 _sending(True)
                 result = subprocess.run(
                     [
-                        "curl", "-s",
+                        "curl", "-q", "-s",
                         "-X", "POST",
                         "-H", f"Authorization: Bearer {api_key}",
                         "-H", "Content-Type: application/json",
@@ -3690,7 +3690,7 @@ def _post_sentry_event(dsn: Dict[str, str], payload_path: str, timeout: int) -> 
     sentry_auth = f"Sentry sentry_version=7, sentry_key={dsn['key']}, sentry_client=ai-tools-discovery/1.0.0"
     result = subprocess.run(
         [
-            "curl", "-s", "-o", "/dev/null",
+            "curl", "-q", "-s", "-o", "/dev/null",
             "-w", "%{http_code}",
             "-X", "POST",
             "-H", "Content-Type: application/json",
@@ -3964,7 +3964,7 @@ def send_discovery_metrics(
                 return False
         result = subprocess.run(
             [
-                "curl", "-s",
+                "curl", "-q", "-s",
                 "-X", "POST",
                 "-H", f"Authorization: Bearer {api_key}",
                 "-H", "Content-Type: application/json",

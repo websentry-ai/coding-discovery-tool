@@ -197,7 +197,7 @@ class WindowsAntigravityDetector(BaseToolDetector):
     def _get_version_via_powershell(self, exe_path: Path) -> Optional[str]:
         """Get file version using PowerShell."""
         ps_command = f'(Get-Item {repr(str(exe_path))}).VersionInfo.FileVersion'
-        return run_command(["powershell", "-Command", ps_command], COMMAND_TIMEOUT)
+        return run_command(["powershell", "-NoProfile", "-Command", ps_command], COMMAND_TIMEOUT)
 
     def _get_version_via_wmic(self, exe_path: Path) -> Optional[str]:
         """Get file version using wmic."""

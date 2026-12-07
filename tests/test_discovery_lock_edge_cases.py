@@ -1,0 +1,139 @@
+"""The single-flight lock must survive a corrupt PID and a contested steal.
+
+Both failures end the same way: acquire_lock() runs outside main()'s try block
+and before the unlink that would clear a bad lock, so a lock it cannot handle is
+not one run's problem but every later run's.
+
+Seams:
+  - AnImpossiblePidIsNotAnOwner: a lock naming a number no process can have is
+    treated as having no live owner, on both platforms, without throwing.
+  - TwoRunsStealingTheSameLock: the run that loses a steal race backs off
+    instead of falling back to a lock-less scan beside the winner.
+"""
+
+import os
+import shutil
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import scripts.coding_discovery_tools.cache as discovery_cache  # noqa: E402
+
+
+class _LockInAThrowawayDir(unittest.TestCase):
+
+    def setUp(self):
+        self._dir = tempfile.mkdtemp(prefix="lock-edge-")
+        self.addCleanup(shutil.rmtree, self._dir, ignore_errors=True)
+        self.lock = Path(self._dir) / "discovery.lock"
+        # All four, not just LOCK_PATH: acquire_lock() calls _ensure_state_dir(),
+        # which re-resolves the others from _HOME_STATE_DIR and would otherwise
+        # drag the test back onto the real state dir mid-call -- and then really
+        # take the developer's own lock.
+        for name, value in (("_HOME_STATE_DIR", Path(self._dir)),
+                            ("UNBOUND_DIR", Path(self._dir)),
+                            ("CACHE_PATH", Path(self._dir) / discovery_cache._CACHE_FILENAME),
+                            ("LOCK_PATH", self.lock)):
+            patcher = patch.object(discovery_cache, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _write_lock(self, body, age_seconds=0):
+        self.lock.write_text(body)
+        if age_seconds:
+            when = time.time() - age_seconds
+            os.utime(self.lock, (when, when))
+
+
+class AnImpossiblePidIsNotAnOwner(_LockInAThrowawayDir):
+
+    def test_one_past_32_bits_is_not_alive(self):
+        """POSIX raises OverflowError from os.kill(); Windows truncates it to a
+        DWORD, so the same number would ask about an unrelated live process."""
+        self._write_lock("4294967296000 2026-01-01T00:00:00Z\n")
+        self.assertFalse(discovery_cache._lock_is_live(),
+                         "a lock naming an impossible PID was treated as held")
+        self.assertEqual("acquired", discovery_cache.acquire_lock(),
+                         "the next run could not take over that lock")
+
+    @unittest.skipIf(os.name == "nt", "os.kill is the POSIX probe")
+    def test_one_within_32_bits_but_past_pid_t_is_not_alive(self):
+        """POSIX pid_t is a signed 32-bit int, so the 32-bit ceiling alone does
+        not cover it: this number gets through to os.kill(), which raises."""
+        self._write_lock("2147483653 2026-01-01T00:00:00Z\n")
+        self.assertFalse(discovery_cache._lock_is_live(),
+                         "a PID past pid_t was treated as held")
+        self.assertEqual("acquired", discovery_cache.acquire_lock(),
+                         "the next run could not take over that lock")
+
+    def test_it_never_reaches_the_platform_probe(self):
+        """The only assertion that means the same on every OS: the truncation
+        that makes this dangerous happens inside the Windows probe, so the
+        number must not get that far."""
+        for probe in ("_pid_alive", "_pid_alive_windows"):
+            with patch.object(discovery_cache, probe,
+                              side_effect=AssertionError(f"{probe} was asked about it")):
+                self.assertIs(False, discovery_cache._owner_alive(2 ** 32),
+                              "an out-of-range PID was handed to the platform probe,"
+                              " where Windows would truncate it onto a live process")
+
+
+class TwoRunsStealingTheSameLock(_LockInAThrowawayDir):
+    """Two runs can judge one stale lock abandoned at once -- two hooks firing
+    together after a long idle is enough. The loser must not mistake the
+    winner's unlink for a broken state dir, because main() answers setup_failed
+    by scanning lock-less. Not covered, and not fixed: a winner that has already
+    re-created the lock before the loser's unlink, which needs a kernel-held
+    lock to close."""
+
+    def _stale(self):
+        self._write_lock("", age_seconds=discovery_cache.STALE_LOCK_SECONDS + 60)
+
+    def _the_other_run_steals_it_first(self):
+        """Lands the winner's unlink in the one window that matters: after this
+        run has decided to steal, before its own unlink. acquire_lock() re-checks
+        that the lock exists once it has judged it stale, so removing it any
+        earlier skips the steal path and tests nothing. The "stealing" log line
+        is emitted exactly in that window."""
+        real_info = discovery_cache.logger.info
+
+        def winner_unlinks_now(msg, *a, **k):
+            if str(msg).startswith("stealing") and self.lock.exists():
+                self.lock.unlink()
+            return real_info(msg, *a, **k)
+        return patch.object(discovery_cache.logger, "info", winner_unlinks_now)
+
+    def test_the_loser_does_not_fall_back_to_a_lock_less_scan(self):
+        self._stale()
+        with self._the_other_run_steals_it_first():
+            outcome = discovery_cache.acquire_lock()
+        self.assertNotEqual("setup_failed", outcome,
+                            "the run read another run's steal as a broken state"
+                            " dir, and main() would now scan with no lock at all")
+        self.assertEqual("acquired", outcome)
+
+    def test_the_loser_backs_off_once_the_winner_holds_it(self):
+        """The other order: the winner has already stamped a fresh lock by the
+        time the loser gets to create its own, so O_EXCL settles it."""
+        self._stale()
+        real_open = os.open
+
+        def winner_creates_first(path, flags, *a, **k):
+            if str(path) == str(self.lock) and flags & os.O_EXCL and not self.lock.exists():
+                self.lock.write_text(f"{os.getpid()} 2026-01-01T00:00:00Z\n")
+            return real_open(path, flags, *a, **k)
+
+        with self._the_other_run_steals_it_first(), \
+                patch.object(discovery_cache.os, "open", winner_creates_first):
+            outcome = discovery_cache.acquire_lock()
+        self.assertEqual("contended", outcome,
+                         "two runs both came away holding the lock")
+
+
+if __name__ == "__main__":
+    unittest.main()

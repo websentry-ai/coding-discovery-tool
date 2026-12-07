@@ -37,6 +37,8 @@ CACHE_PATH = UNBOUND_DIR / _CACHE_FILENAME
 LOCK_PATH = UNBOUND_DIR / _LOCK_FILENAME
 
 STALE_LOCK_SECONDS = 15 * 60
+# Widest pid_t any platform here uses; past it a number cannot name a process.
+_PID_CEILING = 2 ** 32 - 1
 HEARTBEAT_INTERVAL_SECONDS = 60
 
 # Auto-resume window: a run left "in_progress" (interrupted without a clean
@@ -449,6 +451,11 @@ def _pid_alive(pid: int) -> bool:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
+    except OverflowError:
+        # Past this platform's pid_t, so no process. Not an OSError, so it would
+        # otherwise escape acquire_lock(), which runs outside main()'s try and
+        # before the unlink -- leaving the lock to crash every later run too.
+        return False
     except OSError:
         return True
     return True
@@ -495,6 +502,11 @@ def _owner_alive(pid: Optional[int]) -> Optional[bool]:
     on BOTH platforms instead of waiting out the full STALE_LOCK_SECONDS window."""
     if pid is None:
         return None
+    if pid <= 0 or pid > _PID_CEILING:
+        # Names no process, and must be caught before the probes: Windows passes
+        # it as a DWORD, which truncates silently, so 4294968530 would ask about
+        # live pid 1234 and the lock would be believed for the whole window.
+        return False
     if os.name == "posix":
         return _pid_alive(pid)
     if os.name == "nt":
@@ -551,7 +563,11 @@ def acquire_lock() -> str:
             _steal_reason = "stolen_stale"
             logger.info("stealing stale discovery lock (heartbeat older than the stale window)")
         try:
-            LOCK_PATH.unlink()
+            # The loser of two concurrent steals finds it already gone. That is
+            # the winner's doing, not a broken state dir, and setup_failed would
+            # send it on to scan lock-less. Not a full fix: a winner that has
+            # already re-created the lock can still lose it here.
+            LOCK_PATH.unlink(missing_ok=True)
         except OSError as e:
             last_lock_error = str(e)
             last_lock_outcome = "setup_failed"

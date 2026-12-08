@@ -1255,5 +1255,28 @@ class TestSignedOutUserIsNotADetectionFailure(unittest.TestCase):
         self.assertTrue(plan_failure_is_actionable(diagnostics))
 
 
+    def test_token_sign_in_has_no_plan_to_find(self):
+        from scripts.coding_discovery_tools.utils import plan_failure_is_actionable, plan_skip_reason
+        token = json.dumps({"loggedIn": True, "authMethod": "oauth_token", "apiKeySource": "ANTHROPIC_API_KEY"})
+        plan, diagnostics, _ = self._detect(
+            self._result(**self._NO_KEYCHAIN_ITEM),
+            self._result(stdout=token),
+        )
+        self.assertIsNone(plan)
+        self.assertEqual(plan_skip_reason(diagnostics), "no_subscription_sign_in")
+        self.assertFalse(plan_failure_is_actionable(diagnostics))
+
+    def test_older_cli_saying_not_logged_in_on_stderr_is_signed_out(self):
+        from scripts.coding_discovery_tools.utils import plan_failure_is_actionable, plan_skip_reason
+        plan, diagnostics, _ = self._detect(
+            self._result(**self._NO_KEYCHAIN_ITEM),
+            self._result(returncode=1, stderr="Not logged in. Run claude to sign in.\n"),
+            self._result(returncode=1, stderr="Not logged in. Run claude to sign in.\n"),
+        )
+        self.assertIsNone(plan)
+        self.assertEqual(plan_skip_reason(diagnostics), "signed_out")
+        self.assertFalse(plan_failure_is_actionable(diagnostics))
+
+
 if __name__ == "__main__":
     unittest.main()

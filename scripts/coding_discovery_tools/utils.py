@@ -2236,12 +2236,25 @@ def _record_auth_state(parsed: dict, error_info: dict) -> None:
         error_info["api_provider"] = provider
 
 
-def plan_failure_is_actionable(diagnostics: List[Dict]) -> bool:
-    """Whether a missing Claude Code plan is a detection failure, not a user the CLI reports as signed out."""
+def plan_skip_reason(diagnostics: List[Dict]) -> Optional[str]:
+    """Why a missing Claude Code plan is expected (signed out, or not a subscription sign-in), None when it is a failure."""
     data = [d.get("data") or {} for d in diagnostics]
-    if any(d.get("logged_in") is False for d in data):
-        return False
-    return any(d.get("ok") is True or d.get("gate_refused") for d in data)
+    if any(d.get("logged_in") is False or d.get("stderr_code") == "not_logged_in" for d in data):
+        return "signed_out"
+    answered = [d for d in data if d.get("ok") is True]
+    if answered:
+        last = answered[-1]
+        if last.get("auth_method") == "claude.ai" and not last.get("key_source"):
+            return None
+        return "no_subscription_sign_in"
+    if not any(d.get("gate_refused") for d in data):
+        return "cli_did_not_answer"
+    return None
+
+
+def plan_failure_is_actionable(diagnostics: List[Dict]) -> bool:
+    """Whether a missing Claude Code plan is a detection failure worth an alert."""
+    return plan_skip_reason(diagnostics) is None
 
 
 def _run_auth_status(

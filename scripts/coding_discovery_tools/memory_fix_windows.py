@@ -36,6 +36,7 @@ _DACL_AUTO_INHERIT_REQ, _SACL_AUTO_INHERIT_REQ, _DACL_AUTO_INHERITED, _SACL_AUTO
 # Local and domain accounts only; Entra ID accounts (S-1-12-1-) are not yet tested.
 _USER_ACCOUNT = re.compile(r"S-1-5-21-")
 _TEMP_PROFILE = re.compile(r"temp(\..*)?", re.IGNORECASE)
+_NOT_OWNER = "not_owner"
 _PRIVILEGES = ("SeRestorePrivilege", "SeSecurityPrivilege")
 _TOKEN_ADJUST_PRIVILEGES, _TOKEN_QUERY, _PRIVILEGE_ENABLED = 0x20, 0x8, 0x2
 _ERROR_NOT_ALL_ASSIGNED = 1300
@@ -403,9 +404,9 @@ def _keep_security(folder: int, name: str, temp: int, as_user: bool) -> None:
         owner_sid = _sid_text(owner.value)
         if owner_sid in ("",) + _PRIVILEGED_OWNERS:
             raise _Failed("refused")
-        # A user run keeps a file only when it is the owner, as the macOS helper does.
+        # A user run keeps a file only when it is the owner; a SYSTEM run may still fix it.
         if as_user and owner_sid != _token_user_sid():
-            raise _Failed("refused")
+            raise _Failed(_NOT_OWNER)
         if as_user:
             kept = _kept_as_user(descriptor.value, temp)
         # The kernel call, not SetSecurityInfo: it sets the descriptor as given, with no inheritance pass.
@@ -562,14 +563,14 @@ def _fix(file_path: str, memory_root: str, sha256: str, spans: List, handles: Li
         raise _Failed("changed")
 
 
-def fix_file(file_path: str, memory_root: str, sha256: str, spans: List, as_user: bool = False) -> Dict:
-    """The outcome of removing spans from the file, which must still hash to sha256; the macOS helper's answers."""
+def fix_file(file_path: str, memory_root: str, sha256: str, spans: List, as_user: bool = False) -> Optional[Dict]:
+    """The outcome of removing spans from the file, which must still hash to sha256; None when a SYSTEM run should."""
     handles: List[int] = []
     try:
         _fix(file_path, memory_root, sha256, spans, handles, as_user)
         return {"outcome": "fixed"}
     except _Failed as failed:
-        return {"outcome": "failed", "reason": failed.reason}
+        return None if failed.reason == _NOT_OWNER else {"outcome": "failed", "reason": failed.reason}
     finally:
         for handle in reversed(handles):
             _close(handle)

@@ -528,14 +528,14 @@ class WindowsUserRunFix(_Folder):
 
         self.assert_fixed_and_unchanged(path, text, 0x1 | 0x2 | 0x4 | 0x10)
 
-    def test_a_file_another_account_owns_is_refused(self):
+    def test_a_file_another_account_owns_is_left_for_a_system_run(self):
         text = "t " + SECRET
         path = self.write("m.md", text.encode())
 
         with patch.object(windows_fix, "_token_user_sid", return_value="S-1-5-21-1-2-3-1001"):
             answer = self.fix(path, text.encode(), [_span(text, SECRET)])
 
-        self.assertEqual(answer, {"outcome": "failed", "reason": "refused"})
+        self.assertIsNone(answer)
         self.assertEqual(path.read_bytes(), text.encode())
         self.assert_only("m.md")
 

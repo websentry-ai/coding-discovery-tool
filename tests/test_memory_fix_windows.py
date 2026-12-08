@@ -57,6 +57,42 @@ def _security(path: Path) -> tuple:
     return owner, re.findall(r"\([^)]*\)", permissions)
 
 
+def _sddl(path: Path, information: int = 0x1 | 0x2 | 0x4) -> str:
+    """The file's security in SDDL, with the control flags, read by name."""
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    descriptor, text = ctypes.c_void_p(), wintypes.LPWSTR()
+    error = advapi32.GetNamedSecurityInfoW(str(path), 1, information, None, None, None, None,
+                                           ctypes.byref(descriptor))
+    if error or not advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            descriptor, 1, information, ctypes.byref(text), None):
+        raise ctypes.WinError(error or ctypes.get_last_error())
+    return text.value
+
+
+def _owner(path: Path) -> str:
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    owner, descriptor = ctypes.c_void_p(), ctypes.c_void_p()
+    error = advapi32.GetNamedSecurityInfoW(str(path), 1, 0x1, ctypes.byref(owner), None, None, None,
+                                           ctypes.byref(descriptor))
+    if error:
+        raise ctypes.WinError(error)
+    return windows_fix._sid_text(owner.value)
+
+
+def _own(path: Path) -> None:
+    """Makes this process's account the file's owner, as a user run's own file is."""
+    subprocess.run(["icacls", str(path), "/setowner", "*" + windows_fix._token_user_sid()], capture_output=True,
+                   check=True)
+    assert _owner(path) == windows_fix._token_user_sid(), _owner(path)
+
+
+def _usable_by_this_user(folder: Path) -> None:
+    """A user run's folder: SYSTEM is never one, and mkdtemp's owner-rights-only DACL would lock the user out."""
+    if windows_fix._token_user_sid() in windows_fix._PRIVILEGED_OWNERS:
+        raise unittest.SkipTest("a user run never runs as SYSTEM")
+    subprocess.run(["icacls", str(folder), "/reset", "/T"], capture_output=True, check=True)
+
+
 def _set_group(path: Path, sid_text: str) -> None:
     advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
     sid = ctypes.c_void_p()
@@ -101,8 +137,14 @@ def _hold(path: Path, access: int, share: int):
 
 class _Folder(unittest.TestCase):
     """A memory folder on a local drive, under a real path with no link in it."""
+    as_user, needs_privileges = False, True
 
     def setUp(self):
+        if self.needs_privileges and not windows_fix.available():
+            # CI runs elevated, so a skip there would hide every SYSTEM-path test.
+            if os.environ.get("CI"):
+                self.fail("the SYSTEM path needs SeRestorePrivilege and SeSecurityPrivilege")
+            self.skipTest("the SYSTEM path needs SeRestorePrivilege and SeSecurityPrivilege")
         self.base = Path(os.path.realpath(tempfile.mkdtemp(prefix="memory-fix-")))
         self.addCleanup(shutil.rmtree, self.base, ignore_errors=True)
         self.root = self.base / "memory"
@@ -115,7 +157,7 @@ class _Folder(unittest.TestCase):
         return path
 
     def fix(self, path: Path, data: bytes, spans: list, sha: str = None) -> dict:
-        return windows_fix.fix_file(str(path), str(self.root), sha or _sha(data), spans)
+        return windows_fix.fix_file(str(path), str(self.root), sha or _sha(data), spans, as_user=self.as_user)
 
     def assert_only(self, *names: str):
         self.assertEqual(sorted(os.listdir(self.root)), sorted(names))
@@ -169,6 +211,13 @@ class WindowsFixEditsTheFile(_Folder):
         self.assertEqual(_security(path), before)
         self.assertEqual(before[0], "O:BUG:BU")
         self.assertIn("(A;;FR;;;BU)", before[1])
+
+    def test_the_system_path_sets_the_permissions_without_comparing_them(self):
+        text = "t " + SECRET
+        path = self.write("m.md", text.encode())
+
+        with patch.object(windows_fix, "_same_dacl", side_effect=AssertionError("a user-run step")):
+            self.assertEqual(self.fix(path, text.encode(), [_span(text, SECRET)]), {"outcome": "fixed"})
 
     def test_audit_entries_are_kept(self):
         text = "t " + SECRET
@@ -426,9 +475,97 @@ class WindowsFixRefusesAndLeavesTheFileAlone(_Folder):
             self.assert_failed(windows_fix.fix_file(file_path, root, _sha(text), [[0, 1]]), "refused")
 
 
+class WindowsUserRunFix(_Folder):
+    """A user run's fix: no privileges, no audit entries, and only a file the run's own account owns."""
+    as_user, needs_privileges = True, False
+
+    def setUp(self):
+        super().setUp()
+        _usable_by_this_user(self.base)
+
+    def write(self, name: str, data: bytes) -> Path:
+        path = super().write(name, data)
+        _own(path)
+        return path
+
+    def assert_fixed_and_unchanged(self, path: Path, text: str, information: int = 0x1 | 0x2 | 0x4):
+        before = _sddl(path, information)
+
+        self.assertEqual(self.fix(path, text.encode(), [_span(text, SECRET)]), {"outcome": "fixed"})
+
+        self.assertEqual(path.read_text(), text.replace(SECRET, MARKER))
+        self.assertEqual(_sddl(path, information), before)
+        self.assert_only(path.name)
+
+    def test_an_inherited_dacl_is_kept_inherited(self):
+        text = "t " + SECRET
+        path = self.write("m.md", text.encode())
+        self.assertIn("ID;", _sddl(path))
+
+        self.assert_fixed_and_unchanged(path, text)
+
+    def test_a_protected_dacl_is_kept(self):
+        text = "t " + SECRET
+        path = self.write("m.md", text.encode())
+        subprocess.run(["icacls", str(path), "/inheritance:d"], capture_output=True, check=True)
+        self.assertIn("D:P", _sddl(path))
+
+        self.assert_fixed_and_unchanged(path, text)
+
+    def test_a_group_set_to_another_sid_is_kept(self):
+        text = "t " + SECRET
+        path = self.write("m.md", text.encode())
+        _set_group(path, USERS_SID)
+        self.assertIn("G:BU", _sddl(path))
+
+        self.assert_fixed_and_unchanged(path, text)
+
+    def test_a_low_integrity_label_is_kept(self):
+        text = "t " + SECRET
+        path = self.write("m.md", text.encode())
+        subprocess.run(["icacls", str(path), "/setintegritylevel", "low"], capture_output=True, check=True)
+        self.assertIn("(ML;;NW;;;LW)", _sddl(path, 0x10))
+
+        self.assert_fixed_and_unchanged(path, text, 0x1 | 0x2 | 0x4 | 0x10)
+
+    def test_a_file_another_account_owns_is_refused(self):
+        text = "t " + SECRET
+        path = self.write("m.md", text.encode())
+
+        with patch.object(windows_fix, "_token_user_sid", return_value="S-1-5-21-1-2-3-1001"):
+            answer = self.fix(path, text.encode(), [_span(text, SECRET)])
+
+        self.assertEqual(answer, {"outcome": "failed", "reason": "refused"})
+        self.assertEqual(path.read_bytes(), text.encode())
+        self.assert_only("m.md")
+
+    def test_the_fix_needs_no_privilege(self):
+        text = "t " + SECRET
+        path = self.write("m.md", text.encode())
+
+        with patch.object(windows_fix, "_privileges", side_effect=AssertionError("a user run has no privileges")):
+            self.assertEqual(self.fix(path, text.encode(), [_span(text, SECRET)]), {"outcome": "fixed"})
+
+    def test_no_handle_asks_for_audit_entries(self):
+        text = "t " + SECRET
+        path = self.write("m.md", text.encode())
+        open_handle, access_masks = windows_fix._open, []
+
+        def record(root, name, access, *rest):
+            access_masks.append(access)
+            return open_handle(root, name, access, *rest)
+
+        with patch.object(windows_fix, "_open", side_effect=record):
+            self.assertEqual(self.fix(path, text.encode(), [_span(text, SECRET)]), {"outcome": "fixed"})
+
+        self.assertGreaterEqual(len(access_masks), 4)
+        self.assertEqual([mask for mask in access_masks if mask & windows_fix._ACCESS_SYSTEM_SECURITY], [])
+
+
 class WindowsGateAndFiles(unittest.TestCase):
 
-    def test_a_system_run_that_can_keep_owners_supports_fixes(self):
+    @patch.object(memory_fix, "_user_run", return_value=False)
+    def test_a_system_run_that_can_keep_owners_supports_fixes(self, _run_mode):
         with patch("scripts.coding_discovery_tools.windows_extraction_helpers._running_as_local_system",
                    return_value=True), patch.object(windows_fix, "available", return_value=True):
             self.assertTrue(memory_fix.supports_fixes([]))
@@ -442,7 +579,8 @@ class WindowsGateAndFiles(unittest.TestCase):
     def test_a_file_with_no_home_user_gets_no_answer(self):
         self.assertIsNone(memory_fix._outcome({"home_user": ""}, [[0, 1]], False))
 
-    def test_user_scope_files_under_the_claude_folder_are_held_whatever_the_case(self):
+    @patch.object(memory_fix, "_user_run", return_value=False)
+    def test_user_scope_files_under_the_claude_folder_are_held_whatever_the_case(self, _run_mode):
         home = Path("C:\\Users\\Ann")
         auto = "c:\\users\\ann\\.CLAUDE\\projects\\-w\\memory"
         memories = {"folders": [
@@ -454,9 +592,71 @@ class WindowsGateAndFiles(unittest.TestCase):
         self.assertEqual(memory_fix.held_files("Ann", home, memories), [
             {"home_user": "Ann", "home": str(home), "file_path": auto + "\\MEMORY.md", "memory_root": auto}])
 
+    def test_only_a_user_account_with_its_own_profile_is_a_user_run(self):
+        self.addCleanup(windows_fix.is_user_run.cache_clear)
+        for sid, profile, expected in (("S-1-5-21-1-2-3-1001", "c:\\users\\ann", True),
+                                       ("S-1-5-21-1-2-3-1001", "", False), ("S-1-5-18", "c:\\windows", False),
+                                       ("S-1-5-19", "c:\\users\\ls", False), ("S-1-5-20", "c:\\users\\ns", False),
+                                       ("S-1-5-80-1-2-3-4-5", "c:\\users\\svc", False),
+                                       ("S-1-5-82-1-2-3-4-5", "c:\\users\\pool", False),
+                                       ("S-1-12-1-1-2-3-4", "c:\\users\\entra", False), ("", "c:\\users\\ann", False)):
+            windows_fix.is_user_run.cache_clear()
+            with patch.object(windows_fix, "_token_user_sid", return_value=sid), \
+                    patch.object(windows_fix, "_own_profile", return_value=profile):
+                self.assertEqual(windows_fix.is_user_run(), expected, sid)
+
+    def test_a_service_account_does_not_support_fixes(self):
+        self.addCleanup(windows_fix.is_user_run.cache_clear)
+        for sid in ("S-1-5-19", "S-1-5-20", "S-1-5-80-1-2-3-4-5", "S-1-12-1-1-2-3-4"):
+            windows_fix.is_user_run.cache_clear()
+            with patch("scripts.coding_discovery_tools.windows_extraction_helpers._running_as_local_system",
+                       return_value=False), patch.object(windows_fix, "_token_user_sid", return_value=sid), \
+                    patch.object(windows_fix, "_own_profile", return_value="c:\\users\\svc"), \
+                    patch.object(memory_fix, "windows_home_for_user", side_effect=lambda user: Path("C:\\Users", user)):
+                self.assertFalse(memory_fix.supports_fixes(["svc"]), sid)
+
+    def test_a_user_run_supports_fixes_only_when_its_profile_is_a_scanned_home(self):
+        with patch.object(memory_fix, "_user_run", return_value=True), \
+                patch.object(windows_fix, "_own_profile", return_value="c:\\users\\ann"), \
+                patch.object(memory_fix, "windows_home_for_user", side_effect=lambda user: Path("C:\\Users", user)):
+            self.assertFalse(memory_fix.supports_fixes(["Bob"]))
+            self.assertFalse(memory_fix.supports_fixes([]))
+            self.assertTrue(memory_fix.supports_fixes(["Bob", "Ann"]))
+
+    def test_the_own_home_matches_whatever_the_case_or_trailing_slash(self):
+        with patch.object(windows_fix, "_own_profile", return_value="c:\\users\\ann"):
+            for home in ("C:\\Users\\Ann", "C:\\Users\\Ann\\", "c:/users/ANN"):
+                self.assertTrue(windows_fix.is_own_profile(home), home)
+            for home in ("C:\\Users\\Ann2", "\\\\?\\C:\\Users\\Ann", "D:\\Users\\Ann", "", None):
+                self.assertFalse(windows_fix.is_own_profile(home), home)
+        with patch.object(windows_fix, "_own_profile", return_value=""):
+            self.assertFalse(windows_fix.is_own_profile("C:\\Users\\Ann"))
+
+    def test_a_temporary_linked_or_non_local_profile_is_no_profile(self):
+        base = Path(os.path.realpath(tempfile.mkdtemp(prefix="memory-fix-")))
+        self.addCleanup(shutil.rmtree, base, ignore_errors=True)
+        self.addCleanup(windows_fix._own_profile.cache_clear)
+        (base / "ann").mkdir()
+        (base / "TEMP.CORP.000").mkdir()
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(base / "linked"), str(base / "ann")], capture_output=True,
+                       check=True)
+        for profile, expected in ((str(base / "ann") + "\\", windows_fix._compared(str(base / "ann"))),
+                                  (str(base / "linked"), ""), (str(base / "TEMP.CORP.000"), ""),
+                                  ("\\\\?\\" + str(base / "ann"), ""), ("\\\\server\\share\\ann", ""),
+                                  (str(base / "gone"), ""), ("", "")):
+            windows_fix._own_profile.cache_clear()
+            with patch.object(windows_fix, "_profile_directory", return_value=profile):
+                self.assertEqual(windows_fix._own_profile(), expected, profile)
+
+    def test_this_account_has_its_own_profile(self):
+        self.addCleanup(windows_fix._own_profile.cache_clear)
+        windows_fix._own_profile.cache_clear()
+        self.assertEqual(windows_fix._own_profile(), windows_fix._compared(os.path.realpath(os.environ["USERPROFILE"])))
+
 
 class WindowsPollAppliesTheFix(_Folder):
     """The poll asks a localhost backend over real curl and makes the fix in this process."""
+    needs_privileges = False
 
     def setUp(self):
         super().setUp()
@@ -483,7 +683,12 @@ class WindowsPollAppliesTheFix(_Folder):
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
 
-    def test_a_ready_fix_is_made_without_a_helper_and_its_result_posted(self):
+    @patch.object(memory_fix, "_user_run", return_value=False)
+    def test_a_ready_fix_is_made_without_a_helper_and_its_result_posted(self, _run_mode):
+        if not windows_fix.available():
+            if os.environ.get("CI"):
+                self.fail("the SYSTEM path needs SeRestorePrivilege and SeSecurityPrivilege")
+            self.skipTest("the SYSTEM path needs SeRestorePrivilege and SeSecurityPrivilege")
         text = "t " + SECRET
         path = self.write("m.md", text.encode())
         held = {"home_user": "ann", "home": str(self.base), "file_path": str(path), "memory_root": str(self.root)}
@@ -498,3 +703,43 @@ class WindowsPollAppliesTheFix(_Folder):
         self.assertEqual(path.read_text(), "t " + MARKER)
         self.assertEqual([body for route, body in self.posts if route == memory_fix.RESULTS_PATH], [
             {"device_discovery_id": "dev-1", "results": [{"id": 7, "outcome": "fixed", "token": "T"}]}])
+
+    def test_a_user_run_fixes_its_own_file_and_logs_its_mode(self):
+        _usable_by_this_user(self.base)
+        text = "t " + SECRET
+        path = self.write("m.md", text.encode())
+        _own(path)
+        held = {"home_user": "ann", "home": str(self.base), "file_path": str(path), "memory_root": str(self.root)}
+        self.reply = lambda body: {"fixes": [{"id": 7, "home_user": "ann", "file_path": str(path), "status": "ready",
+                                              "token": "T", "spans": [{"start": 2, "end": len(text)}]}]}
+        url = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+        with patch.object(memory_fix, "_user_run", return_value=True), \
+                patch.object(windows_fix, "_own_profile", return_value=windows_fix._compared(str(self.base))), \
+                patch.object(windows_fix, "_privileges", side_effect=AssertionError("a user run has no privileges")), \
+                self.assertLogs(memory_fix.logger, "INFO") as logs:
+            counts = memory_fix.apply_pending_fixes(url, "key", "dev-1", [held])
+
+        self.assertEqual(counts, {"rounds": 1, "fixed": 1})
+        self.assertEqual(path.read_text(), "t " + MARKER)
+        self.assertEqual([body for route, body in self.posts if route == memory_fix.RESULTS_PATH], [
+            {"device_discovery_id": "dev-1", "results": [{"id": 7, "outcome": "fixed", "token": "T"}]}])
+        self.assertIn("Memory file fixes: mode=user, fixed=1, rounds=1", "\n".join(logs.output))
+
+    def test_a_user_run_never_holds_or_fixes_another_users_file(self):
+        text = "t " + SECRET
+        path = self.write("m.md", text.encode())
+        held = {"home_user": "bob", "home": str(self.base), "file_path": str(path), "memory_root": str(self.root)}
+        memories = {"folders": [{"path": str(self.root), "scope": "user", "index": {"file_path": str(path)}}]}
+        self.reply = lambda body: {"fixes": [{"id": 7, "home_user": "bob", "file_path": str(path), "status": "ready",
+                                              "token": "T", "spans": [{"start": 2, "end": len(text)}]}]}
+        url = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+        with patch.object(memory_fix, "_user_run", return_value=True), \
+                patch.object(windows_fix, "_own_profile", return_value="c:\\users\\ann"):
+            self.assertEqual(memory_fix.held_files("bob", self.base, memories), [])
+            counts = memory_fix.apply_pending_fixes(url, "key", "dev-1", [held])
+
+        self.assertEqual(counts, {"rounds": 1, "no_answer": 1})
+        self.assertEqual([body for route, body in self.posts if route == memory_fix.RESULTS_PATH], [])
+        self.assertEqual(path.read_text(), text)

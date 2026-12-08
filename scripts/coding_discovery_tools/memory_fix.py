@@ -14,7 +14,7 @@ from .memory_fix_helper import FAILURE_REASONS, MAX_FILE_BYTES, PROTOCOL
 from .memory_secret_rules import find_secrets
 from .rule_read_helpers import _open_checked
 from .s3_uploader import _curl_post_json
-from .utils import clip_to_deadline, curl_kill_grace, normalize_url
+from .utils import clip_to_deadline, curl_kill_grace, normalize_url, windows_home_for_user
 
 logger = logging.getLogger(__name__)
 
@@ -59,8 +59,22 @@ def _euid() -> int:
 
 
 def _user_run() -> bool:
-    """A macOS run as an ordinary user, which may fix only files in its own home."""
+    """A run as an ordinary user, which may fix only files in its own home."""
+    if sys.platform == "win32":
+        from . import memory_fix_windows
+        return memory_fix_windows.is_user_run()
     return sys.platform == "darwin" and _euid() != 0
+
+
+def run_mode() -> str:
+    return "user" if _user_run() else "system"
+
+
+def _is_own_home(home: Optional[str]) -> bool:
+    if sys.platform == "win32":
+        from . import memory_fix_windows
+        return memory_fix_windows.is_own_profile(home)
+    return (_home_owner(home) or (None,))[0] == _euid()
 
 
 def _one_json_line(out: bytes) -> Optional[Dict]:
@@ -128,6 +142,8 @@ def supports_fixes(users: List[str]) -> bool:
         if sys.platform == "win32":
             from . import memory_fix_windows
             from .windows_extraction_helpers import _running_as_local_system
+            if _user_run():
+                return any(_is_own_home(str(windows_home_for_user(user))) for user in users)
             return _running_as_local_system() and memory_fix_windows.available()
         if sys.platform != "darwin":
             return False
@@ -143,7 +159,7 @@ def supports_fixes(users: List[str]) -> bool:
 
 def held_files(home_user: str, home: Path, memories: Optional[Dict]) -> List[Dict]:
     """The user-scope memory files under home/.claude that this run reported, as the report named them."""
-    if _user_run() and (_home_owner(str(home)) or (None,))[0] != _euid():
+    if _user_run() and not _is_own_home(str(home)):
         return []
     claude_dir = os.path.normcase(os.path.normpath(str(home / ".claude"))) + os.sep
     held = []
@@ -244,8 +260,11 @@ def _outcome(entry: Dict, spans: List[List[int]], outside: bool) -> Optional[Dic
         from . import memory_fix_windows
         if not entry.get("home_user"):
             return None
+        # A user run leaves another user's file for that user's own run; posting a failure would end the fix.
+        if _user_run() and not _is_own_home(entry.get("home")):
+            return None
         return refused if outside else memory_fix_windows.fix_file(
-            entry["file_path"], entry["memory_root"], entry["sha256"], spans)
+            entry["file_path"], entry["memory_root"], entry["sha256"], spans, as_user=_user_run())
     owner = _home_owner(entry.get("home")) if entry.get("home_user") else None
     if owner is None:
         return None
@@ -352,7 +371,8 @@ def apply_pending_fixes(domain: str, api_key: str, device_id: str, candidates: L
     try:
         link = _Link(domain, api_key, device_id, deadline)
         _poll(link, candidates, counts)
-        logger.info("Memory file fixes: " + (", ".join(f"{k}={v}" for k, v in sorted(counts.items())) or "none"))
+        summary = ", ".join(f"{k}={v}" for k, v in sorted(counts.items())) or "none"
+        logger.info(f"Memory file fixes: mode={run_mode()}, {summary}")
     except Exception as e:
         logger.warning(f"Memory file fixes stopped: {type(e).__name__}")
     return dict(counts)

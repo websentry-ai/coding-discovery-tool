@@ -4795,6 +4795,8 @@ def main():
         logger.info("Sending scan in_progress event...")
         scan_start_response: Dict = {}
         can_fix_memory = memory_fix.supports_fixes(all_users)
+        if can_fix_memory:
+            sentry_ctx["memory_fix_mode"] = memory_fix.run_mode()
         with time_step("send_in_progress", "send"):
             success, _ = send_scan_event(
                 args.domain, args.api_key, device_id, run_id, "in_progress",

@@ -13,6 +13,7 @@ case reads a symlink instead of executing a downloaded binary.
 """
 
 import logging
+import os
 from pathlib import Path
 from typing import Dict, Optional
 
@@ -39,7 +40,11 @@ class GrokCliDetector(BaseToolDetector):
     def detect(self) -> Optional[Dict]:
         """Detect a Grok CLI install for the user running the scan."""
         home = Path.home()
-        binary = find_grok_cli_binary_for_user(home) or find_grok_cli_on_path(home)
+        # ``Path.home()`` is the environment's own answer, so the environment
+        # describes this account: without it a relocated install is found here
+        # and then disowned when the confirmation re-derives the account.
+        binary = (find_grok_cli_binary_for_user(home, os.environ)
+                  or find_grok_cli_on_path(home, os.environ))
         if not binary:
             return None
         version = version_from_agent_host_link(binary) or self.get_version(binary)

@@ -12,6 +12,7 @@ report on the way out -- a backlog that feeds itself.
 import json
 import os
 import shutil
+import signal
 import sys
 import tempfile
 import re
@@ -155,16 +156,28 @@ class _Backend:
 
 def _capturing_timer(armed):
     """Stands in for the watchdog's timer, handing the test its callback instead
-    of racing it."""
+    of racing it.
+
+    Only the first timer is captured. The abort path arms one of its own, and
+    swallowing that would both clobber this capture and leave the bound under
+    test never actually armed."""
+    real_timer = threading.Timer
+
     class _Captured:
-        def __init__(_self, interval, callback):
-            armed["interval"] = interval
-            armed["fire"] = callback
         def start(_self):
             pass
+
         def cancel(_self):
             armed["cancelled"] = True
-    return patch.object(adm.threading, "Timer", _Captured)
+            armed.get("on_cancel", lambda: None)()
+
+    def _factory(interval, callback, *args, **kwargs):
+        if "fire" in armed:
+            return real_timer(interval, callback, *args, **kwargs)
+        armed["interval"], armed["fire"] = interval, callback
+        return _Captured()
+
+    return patch.object(adm.threading, "Timer", _factory)
 
 
 def _posted_device(cmd):
@@ -260,6 +273,16 @@ class _DrivesMain:
         utils_mod._SENTRY_DSN = ""
 
     def tearDown(self):
+        # Every run here stubs os._exit, so an abort path ARMS the exit bound and
+        # then returns rather than ending the process. Left armed, it fires into
+        # whatever runs next and kills the whole runner -- which is how this first
+        # surfaced: "Alarm clock" on the macOS legs, with no failing test to point
+        # at. Clear it before the rest of the cleanup and assert at the end, so a
+        # leak can never take the suite down with it. Both halves have to go: the
+        # timer ends the process by itself, and on Windows it is the only half.
+        pending = signal.alarm(0) if hasattr(signal, "alarm") else 0
+        left_armed = bool(pending) or adm._exit_backstop[0] is not None
+        adm._disarm_exit_backstop()
         if self._prior_queue is None:
             os.environ.pop("AI_DISCOVERY_QUEUE_FILE", None)
         else:
@@ -270,6 +293,9 @@ class _DrivesMain:
             else:
                 os.environ[name] = value
         shutil.rmtree(self._dir, ignore_errors=True)
+        self.assertFalse(left_armed,
+                         "the run left its exit bound armed; it would have ended"
+                         " a later test instead of this one")
 
     def seed_queue(self, reports, queued_at=None):
         stamp = queued_at or datetime.now(timezone.utc).isoformat()
@@ -2333,6 +2359,187 @@ class AnUnreachableBackendIsConclusive(_DrivesMain, unittest.TestCase):
             self.queue_now(), [r["device_id"] for r in pending],
             "all ten are still owed, so all ten stay queued",
         )
+
+
+class TheExitBackstopIsNeverLeftArmed(_DrivesMain, unittest.TestCase):
+    """_abort arms a process-wide bound so a stalled cleanup cannot make the run
+    immortal. Two interleavings decide whether that bound is still pending once
+    something else has control: the teardown racing an abort that has not armed
+    yet, and the teardown racing one that has. The shared tearDown reads the
+    pending alarm; these set the race up."""
+
+    def _keep_the_exit_stubbed(self):
+        """The abort runs on its own thread and outlives run_main's patches, so
+        the stub has to outlive them too -- unstubbed, its os._exit(1) ends the
+        test runner instead of the run."""
+        patcher = patch.object(adm.os, "_exit", Mock(side_effect=SystemExit(1)))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _fire_the_watchdog_off_thread(self, armed, wait_for=None):
+        """A real watchdog runs on its own thread, and only off-thread can its
+        abort and the run's teardown actually interleave. ``wait_for`` holds the
+        run here until the abort has got where the test needs it, so the two are
+        sequenced rather than raced."""
+        def _fire(*_args, **_kwargs):
+            thread = threading.Thread(target=armed["fire"], daemon=True)
+            armed["thread"] = thread
+            thread.start()
+            if wait_for is not None:
+                self.assertTrue(wait_for.wait(20), "the abort never got started")
+            return ["alice"]
+        return _fire
+
+    def _join_the_abort(self, armed):
+        armed["thread"].join(30)
+        self.assertFalse(armed["thread"].is_alive(), "the abort never finished")
+
+    def _out_of_threads_for_the_failed_report(self):
+        """Thread exhaustion aimed at the failure report alone: the abort's own
+        thread has to keep working, or the run never reaches the report."""
+        real = adm.threading.Thread
+
+        class _OutOfThreads(real):
+            def start(self):
+                target = getattr(self, "_target", None)
+                if getattr(target, "__name__", "") == "_mark_run_failed":
+                    raise RuntimeError("can't start new thread")
+                return real.start(self)
+
+        return patch.object(adm.threading, "Thread", _OutOfThreads)
+
+    def test_a_cleanup_that_raises_before_the_report_still_drops_the_bound(self):
+        """The bound is armed before cleanup starts, so all of cleanup has to be
+        inside the guard that drops it again -- not only the report at the end.
+        A log call that raises stands in for the rest of it."""
+        self._keep_the_exit_stubbed()
+        armed = {}
+        backend = _Backend(None)
+        self.addCleanup(backend.close)
+        real_error = adm.logger.error
+
+        def _a_log_that_fails(msg, *a, **k):
+            if "aborting and cleaning up" in str(msg):
+                raise RuntimeError("the log handler failed")
+            return real_error(msg, *a, **k)
+
+        self.run_main(
+            timeout="900", backend=backend,
+            patches=(
+                _capturing_timer(armed),
+                patch.object(adm.logger, "error", _a_log_that_fails),
+                patch.object(adm, "get_all_users_linux",
+                             self._fire_the_watchdog_off_thread(armed)),
+            ),
+        )
+
+        self._join_the_abort(armed)
+        self.assertIsNone(adm._exit_backstop[0],
+                          "the abort left its bound armed after cleanup raised"
+                          " before reaching the report")
+
+    def test_a_failed_report_that_cannot_start_still_drops_the_bound(self):
+        """The failed report runs on a thread, so it raises outright when threads
+        are exhausted -- the same pressure that makes a run stall in the first
+        place. The bound still has to come down on the way out: the teardown
+        leaves a running abort's bound alone, so nothing else will, and an alarm
+        left pending ends whatever holds the process next -- including an
+        in-process caller that main() returns to normally."""
+        self._keep_the_exit_stubbed()
+        armed = {}
+        backend = _Backend(None)
+        self.addCleanup(backend.close)
+
+        self.run_main(
+            timeout="900", backend=backend,
+            patches=(
+                _capturing_timer(armed),
+                self._out_of_threads_for_the_failed_report(),
+                patch.object(adm, "get_all_users_linux",
+                             self._fire_the_watchdog_off_thread(armed)),
+            ),
+        )
+
+        self._join_the_abort(armed)
+        # The alarm half is read by the shared tearDown, which owns it: reading
+        # it here would clear it and leave that guard nothing to find.
+        self.assertIsNone(adm._exit_backstop[0],
+                          "the abort left its bound armed after the failed"
+                          " report could not start a thread")
+
+    @unittest.skipUnless(hasattr(signal, "alarm"), "no alarm on this platform")
+    def test_an_abort_that_arms_after_the_teardown_leaves_nothing_armed(self):
+        """The abort is held between its finished re-check and arming, so the
+        teardown runs in between and -- correctly -- leaves the bound alone,
+        having seen an abort in progress. Nothing else will clear it, so the
+        abort has to clear its own once its cleanup is over."""
+        self._keep_the_exit_stubbed()
+        armed, torn_down = {}, threading.Event()
+        armed["on_cancel"] = torn_down.set
+        real_arm = adm._arm_exit_backstop
+
+        backend = _Backend(None)
+        self.addCleanup(backend.close)
+
+        self.run_main(
+            timeout="900", backend=backend,
+            patches=(
+                _capturing_timer(armed),
+                patch.object(adm, "_arm_exit_backstop",
+                             lambda seconds: (torn_down.wait(20), real_arm(seconds))[1]),
+                patch.object(adm, "get_all_users_linux",
+                             self._fire_the_watchdog_off_thread(armed)),
+            ),
+        )
+
+        self._join_the_abort(armed)
+        self.assertTrue(armed.get("cancelled"), "the teardown never ran")
+
+    @unittest.skipUnless(hasattr(signal, "alarm"), "no alarm on this platform")
+    def test_the_teardown_leaves_a_running_aborts_bound_alone(self):
+        """The other direction, and the one that made the hung run immortal: a
+        stalled abort is ended by nothing but the bound it armed, so the run
+        finishing underneath it must not cancel that bound."""
+        self._keep_the_exit_stubbed()
+        armed, observed = {}, {}
+        stalled, proceed = threading.Event(), threading.Event()
+
+        def _stall_once_armed(*_args, **_kwargs):
+            # Only the abort's own thread stalls here. The run reports to Sentry
+            # too, and blocking that blocks the run behind the abort -- which
+            # deadlocks the very overlap this is trying to create.
+            if threading.current_thread() is threading.main_thread():
+                return None
+            stalled.set()            # the bound is live from here
+            proceed.wait(20)
+
+        def _observe_what_the_teardown_left():
+            left = signal.alarm(0)
+            observed["left"] = left
+            if left:
+                signal.alarm(left)       # put it back: the abort still owns it
+            proceed.set()
+        armed["on_cancel"] = _observe_what_the_teardown_left
+
+        backend = _Backend(None)
+        self.addCleanup(backend.close)
+
+        self.run_main(
+            timeout="900", backend=backend,
+            patches=(
+                _capturing_timer(armed),
+                # Stalls the abort's cleanup after it has armed, so the teardown
+                # runs while the bound is live.
+                patch.object(adm, "report_to_sentry", Mock(side_effect=_stall_once_armed)),
+                patch.object(adm, "get_all_users_linux",
+                             self._fire_the_watchdog_off_thread(armed, wait_for=stalled)),
+            ),
+        )
+
+        self._join_the_abort(armed)
+        self.assertGreater(observed.get("left", 0), 0,
+                           "the teardown cancelled the bound a stalled abort"
+                           " depends on, which is what made the run unkillable")
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@ is walked once into a ``basename -> [dirs]`` map instead of once per tool."""
 import logging
 import os
 import stat
+import sys
 import threading
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
@@ -22,12 +23,57 @@ _INDEX_CACHE: Dict[tuple, Dict[str, List[Path]]] = {}
 _INDEX_LOCK = threading.Lock()
 
 # Project-root marker FILES recorded by the same walk that indexes hidden dirs.
-# OpenCode's primary project config is `<project>/opencode.json[c]` with no
-# `.opencode/` dir beside it, so a dir-only index would miss most projects.
+# Some tools' project config is a bare file with no directory beside it, so a
+# dir-only index would miss most of those projects: OpenCode's primary config is
+# `<project>/opencode.json[c]`, and Cursor's legacy `.cursorrules` predates
+# `.cursor/` and is still the whole of it in a repo that never migrated.
 # Costs one set lookup per entry in a walk that already happens. Stored under a
 # `file:` key so directory matchers never see them.
-INDEXED_FILE_MARKERS = frozenset({"opencode.json", "opencode.jsonc"})
+INDEXED_FILE_MARKERS = frozenset(
+    {"opencode.json", "opencode.jsonc", ".cursorrules", "AGENTS.md"}
+)
 _FILE_KEY_PREFIX = "file:"
+
+# The construct-and-``exists()`` read this route replaced matched whatever the
+# filesystem matched, so fold case where the default filesystem folds it and
+# compare exactly where it does not: on Linux ``OpenCode.json`` is a different
+# file and is not this tool's config.
+_FOLD_MARKER_CASE = os.name == "nt" or sys.platform == "darwin"
+
+
+#: Markers matched case-insensitively on every platform, because the tool that
+#: reads them does: the agent host probes ``Agents.md`` beside ``AGENTS.md``, and
+#: ``is_agents_md_file`` -- the rule every other AGENTS.md route follows -- ignores
+#: case. The rest stay as the filesystem has them.
+_ALWAYS_FOLDED_KEYS = frozenset({"agents.md"})
+
+
+def _marker_key(name: str) -> str:
+    """``name`` as the marker set keys it on this platform."""
+    lowered = name.lower()
+    if _FOLD_MARKER_CASE or lowered in _ALWAYS_FOLDED_KEYS:
+        return lowered
+    return name
+
+
+#: The marker names keyed that same way, so both sides of every comparison are
+#: folded together: ``AGENTS.md`` is declared above in its real spelling.
+_MARKER_KEYS = frozenset(_marker_key(name) for name in INDEXED_FILE_MARKERS)
+
+
+def marker_glob_pattern(name: str) -> str:
+    """``name`` as a glob that matches it the way :func:`_marker_key` compares it.
+
+    From Python 3.12 ``Path.glob`` matches a literal name by reading the
+    directory, where it used to build the path and test it -- which folded on a
+    folding filesystem. A character class per letter restores that for the
+    direct-walk route, which has no index to key.
+    """
+    if _FOLD_MARKER_CASE or name.lower() in _ALWAYS_FOLDED_KEYS:
+        return "".join(
+            "[%s%s]" % (c.lower(), c.upper()) if c.isalpha() else c for c in name
+        )
+    return name
 
 
 def _is_dispatchable(path: Path) -> bool:
@@ -71,14 +117,20 @@ def _collect(root_path: Path, current_dir: Path,
             for entry in scan:
                 try:
                     item = Path(entry.path)
-                    if should_skip(item):
+                    is_dir = entry.is_dir()  # follows symlinks, like Path.is_dir()
+                    # A prune answers for directories. Asked about a leaf file it
+                    # reads the file's own name as a directory name, which drops
+                    # a marker like ``~/.cursorrules``; the directory holding it
+                    # was vetted before the walk descended into it.
+                    if is_dir and should_skip(item):
                         continue
                     if len(item.relative_to(root_path).parts) > MAX_SEARCH_DEPTH:
                         continue
-                    if not entry.is_dir():  # follows symlinks, like Path.is_dir()
-                        if (entry.name in INDEXED_FILE_MARKERS
+                    if not is_dir:
+                        if (_marker_key(entry.name) in _MARKER_KEYS
                                 and not entry.is_symlink() and entry.is_file()):
-                            index.setdefault(_FILE_KEY_PREFIX + entry.name, []).append(item)
+                            index.setdefault(
+                                _FILE_KEY_PREFIX + _marker_key(entry.name), []).append(item)
                         continue
                     if entry.name.startswith("."):
                         index.setdefault(entry.name, []).append(item)
@@ -223,15 +275,18 @@ def _walk_direct_files(root_path: Path, current_dir: Path, file_names,
             for entry in scan:
                 try:
                     item = Path(entry.path)
-                    if should_skip(item):
-                        continue
-                    if len(item.relative_to(root_path).parts) > MAX_SEARCH_DEPTH:
-                        continue
                     if entry.is_dir():
+                        if should_skip(item):
+                            continue
+                        if len(item.relative_to(root_path).parts) > MAX_SEARCH_DEPTH:
+                            continue
                         if not entry.is_symlink():
                             _walk_direct_files(root_path, item, file_names, on_match, should_skip)
                         continue
-                    if entry.name in file_names and _is_plain_file(item) \
+                    # The prune answers for directories only; see _collect.
+                    if len(item.relative_to(root_path).parts) > MAX_SEARCH_DEPTH:
+                        continue
+                    if _marker_key(entry.name) in file_names and _is_plain_file(item) \
                             and _within_scan_root(item, root_real):
                         on_match(item)
                 except (PermissionError, OSError, ValueError):
@@ -248,18 +303,19 @@ def dispatch_file_matches(root_path: Path, current_dir: Path,
                           file_names, on_match: Callable[[Path], None]) -> None:
     """Dispatch project-root marker FILES (must be in ``INDEXED_FILE_MARKERS``)
     to ``on_match`` via the shared index, falling back to a direct walk."""
-    unknown = set(file_names) - INDEXED_FILE_MARKERS
+    file_names = {_marker_key(name) for name in file_names}
+    unknown = file_names - _MARKER_KEYS
     if unknown:
         # Not in the index; the direct walk is the only route that can find them.
         logger.debug("file markers %s not indexed; direct walk", sorted(unknown))
-        _walk_direct_files(root_path, current_dir, set(file_names), on_match, should_skip)
+        _walk_direct_files(root_path, current_dir, file_names, on_match, should_skip)
         return
     try:
         index = get_subtree_index(root_path, current_dir, should_skip, skip_id)
         targets = [f for name in file_names for f in index.get(_FILE_KEY_PREFIX + name, [])]
     except Exception as e:
         logger.warning("shared index failed (%s); independent walk fallback", e)
-        _walk_direct_files(root_path, current_dir, set(file_names), on_match, should_skip)
+        _walk_direct_files(root_path, current_dir, file_names, on_match, should_skip)
         return
     root_real = os.path.realpath(str(root_path))
     for target in targets:

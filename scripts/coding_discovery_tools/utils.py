@@ -1454,7 +1454,7 @@ def resolve_windows_shortcut(shortcut_path: Path) -> Optional[Path]:
             f'$shortcut = $shell.CreateShortcut({repr(str(shortcut_path))}); '
             f'$shortcut.TargetPath'
         )
-        output = run_command(["powershell", "-Command", ps_command], VERSION_TIMEOUT)
+        output = run_command(["powershell", "-NoProfile", "-Command", ps_command], VERSION_TIMEOUT)
         if output and Path(output).exists():
             return Path(output)
     except Exception:
@@ -3095,21 +3095,20 @@ def _which_no_cwd(name: str) -> Optional[str]:
     return found
 
 
-def _is_scanning_users_own_home(user_home: Optional[Path]) -> bool:
-    """True only if ``user_home`` is the scanning account's own home and the
-    process isn't privileged. Both the plan probe and the detector PATH fallbacks
-    gate on this so they can't drift. POSIX refuses ``euid == 0`` and compares the
-    passwd home (not the spoofable ``$HOME``); Windows refuses an admin token and
-    compares ``Path.home()``. Fails closed on any error."""
+def _is_own_passwd_home(user_home: Optional[Path]) -> bool:
+    """True if ``user_home`` is the home of the account this process runs as.
+
+    Compares the passwd home on POSIX, never the spoofable ``$HOME``; Windows
+    compares ``Path.home()``. Says nothing about privilege, so it answers only
+    "is this the home my environment describes". A caller that must also refuse a
+    privileged process wants :func:`_is_scanning_users_own_home`. Fails closed."""
     if user_home is None:
         return False
     try:
         if platform.system() == "Windows":
-            if _windows_process_is_elevated():
-                return False
             own_home = Path.home()
         else:
-            if not hasattr(os, "geteuid") or os.geteuid() == 0:
+            if not hasattr(os, "geteuid"):
                 return False
             try:
                 own_home = Path(pwd.getpwuid(os.geteuid()).pw_dir) if pwd else Path.home()
@@ -3118,6 +3117,23 @@ def _is_scanning_users_own_home(user_home: Optional[Path]) -> bool:
         return Path(user_home).resolve() == own_home.resolve()
     except (OSError, RuntimeError):
         return False
+
+
+def _is_scanning_users_own_home(user_home: Optional[Path]) -> bool:
+    """True only if ``user_home`` is the scanning account's own home and the
+    process isn't privileged. Both the plan probe and the detector PATH fallbacks
+    gate on this so they can't drift. POSIX refuses ``euid == 0`` and compares the
+    passwd home (not the spoofable ``$HOME``); Windows refuses an admin token and
+    compares ``Path.home()``. Fails closed on any error."""
+    try:
+        if platform.system() == "Windows":
+            if _windows_process_is_elevated():
+                return False
+        elif not hasattr(os, "geteuid") or os.geteuid() == 0:
+            return False
+    except (OSError, RuntimeError):
+        return False
+    return _is_own_passwd_home(user_home)
 
 
 _AUGMENT_TENANT_HOST_SUFFIX = ".augmentcode.com"

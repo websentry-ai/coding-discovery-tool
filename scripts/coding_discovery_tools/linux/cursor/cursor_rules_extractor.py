@@ -6,12 +6,15 @@ from typing import Dict, List
 
 from ...coding_tool_base import BaseCursorRulesExtractor
 from ...constants import MAX_SEARCH_DEPTH, scan_dir_entries
-from ...cursor_rules_helpers import extract_cursor_rules_from_dir
+from ...cursor_rules_helpers import (
+    extract_cursor_rules_from_dir,
+    legacy_rules_file_is_readable,
+    add_marker_rules_file,
+    is_user_scope_rules_file,
+)
 from ...linux_extraction_helpers import (
     add_rule_to_project,
     build_project_list,
-    extract_and_add_rule,
-    extract_single_rule_file,
     find_cursor_project_root,
     get_linux_user_homes,
     is_user_level_tool_dir,
@@ -45,9 +48,8 @@ class LinuxCursorRulesExtractor(BaseCursorRulesExtractor):
                 return
             try:
                 extract_cursor_rules_from_dir(
-                    cursor_dir, projects_by_root,
-                    extract_single_rule_file, find_cursor_project_root,
-                    add_rule_to_project, scope="user",
+                    cursor_dir, find_cursor_project_root,
+                    add_rule_to_project, projects_by_root, str(user_home), scope="user",
                 )
             except Exception as e:
                 logger.debug(f"Error extracting user Cursor rules for {user_home}: {e}")
@@ -97,9 +99,9 @@ class LinuxCursorRulesExtractor(BaseCursorRulesExtractor):
                                 continue
                             try:
                                 extract_cursor_rules_from_dir(
-                                    item, projects_by_root,
-                                    extract_single_rule_file, find_cursor_project_root,
-                                    add_rule_to_project, scope="project",
+                                    item, find_cursor_project_root,
+                                    add_rule_to_project, projects_by_root,
+                                    str(item.parent), scope="project",
                                 )
                             except Exception as e:
                                 logger.debug(f"Error extracting from {item}: {e}")
@@ -110,10 +112,20 @@ class LinuxCursorRulesExtractor(BaseCursorRulesExtractor):
                             root_path, item, projects_by_root, current_depth + 1
                         )
                     elif _entry.is_file() and item.name == ".cursorrules":
-                        if should_process_file(item, root_path):
-                            extract_and_add_rule(
-                                item, find_cursor_project_root, add_rule_to_project,
-                                projects_by_root, scope="project",
+                        # A home's own file is the user's, not a project's, one
+                        # in another tool's config dir is that tool's, and a link
+                        # is read only when it stays inside the home.
+                        if (should_process_file(item, root_path)
+                                and not is_user_level_tool_dir(item)
+                                and not is_user_scope_rules_file(item)
+                                and legacy_rules_file_is_readable(item)):
+                            # Read through a descriptor, as the other platforms
+                            # do: vetting the path and then re-reading it by
+                            # path lets a link swapped in between be followed.
+                            add_marker_rules_file(
+                                item, find_cursor_project_root,
+                                add_rule_to_project, projects_by_root,
+                                vetted_link=True,
                             )
                 except (PermissionError, OSError):
                     continue

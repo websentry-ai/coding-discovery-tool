@@ -16,6 +16,7 @@ from coding_discovery_tools.project_dir_index import (  # noqa: E402
     get_subtree_index,
     outermost_only,
     dispatch_matches,
+    dispatch_file_matches,
     clear_cache,
 )
 from coding_discovery_tools.constants import MAX_SEARCH_DEPTH  # noqa: E402
@@ -282,6 +283,55 @@ class TestSubtreeIndex(unittest.TestCase):
         self.assertIs(a, b)  # same cached object, no re-walk
         c = get_subtree_index(self.root, self.root, _never_skip, "other")
         self.assertIsNot(a, c)  # different skip policy -> separate index
+
+
+class TestPruneAnswersForDirectories(unittest.TestCase):
+    """A prune names directories not to descend into.
+
+    Asked about a leaf file it reads the file's own name as a directory name, so
+    a hidden marker file -- ``~/.cursorrules`` under the macOS project prune --
+    was dropped although the directory holding it had already been vetted.
+    """
+
+    @staticmethod
+    def _skip_hidden(path: Path) -> bool:
+        return path.name.startswith(".")
+
+    def _dispatched(self, root: Path):
+        found = []
+        pdi.clear_cache()
+        dispatch_file_matches(root, root, self._skip_hidden, "prune-test",
+                              {".cursorrules", "AGENTS.md"}, found.append)
+        return sorted(f.name for f in found)
+
+    def test_a_hidden_marker_file_is_still_dispatched(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".cursorrules").write_text("home rule")
+            (root / "AGENTS.md").write_text("plain rule")
+
+            self.assertEqual([".cursorrules", "AGENTS.md"], self._dispatched(root))
+
+    def test_a_pruned_directory_is_still_not_descended(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".tooldir").mkdir()
+            (root / ".tooldir" / "AGENTS.md").write_text("that tool's own")
+            (root / "repo").mkdir()
+            (root / "repo" / "AGENTS.md").write_text("a project's")
+
+            self.assertEqual(["AGENTS.md"], self._dispatched(root))
+            self.assertEqual(
+                [str(root / "repo" / "AGENTS.md")],
+                [str(f) for f in self._collected(root)],
+            )
+
+    def _collected(self, root: Path):
+        found = []
+        pdi.clear_cache()
+        dispatch_file_matches(root, root, self._skip_hidden, "prune-test",
+                              {"AGENTS.md"}, found.append)
+        return found
 
 
 class TestFailSafeDispatch(unittest.TestCase):

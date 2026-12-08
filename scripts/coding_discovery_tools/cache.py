@@ -9,6 +9,7 @@ Lock file (``~/.unbound/discovery.lock``) is held by the running discovery
 process. A heartbeat thread bumps its mtime every 60s; hooks treat a lock
 whose mtime is older than ``STALE_LOCK_SECONDS`` as a zombie and steal it.
 """
+import contextlib
 import json
 import logging
 import os
@@ -37,6 +38,10 @@ CACHE_PATH = UNBOUND_DIR / _CACHE_FILENAME
 LOCK_PATH = UNBOUND_DIR / _LOCK_FILENAME
 
 STALE_LOCK_SECONDS = 15 * 60
+# The Windows DWORD limit: past it a number cannot name a process anywhere.
+# POSIX pid_t is narrower; values in between are left to _pid_alive's
+# OverflowError catch, which this does not make redundant.
+_PID_CEILING = 2 ** 32 - 1
 HEARTBEAT_INTERVAL_SECONDS = 60
 
 # Auto-resume window: a run left "in_progress" (interrupted without a clean
@@ -449,6 +454,10 @@ def _pid_alive(pid: int) -> bool:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
+    except OverflowError:
+        # Past this platform's pid_t, so no process. Not an OSError: uncaught, it
+        # escapes acquire_lock() before the unlink and crashes every later run.
+        return False
     except OSError:
         return True
     return True
@@ -495,6 +504,10 @@ def _owner_alive(pid: Optional[int]) -> Optional[bool]:
     on BOTH platforms instead of waiting out the full STALE_LOCK_SECONDS window."""
     if pid is None:
         return None
+    if pid <= 0 or pid > _PID_CEILING:
+        # Names no process. Caught before the probes because Windows passes it as
+        # a DWORD, which truncates silently onto some unrelated live pid.
+        return False
     if os.name == "posix":
         return _pid_alive(pid)
     if os.name == "nt":
@@ -533,25 +546,121 @@ def acquire_lock() -> str:
         # False -> setup_failed); no redundant blind mkdir here (TOCTOU).
         last_lock_outcome = "setup_failed"
         return "setup_failed"
+    with _acquire_guard():
+        return _take_lock()
 
+
+# Far longer than the guarded step, a handful of syscalls, ever takes.
+_ACQUIRE_GUARD_WAIT_SECONDS = 2.0
+# Windows reports every LockFile failure as one error, so there a guard that
+# never frees may be a filesystem refusing locks rather than a holder. POSIX
+# tells the two apart (ENOLCK), and a busy guard there is always a real holder.
+_LOCK_FAILURES_ARE_AMBIGUOUS = os.name == "nt"
+# Set where they are, once a whole wait passes without the guard freeing: the
+# process then stops asking, so a filesystem refusing locks costs one wait, not
+# one per acquire -- the MCP path retries every 0.1s within a few seconds.
+_guard_unusable = False
+
+
+def _kernel_lock(fd: int) -> Optional[bool]:
+    """Non-blocking exclusive lock on fd: True held, False held by another
+    process, None if this platform or filesystem cannot provide one."""
+    try:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except (BlockingIOError, PermissionError):
+        return False
+    except (OSError, ImportError):
+        return None
+
+
+@contextlib.contextmanager
+def _acquire_guard():
+    """Serialise acquire_lock() across processes.
+
+    Taking the lock means checking the file and then acting on it, and two runs
+    doing that at once can both come away holding it. A kernel lock on a side
+    file makes the check-and-take a single step, and the kernel drops it if its
+    holder dies, so unlike the lock file it can never go stale. Yields whether
+    it is held; the caller goes on either way, as it always did.
+    """
+    global _guard_unusable
+    if _guard_unusable:
+        yield None
+        return
+    # Never deleted: two processes opening it either side of an unlink would
+    # lock different files and both believe they hold it.
+    guard = LOCK_PATH.with_name(LOCK_PATH.name + ".guard")
+    try:
+        fd = os.open(str(guard), os.O_RDWR | os.O_CREAT | _O_NOFOLLOW, 0o600)
+    except OSError:
+        yield None
+        return
+    held = _kernel_lock(fd)
+    # Waits out another run's check-and-take, but only so long, then goes on
+    # regardless: Windows reports every LockFile failure the same way, so a
+    # guard that never frees is also how a filesystem refusing locks shows up,
+    # and that must not stop discovery running. The cost is the one thing this
+    # cannot serialise -- a holder paused mid-step for longer than the wait --
+    # which is left to the re-check in _take_lock().
+    deadline = time.monotonic() + _ACQUIRE_GUARD_WAIT_SECONDS
+    while held is False and time.monotonic() < deadline:
+        time.sleep(0.05)
+        held = _kernel_lock(fd)
+    if held is False and _LOCK_FAILURES_ARE_AMBIGUOUS:
+        _guard_unusable = True
+    try:
+        yield held
+    finally:
+        if held and os.name == "nt":
+            # Windows releases a lock left on a closed handle only eventually,
+            # which would turn the next run away for nothing.
+            try:
+                import msvcrt
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
+        os.close(fd)
+
+
+def _take_lock() -> str:
+    global last_lock_error, last_lock_outcome
     if LOCK_PATH.exists() and _lock_is_live():
         last_lock_outcome = "contended"
         return "contended"
 
     _steal_reason = None
+    _stale_pid = _read_lock_pid()
+    # Checked after the read, so a holder that released it in between is seen
+    # as gone: there is then nothing to steal, and no recovery to report.
     if LOCK_PATH.exists():
         # Log WHY we're stealing so a rerun is distinguishable in logs: recovery
         # from a predecessor killed without cleanup (dead PID) vs a plain stale
         # (heartbeat-died) lock.
-        _stale_pid = _read_lock_pid()
         if _stale_pid is not None and _owner_alive(_stale_pid) is False:
             _steal_reason = "stolen_dead_pid"
             logger.info(f"stealing discovery lock from dead PID {_stale_pid} (predecessor killed without cleanup)")
         else:
             _steal_reason = "stolen_stale"
             logger.info("stealing stale discovery lock (heartbeat older than the stale window)")
+        # The guard serialises acquirers, so this matters only for one that
+        # bypasses it -- an older binary still running mid-upgrade, or a
+        # filesystem with no kernel locks. For those it narrows the race to the
+        # statement between here and the unlink; it cannot close it.
+        if _lock_is_live():
+            logger.info("another run took over the discovery lock first; backing off")
+            last_lock_outcome = "contended"
+            return "contended"
         try:
-            LOCK_PATH.unlink()
+            # Already gone means a concurrent stealer removed it, not a broken
+            # state dir (setup_failed would scan lock-less). The steal reason
+            # stays, so whichever run takes the slot reports the recovery.
+            LOCK_PATH.unlink(missing_ok=True)
         except OSError as e:
             last_lock_error = str(e)
             last_lock_outcome = "setup_failed"

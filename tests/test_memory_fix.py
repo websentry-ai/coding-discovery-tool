@@ -644,6 +644,21 @@ class PollAsksTheBackend(_Files):
             self.assertIsNone(memory_fix._post_json(link, memory_fix.FIXES_PATH, {}), reply)
         self.assertEqual(memory_fix._post_json(link, memory_fix.FIXES_PATH, {}), {"fixes": []})
 
+    def test_a_user_run_posts_nothing_for_a_file_in_another_users_home(self):
+        text = "t " + SECRET_A
+        held = self.candidate("m.md", text)
+        self.answers = [lambda body: {"fixes": [_ready(7, held, [_span(text, SECRET_A)])]}]
+
+        with patch.object(memory_fix, "_user_run", return_value=True), \
+                patch.object(memory_fix, "_euid", return_value=501), \
+                patch.object(memory_fix, "_home_owner", return_value=(502, 20)):
+            counts = self.run_fixes([held])
+
+        self.assertEqual(self.helper_calls, [])
+        self.assertEqual(self.result_posts(), [])
+        self.assertEqual(Path(held["file_path"]).read_text(), text)
+        self.assertEqual(counts, {"rounds": 1, "no_answer": 1})
+
     def test_apply_pending_fixes_never_raises(self):
         with patch.object(memory_fix, "_poll", Mock(side_effect=RuntimeError("boom"))):
             self.assertEqual(memory_fix.apply_pending_fixes("http://x", "k", "d", []), {})
@@ -663,11 +678,28 @@ class HeldFiles(unittest.TestCase):
              "flagged": [{"file_path": "/w/.claude/agent-memory/x/a.md"}]},
         ]}
 
-        self.assertEqual(memory_fix.held_files("ann", home, memories), [
-            {"home_user": "ann", "home": "/Users/ann", "file_path": auto + "/MEMORY.md", "memory_root": auto},
-            {"home_user": "ann", "home": "/Users/ann", "file_path": auto + "/db.md", "memory_root": auto},
-        ])
-        self.assertEqual(memory_fix.held_files("ann", home, None), [])
+        with patch.object(memory_fix, "_user_run", return_value=False):
+            self.assertEqual(memory_fix.held_files("ann", home, memories), [
+                {"home_user": "ann", "home": "/Users/ann", "file_path": auto + "/MEMORY.md", "memory_root": auto},
+                {"home_user": "ann", "home": "/Users/ann", "file_path": auto + "/db.md", "memory_root": auto},
+            ])
+            self.assertEqual(memory_fix.held_files("ann", home, None), [])
+
+    def user_run_holds(self, home_owner):
+        home = Path("/Users/ann")
+        auto = str(home / ".claude" / "projects" / "-w" / "memory")
+        memories = {"folders": [{"path": auto, "scope": "user", "index": {"file_path": auto + "/MEMORY.md"}}]}
+        with patch.object(memory_fix, "_user_run", return_value=True), \
+                patch.object(memory_fix, "_euid", return_value=501), \
+                patch.object(memory_fix, "_home_owner", return_value=home_owner):
+            return memory_fix.held_files("ann", home, memories)
+
+    def test_a_user_run_holds_files_in_its_own_home(self):
+        self.assertEqual(len(self.user_run_holds((501, 20))), 1)
+
+    def test_a_user_run_never_holds_another_users_home(self):
+        for home_owner in ((502, 20), (0, 0), None):
+            self.assertEqual(self.user_run_holds(home_owner), [], home_owner)
 
 
 class SupportsFixes(unittest.TestCase):
@@ -685,8 +717,15 @@ class SupportsFixes(unittest.TestCase):
         self.assertTrue(supported)
         run.assert_called_once_with({"op": "ping"}, 501, 20, timeout=memory_fix.PING_TIMEOUT_SECONDS)
 
+    def test_true_on_a_macos_user_run_whose_own_helper_answers(self):
+        supported, run = self.gate(euid=501, users=())
+        self.assertTrue(supported)
+        run.assert_called_once_with({"op": "ping"}, None, None, timeout=memory_fix.PING_TIMEOUT_SECONDS)
+
     def test_false_otherwise(self):
-        for options in ({"platform": "linux"}, {"platform": "win32"}, {"euid": 501}, {"ping": {}},
+        for options in ({"platform": "linux"}, {"platform": "win32"}, {"platform": "linux", "euid": 501},
+                        {"platform": "win32", "euid": 501}, {"euid": 501, "ping": {}},
+                        {"euid": 501, "ping": {"ok": True, "protocol": 2}}, {"ping": {}},
                         {"ping": {"ok": True, "protocol": 2}}, {"ping": {"ok": "yes", "protocol": 1}},
                         {"users": ()}, {"users": ("root", "ghost")}):
             self.assertFalse(self.gate(**options)[0], options)
@@ -804,24 +843,52 @@ class TheScanAppliesFixesAfterItCompletes(_DrivesMain, unittest.TestCase):
         self.text = "db token: " + SECRET_A + "\r\n\U0001F511\n"
         (self.memory / "db.md").write_bytes(self.text.encode())
 
-    def run_scan(self, can_fix: bool, pending: bool = True):
+    def run_scan(self, can_fix: bool = None, pending: bool = True, users=(ME,), homes=None, extra=()):
         backend = _FixBackend(self.text, pending)
         self.addCleanup(backend.close)
+        gate = () if can_fix is None else (patch.object(memory_fix, "supports_fixes", return_value=can_fix),)
         self.run_main(
             tools=({"name": "Claude Code", "version": "1.0", "install_path": "/usr/local/bin/claude"},),
-            users=(ME,), fresh_report=_report, backend=backend,
+            users=users, fresh_report=_report, backend=backend,
             patches=(
                 patch.object(adm, "_refresh_mcp_tools_cache", Mock()),
                 patch.object(adm, "_install_in_another_users_home", return_value=False),
                 patch.object(adm, "_machine_global_install_disowned", return_value=False),
-                patch.object(adm, "_home_for_user", return_value=self.home),
+                patch.object(adm, "_home_for_user", side_effect=lambda user, *_a: (homes or {}).get(user, self.home)),
                 patch.object(adm, "find_claude_binary_for_user", return_value=None),
                 patch.object(adm, "get_claude_subscription_type", return_value=None),
-                patch.object(memory_fix, "supports_fixes", return_value=can_fix),
                 patch.object(memory_fix, "POLL_WINDOW_SECONDS", 0),
-            ),
+            ) + gate + tuple(extra),
         )
         return backend
+
+    @unittest.skipUnless(sys.platform == "darwin" and os.geteuid() != 0, "a macOS run as an ordinary user")
+    def test_a_user_run_passes_the_real_gate_and_fixes_its_own_file(self):
+        backend = self.run_scan()
+
+        self.assertEqual(backend.scan_events("in_progress")[0]["capabilities"], ["memory_fix"])
+        self.assertEqual((self.memory / "db.md").read_bytes(), self.text.replace(SECRET_A, MARKER).encode())
+        self.assertEqual(backend.posts("/memory-fixes/results/")[0]["results"],
+                         [{"id": 9, "outcome": "fixed", "token": "T-9"}])
+
+    @unittest.skipUnless(sys.platform == "darwin" and os.geteuid() != 0, "a macOS run as an ordinary user")
+    def test_a_user_run_never_posts_or_touches_another_users_home(self):
+        other = Path(os.path.realpath(tempfile.mkdtemp(prefix="other-home-")))
+        self.addCleanup(shutil.rmtree, other, ignore_errors=True)
+        other_memory = other / ".claude" / "projects" / "-w" / "memory"
+        other_memory.mkdir(parents=True)
+        (other_memory / "db.md").write_bytes(self.text.encode())
+        real_home_owner = memory_fix._home_owner
+
+        backend = self.run_scan(users=(ME, "otheruser"), homes={"otheruser": other}, extra=(
+            patch.object(memory_fix, "_home_owner",
+                         side_effect=lambda home: (os.geteuid() + 1, 20) if home == str(other)
+                         else real_home_owner(home)),))
+
+        posted = [held["file_path"] for body in backend.posts("/memory-fixes/") for held in body["files"]]
+        self.assertEqual(posted, [str(self.memory / "db.md")])
+        self.assertEqual((other_memory / "db.md").read_bytes(), self.text.encode())
+        self.assertEqual((self.memory / "db.md").read_bytes(), self.text.replace(SECRET_A, MARKER).encode())
 
     def test_the_file_is_fixed_after_the_completed_event_and_the_result_is_posted(self):
         backend = self.run_scan(can_fix=True)

@@ -295,13 +295,16 @@ def _apply(entry: Dict, answer: Dict, deadline: Optional[float]) -> Optional[Dic
         return {"id": fix_id, "outcome": "fixed", "token": token}
     if outcome == "failed" and reply.get("reason") in FAILURE_REASONS:
         return {"id": fix_id, "outcome": "failed", "reason": reply["reason"], "token": token}
+    # Not a failure: the backend keeps the fix open for the device's SYSTEM scan.
+    if outcome == "deferred" and reply.get("reason") == "needs_system":
+        return {"id": fix_id, "outcome": "deferred", "reason": "needs_system", "token": token}
     return None
 
 
 def _tally(result: Optional[Dict]) -> str:
     if result is None:
         return "no_answer"
-    return "fixed" if result["outcome"] == "fixed" else "failed_" + result["reason"]
+    return "fixed" if result["outcome"] == "fixed" else f"{result['outcome']}_{result['reason']}"
 
 
 def _hashed(waiting: Dict[Tuple[str, str], Dict], counts: Counter) -> List[Dict]:

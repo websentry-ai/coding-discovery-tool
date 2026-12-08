@@ -554,7 +554,7 @@ def _fix(file_path: str, memory_root: str, sha256: str, spans: List, handles: Li
     handles.append(original)
     # Checked before any temp file is made; a SYSTEM run refuses the same privileged owners.
     owner_sid = _owner_sid(original) if as_user else None
-    if owner_sid in _PRIVILEGED_OWNERS:
+    if as_user and owner_sid in ("",) + _PRIVILEGED_OWNERS:
         raise _Failed("refused")
     if as_user and owner_sid != _token_user_sid():
         raise _Failed(_NOT_OWNER)
@@ -580,14 +580,16 @@ def _fix(file_path: str, memory_root: str, sha256: str, spans: List, handles: Li
         raise _Failed("changed")
 
 
-def fix_file(file_path: str, memory_root: str, sha256: str, spans: List, as_user: bool = False) -> Optional[Dict]:
-    """The outcome of removing spans from the file, which must still hash to sha256; None when a SYSTEM run should."""
+def fix_file(file_path: str, memory_root: str, sha256: str, spans: List, as_user: bool = False) -> Dict:
+    """The outcome of removing spans from the file, which must still hash to sha256."""
     handles: List[int] = []
     try:
         _fix(file_path, memory_root, sha256, spans, handles, as_user)
         return {"outcome": "fixed"}
     except _Failed as failed:
-        return None if failed.reason == _NOT_OWNER else {"outcome": "failed", "reason": failed.reason}
+        if failed.reason == _NOT_OWNER:
+            return {"outcome": "deferred", "reason": "needs_system"}
+        return {"outcome": "failed", "reason": failed.reason}
     finally:
         for handle in reversed(handles):
             _close(handle)

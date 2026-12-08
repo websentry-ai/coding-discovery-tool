@@ -536,7 +536,7 @@ class WindowsUserRunFix(_Folder):
                 patch.object(windows_fix, "_replace", side_effect=AssertionError("no temp file for another owner")):
             answer = self.fix(path, text.encode(), [_span(text, SECRET)])
 
-        self.assertIsNone(answer)
+        self.assertEqual(answer, {"outcome": "deferred", "reason": "needs_system"})
         self.assertEqual(path.read_bytes(), text.encode())
         self.assert_only("m.md")
 
@@ -737,6 +737,26 @@ class WindowsPollAppliesTheFix(_Folder):
         self.assertEqual([body for route, body in self.posts if route == memory_fix.RESULTS_PATH], [
             {"device_discovery_id": "dev-1", "results": [{"id": 7, "outcome": "fixed", "token": "T"}]}])
         self.assertIn("Memory file fixes: mode=user, fixed=1, rounds=1", "\n".join(logs.output))
+
+    def test_a_user_run_leaves_a_file_it_does_not_own_to_the_system_scan(self):
+        _usable_by_this_user(self.base)
+        text = "t " + SECRET
+        path = self.write("m.md", text.encode())
+        held = {"home_user": "ann", "home": str(self.base), "file_path": str(path), "memory_root": str(self.root)}
+        self.reply = lambda body: {"fixes": [{"id": 7, "home_user": "ann", "file_path": str(path), "status": "ready",
+                                              "token": "T", "spans": [{"start": 2, "end": len(text)}]}]}
+        url = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+        with patch.object(memory_fix, "_user_run", return_value=True), \
+                patch.object(windows_fix, "_own_profile", return_value=windows_fix._compared(str(self.base))), \
+                patch.object(windows_fix, "_token_user_sid", return_value="S-1-5-21-1-2-3-1001"):
+            counts = memory_fix.apply_pending_fixes(url, "key", "dev-1", [held])
+
+        self.assertEqual(counts, {"rounds": 1, "deferred_needs_system": 1})
+        self.assertEqual(path.read_text(), text)
+        self.assertEqual([body for route, body in self.posts if route == memory_fix.RESULTS_PATH], [
+            {"device_discovery_id": "dev-1",
+             "results": [{"id": 7, "outcome": "deferred", "reason": "needs_system", "token": "T"}]}])
 
     def test_a_user_run_never_holds_or_fixes_another_users_file(self):
         text = "t " + SECRET

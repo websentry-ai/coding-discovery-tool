@@ -1033,5 +1033,250 @@ class TestClaudeMaxPlanRefinement(unittest.TestCase):
         self.assertEqual(self.detect(), "max")
 
 
+
+class TestPlanDiagnosticsCarryFailureDetail(unittest.TestCase):
+    """Each failed plan-detection step records why it failed, for the Sentry alert."""
+
+    def setUp(self):
+        helpers = patch(f"{_MOD}._safe_helper", side_effect=lambda name: name)
+        helpers.start()
+        self.addCleanup(helpers.stop)
+
+    @staticmethod
+    def _result(stdout="", returncode=0, stderr=""):
+        mock = MagicMock(spec=subprocess.CompletedProcess)
+        mock.stdout = stdout
+        mock.returncode = returncode
+        mock.stderr = stderr
+        return mock
+
+    def _by_category(self, diagnostics):
+        return {d["category"]: d["data"] for d in diagnostics}
+
+    @unittest.skipIf(os.name == "nt", "the root exec gate is a no-op on Windows")
+    @patch(f"{_MOD}._is_daemon_container", return_value=False)
+    @patch(f"{_MOD}._get_real_home", return_value="/Users/alice")
+    @patch(f"{_MOD}._get_compatible_shell", return_value="/bin/zsh")
+    @patch(f"{_MOD}._get_uid_for_user", return_value=501)
+    @patch(f"{_MOD}.platform.system", return_value="Darwin")
+    @patch(f"{_MOD}._is_root", return_value=True)
+    @patch(f"{_MOD}.subprocess.run")
+    def test_root_mac_failures_record_exit_code_and_stderr(self, mock_run, *_):
+        mock_run.side_effect = [
+            self._result(returncode=44, stderr=(
+                "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.\n"
+            )),
+            self._result(returncode=1, stderr="\nexport DB=postgres://alice:hunter2@db: not a valid identifier\nsudo: a password is required\n"),
+            subprocess.TimeoutExpired(cmd="su", timeout=15),
+        ]
+        diagnostics = []
+        # The binary is user-owned, so the root direct exec is refused and never runs.
+        with patch(f"{_MOD}._running_as_root", return_value=True), \
+                patch(f"{_MOD}._is_safe_exec_path", return_value=False):
+            plan = get_claude_subscription_type(
+                "alice", "/Users/alice/.local/bin/claude", diagnostics=diagnostics
+            )
+        self.assertIsNone(plan)
+        data = self._by_category(diagnostics)
+
+        self.assertEqual(data["keychain"]["rc"], 44)
+        self.assertEqual(data["keychain"]["stderr_code"], "keychain_item_not_found")
+
+        # Login-shell profile noise comes first; only a fixed code is kept.
+        self.assertEqual(data["launchctl_asuser"]["rc"], 1)
+        self.assertEqual(data["launchctl_asuser"]["stderr_code"], "sudo_password_required")
+        sent = json.dumps(diagnostics)
+        for secret in ("hunter2", "postgres://", "alice:"):
+            self.assertNotIn(secret, sent)
+
+        self.assertEqual(data["su_fallback"]["error"], "timeout")
+        self.assertNotIn("rc", data["su_fallback"])
+
+        self.assertTrue(data["direct_exec"]["gate_refused"])
+        self.assertNotIn("rc", data["direct_exec"])
+        self.assertEqual(mock_run.call_count, 3)
+
+    @patch(f"{_MOD}._running_as_root", return_value=False)
+    @patch(f"{_MOD}._is_root", return_value=False)
+    @patch(f"{_MOD}.platform.system", return_value="Linux")
+    @patch(f"{_MOD}.subprocess.run")
+    def test_direct_exec_failure_records_exit_code_and_stderr(self, mock_run, *_):
+        mock_run.return_value = self._result(returncode=1, stderr="Error: not logged in\n")
+        diagnostics = []
+        get_claude_subscription_type("alice", "/usr/local/bin/claude", diagnostics=diagnostics)
+        data = self._by_category(diagnostics)["direct_exec"]
+        self.assertEqual((data["rc"], data["stderr_code"]), (1, "not_logged_in"))
+        self.assertFalse(data["gate_refused"])
+
+    @patch(f"{_MOD}._running_as_root", return_value=False)
+    @patch(f"{_MOD}._is_root", return_value=False)
+    @patch(f"{_MOD}.platform.system", return_value="Linux")
+    @patch(f"{_MOD}.subprocess.run")
+    def test_profile_noise_before_the_error_does_not_pick_the_code(self, mock_run, *_):
+        mock_run.return_value = self._result(
+            returncode=1,
+            stderr="/Users/alice/.zprofile:3: command not found: pyenv\nError: permission denied\n",
+        )
+        diagnostics = []
+        get_claude_subscription_type("alice", "/usr/local/bin/claude", diagnostics=diagnostics)
+        data = self._by_category(diagnostics)["direct_exec"]
+        self.assertEqual((data["rc"], data["stderr_code"]), (1, "permission_denied"))
+
+    @patch(f"{_MOD}._running_as_root", return_value=False)
+    @patch(f"{_MOD}._is_root", return_value=False)
+    @patch(f"{_MOD}.platform.system", return_value="Linux")
+    @patch(f"{_MOD}.subprocess.run")
+    def test_unknown_last_error_is_not_masked_by_a_known_profile_line(self, mock_run, *_):
+        mock_run.return_value = self._result(
+            returncode=1,
+            stderr="/Users/alice/.zprofile:3: command not found: pyenv\nError: something new broke\n",
+        )
+        diagnostics = []
+        get_claude_subscription_type("alice", "/usr/local/bin/claude", diagnostics=diagnostics)
+        data = self._by_category(diagnostics)["direct_exec"]
+        self.assertEqual((data["rc"], data["stderr_code"]), (1, "other"))
+
+    @patch(f"{_MOD}._running_as_root", return_value=False)
+    @patch(f"{_MOD}._is_root", return_value=False)
+    @patch(f"{_MOD}.platform.system", return_value="Linux")
+    @patch(f"{_MOD}.subprocess.run")
+    def test_unknown_stderr_is_sent_as_other_not_text(self, mock_run, *_):
+        mock_run.return_value = self._result(
+            returncode=3, stderr="proxy https://alice:s3cr3t@proxy.corp refused\n"
+        )
+        diagnostics = []
+        get_claude_subscription_type("alice", "/usr/local/bin/claude", diagnostics=diagnostics)
+        data = self._by_category(diagnostics)["direct_exec"]
+        self.assertEqual((data["rc"], data["stderr_code"]), (3, "other"))
+        self.assertNotIn("s3cr3t", json.dumps(diagnostics))
+
+    @patch(f"{_MOD}._is_daemon_container", return_value=False)
+    @patch(f"{_MOD}._get_real_home", return_value="/Users/alice")
+    @patch(f"{_MOD}._get_uid_for_user", return_value=501)
+    @patch(f"{_MOD}.platform.system", return_value="Darwin")
+    @patch(f"{_MOD}._is_root", return_value=True)
+    @patch(f"{_MOD}.subprocess.run")
+    def test_keychain_success_records_no_error_fields(self, mock_run, *_):
+        creds = {"claudeAiOauth": {"subscriptionType": "max", "accessToken": "secret-token"}}
+        mock_run.return_value = self._result(stdout=json.dumps(creds))
+        diagnostics = []
+        plan = get_claude_subscription_type(
+            "alice", "/usr/local/bin/claude", diagnostics=diagnostics
+        )
+        self.assertEqual(plan, "max")
+        self.assertEqual(self._by_category(diagnostics)["keychain"], {"plan": "max"})
+        self.assertNotIn("secret-token", json.dumps(diagnostics))
+
+
+_SIGNED_OUT = json.dumps({
+    "loggedIn": False, "authMethod": "none", "apiProvider": "firstParty",
+    "configDirectory": "/Users/alice/.claude",
+})
+
+
+@unittest.skipIf(os.name == "nt", "the root exec gate is a no-op on Windows")
+class TestSignedOutUserIsNotADetectionFailure(unittest.TestCase):
+    """A signed-out CLI exits 1 with a JSON answer; that is no plan, not a failed detection."""
+
+    def setUp(self):
+        for target, kwargs in (
+            ("_safe_helper", {"side_effect": lambda name: name}),
+            ("_is_daemon_container", {"return_value": False}),
+            ("_get_real_home", {"return_value": "/Users/alice"}),
+            ("_get_compatible_shell", {"return_value": "/bin/zsh"}),
+            ("_get_uid_for_user", {"return_value": 501}),
+            ("_is_root", {"return_value": True}),
+            ("_running_as_root", {"return_value": True}),
+            ("_is_safe_exec_path", {"return_value": False}),
+        ):
+            p = patch(f"{_MOD}.{target}", **kwargs)
+            p.start()
+            self.addCleanup(p.stop)
+        system = patch(f"{_MOD}.platform.system", return_value="Darwin")
+        system.start()
+        self.addCleanup(system.stop)
+
+    @staticmethod
+    def _result(stdout="", returncode=0, stderr=""):
+        mock = MagicMock(spec=subprocess.CompletedProcess)
+        mock.stdout = stdout
+        mock.returncode = returncode
+        mock.stderr = stderr
+        return mock
+
+    def _detect(self, *results):
+        diagnostics = []
+        with patch(f"{_MOD}.subprocess.run", side_effect=list(results)) as run:
+            plan = get_claude_subscription_type(
+                "alice", "/Users/alice/.local/bin/claude", diagnostics=diagnostics
+            )
+        return plan, diagnostics, run.call_count
+
+    _NO_KEYCHAIN_ITEM = dict(returncode=44, stderr=(
+        "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.\n"))
+
+    def test_signed_out_answer_stops_detection_without_an_alert(self):
+        from scripts.coding_discovery_tools.utils import plan_failure_is_actionable
+        plan, diagnostics, calls = self._detect(
+            self._result(**self._NO_KEYCHAIN_ITEM),
+            self._result(stdout=_SIGNED_OUT, returncode=1),
+        )
+        self.assertIsNone(plan)
+        launchctl = {d["category"]: d["data"] for d in diagnostics}["launchctl_asuser"]
+        self.assertTrue(launchctl["ok"])
+        self.assertIs(launchctl["logged_in"], False)
+        self.assertEqual(launchctl["api_provider"], "firstParty")
+        self.assertEqual(launchctl["rc"], 1)
+        # The CLI answered for the right user, so no su or root exec follows.
+        self.assertEqual(calls, 2)
+        self.assertNotIn("Users/alice/.claude", json.dumps(diagnostics))
+        self.assertFalse(plan_failure_is_actionable(diagnostics))
+
+    def test_a_step_that_never_answers_still_alerts(self):
+        from scripts.coding_discovery_tools.utils import plan_failure_is_actionable
+        plan, diagnostics, _ = self._detect(
+            self._result(**self._NO_KEYCHAIN_ITEM),
+            self._result(returncode=1, stderr="sudo: a password is required\n"),
+            subprocess.TimeoutExpired(cmd="su", timeout=15),
+        )
+        self.assertIsNone(plan)
+        self.assertTrue(plan_failure_is_actionable(diagnostics))
+
+    def test_signed_in_without_a_plan_still_alerts(self):
+        from scripts.coding_discovery_tools.utils import plan_failure_is_actionable
+        signed_in = json.dumps({"loggedIn": True, "authMethod": "claude.ai"})
+        plan, diagnostics, _ = self._detect(
+            self._result(**self._NO_KEYCHAIN_ITEM),
+            self._result(stdout=signed_in),
+        )
+        self.assertIsNone(plan)
+        launchctl = {d["category"]: d["data"] for d in diagnostics}["launchctl_asuser"]
+        self.assertIs(launchctl["logged_in"], True)
+        self.assertTrue(plan_failure_is_actionable(diagnostics))
+
+
+    def test_token_sign_in_has_no_plan_to_find(self):
+        from scripts.coding_discovery_tools.utils import plan_failure_is_actionable, plan_skip_reason
+        token = json.dumps({"loggedIn": True, "authMethod": "oauth_token", "apiKeySource": "ANTHROPIC_API_KEY"})
+        plan, diagnostics, _ = self._detect(
+            self._result(**self._NO_KEYCHAIN_ITEM),
+            self._result(stdout=token),
+        )
+        self.assertIsNone(plan)
+        self.assertEqual(plan_skip_reason(diagnostics), "no_subscription_sign_in")
+        self.assertFalse(plan_failure_is_actionable(diagnostics))
+
+    def test_older_cli_saying_not_logged_in_on_stderr_is_signed_out(self):
+        from scripts.coding_discovery_tools.utils import plan_failure_is_actionable, plan_skip_reason
+        plan, diagnostics, _ = self._detect(
+            self._result(**self._NO_KEYCHAIN_ITEM),
+            self._result(returncode=1, stderr="Not logged in. Run claude to sign in.\n"),
+            self._result(returncode=1, stderr="Not logged in. Run claude to sign in.\n"),
+        )
+        self.assertIsNone(plan)
+        self.assertEqual(plan_skip_reason(diagnostics), "signed_out")
+        self.assertFalse(plan_failure_is_actionable(diagnostics))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -4966,7 +4966,10 @@ def main():
                                     logger.info(f"    Plan: {subscription}")
                                 else:
                                     skip_reason = plan_skip_reason(plan_diagnostics)
-                                    logger.debug(f"    Could not detect plan for {user_name} ({skip_reason or 'detection failed'})")
+                                    if skip_reason:
+                                        logger.info(f"    No plan for {user_name}: {skip_reason}")
+                                    else:
+                                        logger.debug(f"    Could not detect plan for {user_name}")
                                     # Signed out, or an API-key or token sign-in: no plan to find, so only real failures alert.
                                     if tool_filtered.get("projects") and skip_reason is None:
                                         report_to_sentry(

@@ -389,6 +389,17 @@ def _kept_as_user(descriptor: int, temp: int) -> int:
     return kept
 
 
+def _owner_sid(handle: int) -> str:
+    api, owner, descriptor = _api(), ctypes.c_void_p(), ctypes.c_void_p()
+    if api.advapi32.GetSecurityInfo(handle, _SE_FILE_OBJECT, 0x1, ctypes.byref(owner), None, None, None,
+                                    ctypes.byref(descriptor)):
+        return ""
+    try:
+        return _sid_text(owner.value)
+    finally:
+        api.kernel32.LocalFree(descriptor)
+
+
 def _keep_security(folder: int, name: str, temp: int, as_user: bool) -> None:
     """Gives the new file the original's owner, group, permissions and audit entries; refused for a privileged owner."""
     api = _api()
@@ -541,6 +552,12 @@ def _fix(file_path: str, memory_root: str, sha256: str, spans: List, handles: Li
     original = _open(folder, name, _GENERIC_READ | _READ_CONTROL | _DELETE | _SYNCHRONIZE, _SHARE_READ,
                      _FILE_OPEN, _FILE_OPTIONS)
     handles.append(original)
+    # Checked before any temp file is made; a SYSTEM run refuses the same privileged owners.
+    owner_sid = _owner_sid(original) if as_user else None
+    if owner_sid in _PRIVILEGED_OWNERS:
+        raise _Failed("refused")
+    if as_user and owner_sid != _token_user_sid():
+        raise _Failed(_NOT_OWNER)
     data = _read_single_file(original)
     if not _has_only_its_data(original):
         raise _Failed("refused")

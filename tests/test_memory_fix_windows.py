@@ -532,12 +532,24 @@ class WindowsUserRunFix(_Folder):
         text = "t " + SECRET
         path = self.write("m.md", text.encode())
 
-        with patch.object(windows_fix, "_token_user_sid", return_value="S-1-5-21-1-2-3-1001"):
+        with patch.object(windows_fix, "_token_user_sid", return_value="S-1-5-21-1-2-3-1001"), \
+                patch.object(windows_fix, "_replace", side_effect=AssertionError("no temp file for another owner")):
             answer = self.fix(path, text.encode(), [_span(text, SECRET)])
 
         self.assertIsNone(answer)
         self.assertEqual(path.read_bytes(), text.encode())
         self.assert_only("m.md")
+
+    def test_a_file_a_service_account_owns_is_refused_without_a_temp_file(self):
+        text = "t " + SECRET
+        path = self.write("m.md", text.encode())
+
+        with patch.object(windows_fix, "_owner_sid", return_value="S-1-5-18"), \
+                patch.object(windows_fix, "_replace", side_effect=AssertionError("no temp file for SYSTEM's file")):
+            answer = self.fix(path, text.encode(), [_span(text, SECRET)])
+
+        self.assertEqual(answer, {"outcome": "failed", "reason": "refused"})
+        self.assertEqual(path.read_bytes(), text.encode())
 
     def test_the_fix_needs_no_privilege(self):
         text = "t " + SECRET

@@ -1,4 +1,4 @@
-"""Fix It for memory files: after a completed macOS root or Windows SYSTEM scan, removes confirmed credentials."""
+"""Fix It for memory files: after a completed macOS or Windows SYSTEM scan, removes confirmed credentials."""
 import hashlib
 import json
 import logging
@@ -56,6 +56,11 @@ def helper_command() -> List[str]:
 
 def _euid() -> int:
     return os.geteuid() if hasattr(os, "geteuid") else -1
+
+
+def _user_run() -> bool:
+    """A macOS run as an ordinary user, which may fix only files in its own home."""
+    return sys.platform == "darwin" and _euid() != 0
 
 
 def _one_json_line(out: bytes) -> Optional[Dict]:
@@ -118,15 +123,17 @@ def _home_owner(home: Optional[str]) -> Optional[Tuple[int, int]]:
 
 
 def supports_fixes(users: List[str]) -> bool:
-    """True on a macOS root run whose helper answers as a scanned user, or a Windows SYSTEM run that can keep owners."""
+    """True on a macOS run whose helper answers (as a scanned user under root), or a Windows SYSTEM run."""
     try:
         if sys.platform == "win32":
             from . import memory_fix_windows
             from .windows_extraction_helpers import _running_as_local_system
             return _running_as_local_system() and memory_fix_windows.available()
-        if sys.platform != "darwin" or _euid() != 0:
+        if sys.platform != "darwin":
             return False
-        owner = next((owner for owner in map(_owner, users) if owner and owner[0] != 0), None)
+        # A user run's helper runs as that user, so it needs no owner to switch to.
+        owner = (None, None) if _user_run() else next(
+            (owner for owner in map(_owner, users) if owner and owner[0] != 0), None)
         answer = owner and run_helper({"op": "ping"}, *owner, timeout=PING_TIMEOUT_SECONDS)
         return bool(answer) and answer.get("ok") is True and answer.get("protocol") == PROTOCOL
     except Exception as e:
@@ -136,6 +143,8 @@ def supports_fixes(users: List[str]) -> bool:
 
 def held_files(home_user: str, home: Path, memories: Optional[Dict]) -> List[Dict]:
     """The user-scope memory files under home/.claude that this run reported, as the report named them."""
+    if _user_run() and (_home_owner(str(home)) or (None,))[0] != _euid():
+        return []
     claude_dir = os.path.normcase(os.path.normpath(str(home / ".claude"))) + os.sep
     held = []
     for folder in (memories or {}).get("folders") or []:
@@ -242,6 +251,9 @@ def _outcome(entry: Dict, spans: List[List[int]], outside: bool) -> Optional[Dic
         return None
     if owner[0] == 0 or outside:
         return refused
+    # A user run leaves another user's file for that user's own run; posting a failure would end the fix.
+    if _user_run() and owner[0] != _euid():
+        return None
     return run_helper({"op": "fix", "file_path": entry["file_path"], "memory_root": entry["memory_root"],
                        "sha256": entry["sha256"], "spans": spans}, *owner)
 

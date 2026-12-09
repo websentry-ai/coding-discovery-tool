@@ -5,12 +5,18 @@ from itertools import accumulate
 from typing import Dict, Iterator, List, Pattern, Tuple
 
 # Bump RULES_VERSION on any change; a `value` group marks the secret inside a match, none means the whole match.
-RULES_VERSION = 6
+RULES_VERSION = 7
 
-# A quoted value that is a placeholder, a shell variable or a template, not a secret.
+# A secret-manager path such as prod/team/app/api-key: lowercase word segments or a short version, no other digits.
+_SECRET_REFERENCE = (
+    r'(?-i:(?:[a-z_.-]{1,64}|v?\d{1,4})(?:/(?:[a-z_.-]{1,64}|v?\d{1,4})){2,}'
+    r'(?:#[a-z0-9_.-]{1,64})?(?![^\s\'"]))'
+)
+# A quoted value that is a placeholder, a shell variable, a template or a secret-manager path, not a secret.
 _PLACEHOLDER = (
     r'(?![<{])(?!\$[({]|\$(?-i:[A-Z_][A-Z0-9_]*)["\'])(?![*xX]+["\'])'
     r'(?!(?:changeme|password|example|placeholder|redacted)["\'])(?!your[_-][^\'"\s]*["\'])'
+    r'(?!' + _SECRET_REFERENCE + r')'
 )
 # A URL password that is only a variable name ($VAR, ${VAR}, ${{ secrets.NAME }}) is not a secret.
 _URL_VAR_PASSWORD = (
@@ -23,10 +29,11 @@ _DESCRIPTOR_KEY = (
     r'(?:name|url|uri|arn|path|file|dir|ttl|ttl_ms|expiry|expires|expires_at|age|days|seconds|timeout|limit|attempts|'
     r'length|count|type|id|hashers?|endpoint|header|policy|prefix|format|version|field|label)["\']?[ \t]*[=:])'
 )
-# A value that is a URL, an ARN or a path under a well-known root rather than secret material.
+# A value that is a URL, an ARN, a path under a well-known root or a secret-manager path rather than secret material.
 _NON_SECRET_VALUE = (
     r'(?![A-Za-z][A-Za-z0-9+.-]*://|arn:|~/|\./|\.\./|[A-Za-z]:\\'
-    r'|/(?:Users|home|root|var|etc|tmp|opt|usr|run|mnt|srv|private|app|data|Volumes|workspaces?)/)'
+    r'|/(?:Users|home|root|var|etc|tmp|opt|usr|run|mnt|srv|private|app|data|Volumes|workspaces?)/'
+    r'|' + _SECRET_REFERENCE + r')'
 )
 # The rest of a key after its keyword, the separator, and the start of a value that can hold a secret.
 _KEY_TAIL = (

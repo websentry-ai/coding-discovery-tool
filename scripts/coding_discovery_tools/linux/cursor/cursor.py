@@ -1,13 +1,16 @@
 """Cursor IDE detection for Linux."""
 
 import logging
+import os
+import shutil
 from pathlib import Path
 from typing import Dict, List, Optional
 
 from ...coding_tool_base import BaseToolDetector
 from ...constants import VERSION_TIMEOUT
 from ...cursor_brand import cursor_brand_for_version
-from ...utils import install_from_lookup, run_command, extract_version_number
+from ...utils import (install_from_lookup, run_command, extract_version_number,
+                      _running_as_root, _which_no_cwd)
 from ...linux_extraction_helpers import get_linux_user_homes
 
 logger = logging.getLogger(__name__)
@@ -96,13 +99,38 @@ class LinuxCursorDetector(BaseToolDetector):
 
         return None
 
+    @staticmethod
+    def _version_from(binary) -> Optional[str]:
+        """The version a launcher reports, resolved before it is run.
+
+        The rebrand ships ``grok-build`` as an ``update-alternatives`` symlink
+        onto the ``cursor`` executable, and under root the exec guard refuses a
+        launcher whose resolved name differs from its own -- a vendor rename it
+        cannot tell from an impersonation. So the link is followed only when it
+        lands on one of this product's own launcher names, which is all the
+        rename ever does -- the whole name, since ``cursor.sh`` is not one of
+        them.
+
+        Following it unconditionally would hand the choice of binary to whoever
+        planted the link: a root scan reads launcher paths under every home, so
+        any account could point one at an unrelated root-owned executable and
+        have it run. Off our own names the original path is kept and the guard
+        refuses it, exactly as before.
+        """
+        probe = str(binary)
+        resolved = os.path.realpath(probe)
+        if Path(resolved).name in _BINARY_NAMES:
+            probe = resolved
+        out = run_command([probe, "--version"], VERSION_TIMEOUT)
+        return extract_version_number(out) if out else None
+
     def get_version(self) -> Optional[str]:
         for binary in _SYSTEM_PATHS:
             try:
                 if binary.exists():
-                    out = run_command([str(binary), "--version"], VERSION_TIMEOUT)
-                    if out:
-                        return extract_version_number(out)
+                    version = self._version_from(binary)
+                    if version:
+                        return version
             except Exception:
                 continue
 
@@ -111,17 +139,26 @@ class LinuxCursorDetector(BaseToolDetector):
                 binary = user_home / rel
                 try:
                     if binary.exists():
-                        out = run_command([str(binary), "--version"], VERSION_TIMEOUT)
-                        if out:
-                            return extract_version_number(out)
+                        version = self._version_from(binary)
+                        if version:
+                            return version
                 except Exception:
                     continue
 
+        # A bare argv[0] is passed through unchecked -- the exec guard only vets
+        # absolute paths -- so a root scan resolves the name first. Unprivileged
+        # there is nothing to escalate, and the guard would refuse a
+        # group-writable ancestor (/nix/store's normal layout), costing the
+        # version and reporting a 3.32 box as Cursor.
+        resolve = _which_no_cwd if _running_as_root() else shutil.which
         for name in _BINARY_NAMES:
             try:
-                out = run_command([name, "--version"], VERSION_TIMEOUT)
-                if out:
-                    return extract_version_number(out)
+                resolved = resolve(name)
+                if not resolved:
+                    continue
+                version = self._version_from(resolved)
+                if version:
+                    return version
             except Exception:
                 continue
         return None

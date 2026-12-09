@@ -15,7 +15,9 @@ from typing import List, Dict, Optional, Tuple
 
 from .constants import MAX_CONFIG_FILE_SIZE, MAX_SEARCH_DEPTH, SKIP_DIRS, SKIP_SYSTEM_DIRS
 from .mcp_extraction_helpers import is_home_dotdir_descendant
-from .project_dir_index import dispatch_matches, dispatch_file_matches
+from .project_dir_index import (
+    dispatch_matches, dispatch_file_matches, marker_glob_pattern,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -666,7 +668,7 @@ def extract_project_level_rules_with_fallback(
                 continue
         if file_marker_names and extract_from_file_func is not None:
             for name in sorted(file_marker_names):
-                for marker in root_path.rglob(name):
+                for marker in root_path.rglob(marker_glob_pattern(name)):
                     try:
                         if marker.is_symlink() or not marker.is_file():
                             continue

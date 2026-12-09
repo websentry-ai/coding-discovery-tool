@@ -1,18 +1,44 @@
 """
 Shared TOML MCP config parsing helpers.
 
-Used by both macOS and Windows Codex extractors to avoid duplication.
+Used by the Codex extractors on every platform, and by the Grok CLI ones: both
+tools keep their MCP servers in a ``config.toml`` under a hidden home directory,
+in the same ``[mcp_servers.*]`` shape, so one parser serves both.
 """
 
 import logging
+import os
 import re
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
 
+from .agent_host_identity import GROK_CLI_TOOL_NAME, grok_config_dir
 from .mcp_extraction_helpers import (
+    _MCP_PROJECT_SKIP_ID,
     _accumulate_per_user_with_fallback,
+    is_home_dotdir_descendant,
     transform_mcp_servers_to_array,
 )
+from .constants import MAX_CONFIG_FILE_SIZE
+from .path_containment import NotContainedError, open_contained, owned_boundary
+# The boundary must carry the same normalisation open_contained compares
+# against, or on a case-insensitive filesystem nothing ever matches.
+from .path_containment import _real as _real_dir
+from .project_dir_index import dispatch_matches
+
+# The strict parser, which the regex reader below only stands in for when neither
+# import works. Without it a multi-line ``args`` list reads as the string "[", and
+# macOS's system python -- the one install.sh may pick -- is still 3.9.
+try:
+    import tomllib as _toml
+except ImportError:  # Python < 3.11: tomli, the same parser, bundled with discovery
+    try:
+        from ._vendor import tomli as _toml
+    except ImportError:  # pragma: no cover - direct-script execution fallback
+        try:
+            from _vendor import tomli as _toml
+        except ImportError:
+            _toml = None
 
 logger = logging.getLogger(__name__)
 
@@ -21,8 +47,12 @@ TOOL_NAME = "Codex"
 PARENT_LEVELS = 1  # ~/.codex/config.toml -> 1 level up = ~/.codex
 
 # Pattern matches both camelCase [mcpServers.*] and snake_case [mcp_servers.*] formats
+# ``[^\S\n]*(?:#[^\n]*)?`` is the trailing comment a header may carry: without
+# it the fallback matched a bare header only, losing the whole table on the
+# versions with no tomllib while 3.11 and later read it.
+_SECTION_HEADER_TAIL = r'[^\S\n]*(?:#[^\n]*)?\n'
 _MCP_SERVERS_SECTION_PATTERN = re.compile(
-    r'\[mcp_?[Ss]ervers\.([^\]]+)\]\s*\n(.*?)(?=\n\s*\[|\Z)',
+    r'\[mcp_?[Ss]ervers\.([^\]]+)\]' + _SECTION_HEADER_TAIL + r'(.*?)(?=\n\s*\[|\Z)',
     re.MULTILINE | re.DOTALL
 )
 _KEY_VALUE_PATTERN = re.compile(
@@ -116,6 +146,17 @@ def _parse_server_section(section_content: str) -> Dict[str, Any]:
     return server_config
 
 
+def _without_bom(content: str) -> str:
+    """TOML content with a leading byte order mark removed.
+
+    An editor on Windows writes one, ``tomllib`` then rejects the whole document
+    and the 3.9 regex fallback does not -- so a file read fine on one Python
+    version and came back empty on another. Stripped at every entry point that
+    takes raw content, because the callers decode in different places.
+    """
+    return content.lstrip("\ufeff")
+
+
 def parse_toml_mcp_servers(content: str) -> Optional[Dict[str, Dict[str, Any]]]:
     """
     Parse MCP servers from TOML content. Returns a dict keyed by server name.
@@ -124,14 +165,13 @@ def parse_toml_mcp_servers(content: str) -> Optional[Dict[str, Dict[str, Any]]]:
     Nested sub-tables (e.g. [mcp_servers.foo.http_headers]) are dropped so they
     don't surface as spurious top-level entries or leak secrets outward.
     """
-    try:
-        import tomllib
-    except ImportError:
+    content = _without_bom(content)
+    if _toml is None:
         return _parse_toml_mcp_servers_regex(content)
 
     try:
-        data = tomllib.loads(content)
-    except tomllib.TOMLDecodeError as e:
+        data = _toml.loads(content)
+    except _toml.TOMLDecodeError as e:
         logger.warning("Failed to parse TOML config: %s", e)
         return None
 
@@ -190,6 +230,24 @@ def _calculate_config_path(config_path: Path, parent_levels: int) -> Path:
     return result_path
 
 
+def _toml_mcp_config_from_content(
+    content: str,
+    config_path: Path,
+    parent_levels: int
+) -> Optional[Dict[str, Union[str, List[Dict[str, Any]]]]]:
+    """The MCP servers in already-read TOML content, keyed by the path above it."""
+    mcp_servers_obj = parse_toml_mcp_servers(content)
+    if not mcp_servers_obj:
+        return None
+    mcp_servers_array = transform_mcp_servers_to_array(mcp_servers_obj)
+    if not mcp_servers_array:
+        return None
+    return {
+        "path": str(_calculate_config_path(config_path, parent_levels)),
+        "mcpServers": mcp_servers_array,
+    }
+
+
 def read_codex_toml_mcp_config(
     config_path: Path,
     tool_name: str = TOOL_NAME,
@@ -208,21 +266,7 @@ def read_codex_toml_mcp_config(
     """
     try:
         content = config_path.read_text(encoding='utf-8', errors='replace')
-        mcp_servers_obj = parse_toml_mcp_servers(content)
-
-        if not mcp_servers_obj:
-            return None
-
-        mcp_servers_array = transform_mcp_servers_to_array(mcp_servers_obj)
-
-        if not mcp_servers_array:
-            return None
-
-        global_config_path = _calculate_config_path(config_path, parent_levels)
-        return {
-            "path": str(global_config_path),
-            "mcpServers": mcp_servers_array
-        }
+        return _toml_mcp_config_from_content(content, config_path, parent_levels)
     except PermissionError as e:
         logger.warning(
             f"Permission denied reading global {tool_name} MCP config {config_path}: {e}"
@@ -280,4 +324,198 @@ def extract_codex_global_mcp_config_with_admin_support(
         read_codex_toml_mcp_config,
         tool_name,
         parent_levels,
+    )
+
+
+# The Grok CLI reads two config roots at once. This is its own, in the same TOML
+# shape as Codex, so the parser above is reused rather than copied; Cursor's
+# files are the other root, collected by the Cursor CLI extractors. The file is
+# absent whenever no default was ever overridden, which the vendor's reference
+# documents as the normal state, so nothing here treats that as a failure.
+
+GROK_DIR_NAME = ".grok"
+GROK_CONFIG_FILENAME = "config.toml"
+_READ_CHUNK = 64 * 1024
+# <grok home>/config.toml -> 1 level up = <grok home>, matching Codex's global key.
+GROK_PARENT_LEVELS = 1
+# <project>/.grok/config.toml -> 2 levels up = <project>
+GROK_PROJECT_PARENT_LEVELS = 2
+
+
+def read_grok_toml_mcp_config(
+    config_path: Path,
+    boundary_real: str,
+    parent_levels: int = GROK_PARENT_LEVELS,
+    check_owner: bool = True
+) -> Optional[Dict[str, Union[str, List[Dict[str, Any]]]]]:
+    """The MCP servers in one Grok CLI ``config.toml``, or None.
+
+    Checked and opened in one step, and read from that descriptor, so a
+    ``config.toml`` replaced by a link to another user's file is refused rather
+    than reported against whoever planted it.
+
+    ``check_owner`` requires the file's owner to match the boundary's. That holds
+    for a home-rooted boundary, where a foreign owner is a real signal. It does
+    not hold against a project directory: a repo deployed under root carries its
+    user's config legitimately, and requiring a match would drop it while
+    stopping nothing, since writing that directory already allows a plain
+    ``.cursor/mcp.json`` the sibling reader takes unchecked.
+    """
+    content = _read_grok_config_text(config_path, boundary_real, check_owner)
+    if content is None:
+        return None
+    try:
+        return _toml_mcp_config_from_content(content, config_path, parent_levels)
+    except Exception as e:
+        logger.warning(f"Could not parse {GROK_CLI_TOOL_NAME} config {config_path}: {e}")
+        return None
+
+
+def _read_grok_config_text(
+    config_path: Path,
+    boundary_real: str,
+    check_owner: bool = True
+) -> Optional[str]:
+    """One Grok ``config.toml``, read inside ``boundary_real``, or None.
+
+    Both readers of this file go through here, so the containment rules cannot
+    drift apart between them.
+    """
+    try:
+        fd = open_contained(config_path, boundary_real, check_owner=check_owner)
+    except NotContainedError as e:
+        # The error names which rule refused it -- resolving outside the boundary,
+        # a link, or a foreign owner -- since "outside" alone is ambiguous.
+        logger.warning(f"Refusing {GROK_CLI_TOOL_NAME} config: {e}")
+        return None
+    except FileNotFoundError:
+        return None  # the usual case: no default was ever overridden
+    except (PermissionError, OSError) as e:
+        logger.debug(f"Could not open {GROK_CLI_TOOL_NAME} config {config_path}: {e}")
+        return None
+    try:
+        raw = _read_all(fd, MAX_CONFIG_FILE_SIZE + 1)
+    except (PermissionError, OSError) as e:
+        logger.warning(f"Could not read {GROK_CLI_TOOL_NAME} config {config_path}: {e}")
+        return None
+    finally:
+        os.close(fd)
+    if len(raw) > MAX_CONFIG_FILE_SIZE:
+        # Half a TOML table parses into a truncated command, which would be
+        # reported as the real one. Skip the file instead.
+        logger.warning(
+            f"Skipping {GROK_CLI_TOOL_NAME} config {config_path}: over the "
+            f"{MAX_CONFIG_FILE_SIZE} byte limit"
+        )
+        return None
+    return raw.decode("utf-8", errors="replace")
+
+
+def _read_all(fd: int, limit: int) -> bytes:
+    """Up to ``limit`` bytes from ``fd``; a short read is continued, not taken as EOF."""
+    chunks: List[bytes] = []
+    got = 0
+    while got < limit:
+        chunk = os.read(fd, min(_READ_CHUNK, limit - got))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        got += len(chunk)
+    return b"".join(chunks)
+
+
+def collect_grok_global_mcp_configs(user_homes: Iterable[Path]) -> List[Dict]:
+    """Each given user's own ``config.toml``, reported against that home.
+
+    A root scan reads every home and its own: root runs the tool like any other
+    user, and nothing else would report its config.
+
+    Keyed to the home wherever the config root sits, so one root is one row --
+    the row the rules beside this file take, and the row Cursor's global servers
+    take, which is what lets the native half take precedence over the compat
+    half. De-duplicated by config root, so two homes sharing one are read once.
+
+    Bounded by the home when the config root is inside it, so the owner the file
+    is matched against is the account rather than whoever owns the config
+    directory. A relocated root is outside the home, so there it falls back to
+    the root itself; bounding to the home would refuse the file the account
+    declared.
+    """
+    configs: List[Dict] = []
+    seen = set()
+    for user_home in user_homes:
+        config_dir = grok_config_dir(user_home)
+        if config_dir is None:
+            continue
+        in_home = owned_boundary(user_home, config_dir)
+        key = _real_dir(config_dir)
+        if key in seen:
+            continue
+        seen.add(key)
+        boundary = _real_dir(user_home) if in_home else key
+        try:
+            config = read_grok_toml_mcp_config(config_dir / GROK_CONFIG_FILENAME, boundary)
+        except Exception as e:  # one unreadable home must not cost the others theirs
+            logger.warning(f"Skipping {GROK_CLI_TOOL_NAME} config under {user_home}: {e}")
+            continue
+        if config:
+            # Keyed to the home, as every tool's global config is and as the
+            # rules beside this file are: one config root belongs on one row.
+            # It is also what lets the native half take precedence over the
+            # compat half, which is resolved within a row.
+            config["path"] = str(user_home)
+            configs.append(config)
+    return configs
+
+
+def extract_grok_mcp_from_dir(
+    grok_dir: Path,
+    configs: List[Dict],
+    global_grok_dir: Optional[Path] = None
+) -> None:
+    """Append the MCP servers in one ``.grok`` directory's ``config.toml``.
+
+    ``global_grok_dir`` is the user's own Grok home, skipped here because the
+    global pass already read it.
+    """
+    if global_grok_dir is not None and _real_dir(grok_dir) == _real_dir(global_grok_dir):
+        return
+    # The boundary comes from the project the walk found, never from the
+    # ``.grok`` inside it: a linked ``.grok`` resolves to its target, so a
+    # boundary taken from it would always contain itself, and a link planted in
+    # one user's tree would pull another user's servers onto their row.
+    config = read_grok_toml_mcp_config(
+        grok_dir / GROK_CONFIG_FILENAME,
+        _real_dir(grok_dir.parent),
+        GROK_PROJECT_PARENT_LEVELS,
+        check_owner=False,
+    )
+    if config:
+        configs.append(config)
+
+
+def walk_for_grok_toml_mcp_configs(
+    root_path: Path,
+    current_dir: Path,
+    configs: List[Dict],
+    global_grok_dir: Optional[Path],
+    should_skip_func: Callable[[Path], bool],
+    current_depth: int = 0,
+) -> None:
+    """Walk a subtree for ``<project>/.grok/config.toml`` via the shared index.
+
+    The prune and the skip id are deliberately the same ones every other
+    project-level MCP walk uses, so this tool is served the index those walks
+    already built instead of adding another pass over the disk.
+
+    ``current_depth`` is unused and exists for call-site compatibility with the
+    shared project-level helpers, which pass it positionally.
+    """
+    def prune(item: Path) -> bool:
+        return should_skip_func(item) or is_home_dotdir_descendant(item)
+
+    dispatch_matches(
+        root_path, current_dir, prune, _MCP_PROJECT_SKIP_ID,
+        lambda name: name.lower() == GROK_DIR_NAME,
+        lambda grok_dir: extract_grok_mcp_from_dir(grok_dir, configs, global_grok_dir),
     )

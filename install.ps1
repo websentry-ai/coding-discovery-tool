@@ -159,6 +159,13 @@ function Main {
         exit 1
     }
 
+    $pythonCmd = Get-PythonCommand
+    if (-not $pythonCmd) { Write-ErrorMessage "Python 3 required but not found."; exit 1 }
+
+    if (-not (Get-Repository)) { Write-ErrorMessage "Failed to download repository."; exit 1 }
+
+    # Point at the user profile only after git and the python probe ran: as SYSTEM they must not read
+    # the user's .gitconfig or site-packages. python runs with -s below for the same reason.
     $CurrentID = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
     if ($CurrentID -eq "NT AUTHORITY\SYSTEM") {
         Write-Info "Running as SYSTEM. Attempting to target console user..."
@@ -180,6 +187,12 @@ function Main {
                 
                 if (Test-Path $UserDir) {
                     Write-Success "Targeting user profile: $CleanUser"
+                    # curl uses the first .curlrc/_curlrc it finds, CURL_HOME first (older Windows builds read only
+                    # _curlrc); these empty ones hide the user's. Set before the switch so a failure leaves it untouched.
+                    foreach ($rc in ".curlrc", "_curlrc") {
+                        New-Item -ItemType File -Path (Join-Path $TEMP_DIR $rc) -Force -ErrorAction Stop | Out-Null
+                    }
+                    $env:CURL_HOME    = $TEMP_DIR
                     $env:USERPROFILE  = $UserDir
                     $env:APPDATA      = "$UserDir\AppData\Roaming"
                     $env:LOCALAPPDATA = "$UserDir\AppData\Local"
@@ -195,11 +208,6 @@ function Main {
         }
     }
 
-    $pythonCmd = Get-PythonCommand
-    if (-not $pythonCmd) { Write-ErrorMessage "Python 3 required but not found."; exit 1 }
-
-    if (-not (Get-Repository)) { Write-ErrorMessage "Failed to download repository."; exit 1 }
-
     $previousApiKey = $env:UNBOUND_API_KEY
     Push-Location $TEMP_DIR
     try {
@@ -207,12 +215,12 @@ function Main {
         # so the key and the server config stay out of Win32_Process.CommandLine.
         if ($McpScan) {
             $env:UNBOUND_API_KEY = $ApiKey
-            $pythonArgs = @("-m", "scripts.coding_discovery_tools.scan_single_mcp_server", "--name", $McpServerName, "--domain", $Domain)
+            $pythonArgs = @("-s", "-m", "scripts.coding_discovery_tools.scan_single_mcp_server", "--name", $McpServerName, "--domain", $Domain)
         } else {
             # NOTE: --api-key appears in the Python process command line (Win32_Process.CommandLine /
             # Event Log 4688). This is a pre-existing limitation of the Python entry point,
             # the wrapper already avoids exposing the key at the PS level.
-            $pythonArgs = @("-m", "scripts.coding_discovery_tools.ai_tools_discovery", "--api-key", $ApiKey, "--domain", $Domain)
+            $pythonArgs = @("-s", "-m", "scripts.coding_discovery_tools.ai_tools_discovery", "--api-key", $ApiKey, "--domain", $Domain)
             if ($AppName) { $pythonArgs += @("--app_name", $AppName) }
         }
         

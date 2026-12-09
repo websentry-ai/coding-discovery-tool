@@ -32,7 +32,8 @@ import shutil
 from pathlib import Path
 from typing import List, Mapping, Optional
 
-from .path_containment import is_within, owned_boundary
+from .path_containment import home_for_path, is_within, owned_boundary
+from .utils import _is_own_passwd_home
 
 #: What a switched or freshly installed Grok CLI reports as.
 GROK_CLI_TOOL_NAME = "Grok CLI"
@@ -56,18 +57,42 @@ def _real(path) -> str:
     return os.path.normcase(os.path.realpath(str(path)))
 
 
+def _rooted_override(env: Mapping[str, str], name: str) -> Optional[Path]:
+    """An override directory, counted only when it names one from a root.
+
+    A working-directory-relative one names whatever sits under the scan's own
+    cwd, which is not where the CLI ran, and no home test can see through it --
+    so an unrelated directory would be read and keyed to this user.
+
+    Rooted is the test. ``is_absolute`` is too strict, calling ``\\opt\\grok``
+    relative because it is rooted on the current drive rather than naming one;
+    ``anchor`` is too loose, accepting ``C:temp``, which has a drive and is still
+    resolved against the working directory on it.
+    """
+    value = (env.get(name) or "").strip()
+    if not value:
+        return None
+    candidate = Path(value)
+    return candidate if candidate.root else None
+
+
 def grok_home(user_home, environ: Optional[Mapping[str, str]] = None) -> Path:
-    """The Grok CLI's config and install root, ``$GROK_HOME`` or ``~/.grok``."""
+    """The Grok CLI's config root, ``$GROK_HOME`` or ``~/.grok``.
+
+    The config root only. ``$GROK_HOME`` does not move the install: the switch
+    leaves the agent host in ``~/.grok/bin`` and keeps the commands pointing
+    there, so use :func:`_grok_install_boundaries` to decide what a command runs.
+    """
     env = os.environ if environ is None else environ
-    override = (env.get("GROK_HOME") or "").strip()
-    return Path(override) if override else Path(user_home) / ".grok"
+    override = _rooted_override(env, "GROK_HOME")
+    return override if override is not None else Path(user_home) / ".grok"
 
 
 def grok_bin_dir(user_home, environ: Optional[Mapping[str, str]] = None) -> Path:
     """Where a fresh install puts ``grok``, ``$GROK_BIN_DIR`` or ``<grok home>/bin``."""
     env = os.environ if environ is None else environ
-    override = (env.get("GROK_BIN_DIR") or "").strip()
-    return Path(override) if override else grok_home(user_home, env) / "bin"
+    override = _rooted_override(env, "GROK_BIN_DIR")
+    return override if override is not None else grok_home(user_home, env) / "bin"
 
 
 def cursor_cli_install_roots(user_home) -> List[Path]:
@@ -84,19 +109,78 @@ def cursor_cli_install_roots(user_home) -> List[Path]:
     ]
 
 
-def _grok_boundary(user_home, environ: Optional[Mapping[str, str]] = None) -> Optional[str]:
-    """Real path of the Grok home, or None when it is not really this user's.
+def _grok_install_boundaries(
+    user_home,
+    environ: Optional[Mapping[str, str]] = None,
+) -> List[str]:
+    """Real paths a Grok CLI install can legitimately live under.
 
-    The default ``~/.grok`` has to resolve inside the home it was built from. A
-    user can point their own at another user's, and a root scan would otherwise
-    credit that user's install, and its version, to the one who planted the link.
-    An explicit ``GROK_HOME`` is a deliberate relocation and is taken as given.
+    Both roots, because ``$GROK_HOME`` moves the config and not the install: the
+    switch leaves the agent host at ``~/.grok/bin/agent-host`` and keeps ``grok``
+    pointing there whatever the variable says. Reading the install out of the
+    relocated root alone found nothing, so a user who sets it had their switched
+    CLI reported as an unswitched Cursor CLI -- the device left the inventory
+    rather than changing which product it reported.
+
+    Each root on its own terms. The default has to resolve inside the home it was
+    built from: a user can point their own ``~/.grok`` at another user's, and a
+    root scan would otherwise credit that install, and its version, to whoever
+    planted the link. An explicit relocation is a deliberate act and is taken as
+    given -- for the account that set it, as in :func:`grok_config_dir`: the
+    variable describes this process, so a privileged scan would otherwise credit
+    every home it walks with the scanner's own relocation.
     """
-    home = grok_home(user_home, environ)
-    env = os.environ if environ is None else environ
-    if (env.get("GROK_HOME") or "").strip():
-        return _real(home)
-    return owned_boundary(user_home, home)
+    if environ is None:
+        environ = os.environ if _is_own_passwd_home(Path(user_home)) else {}
+    env = environ
+    roots = []
+    default = owned_boundary(user_home, Path(user_home) / ".grok")
+    if default is not None:
+        roots.append(default)
+    if _rooted_override(env, "GROK_HOME") is not None:
+        relocated = _real(grok_home(user_home, env))
+        if relocated not in roots:
+            roots.append(relocated)
+    return roots
+
+
+def grok_config_dir(user_home, environ: Optional[Mapping[str, str]] = None) -> Optional[Path]:
+    """One user's Grok config directory, or None when it is not theirs.
+
+    Two rules, both needed. ``$GROK_HOME`` describes the account this process
+    runs as, so it is honoured for that account's own home and ignored for the
+    other homes a privileged scan walks, which would otherwise all be credited
+    with the scanner's relocation; privilege alone is no reason to ignore it,
+    which only costs a privileged scan its own config. And it must resolve inside
+    that user's own home, because a report carries only projects under the home
+    it belongs to.
+
+    A ``$GROK_HOME`` out of every home is still this account's own config, so it
+    is read and keyed to the home that owns the account. A root the account did
+    not declare, or one naming a DIFFERENT home, is refused: a default root that
+    lands outside the home is a link, and the config it points at is not this
+    user's.
+
+    Returned as the path a reader would recognise, not resolved, because that is
+    what the report keys projects by. Resolve it for a containment boundary.
+    """
+    if environ is None:
+        environ = os.environ if _is_own_passwd_home(Path(user_home)) else {}
+    config_dir = grok_home(user_home, environ)
+    if owned_boundary(user_home, config_dir):
+        return config_dir
+    # Only an override is a relocation the account declared, and only the account
+    # being scanned can set one. A default root that lands outside the home got
+    # there by a link, which on a root scan may point into another user's files.
+    if _rooted_override(environ, "GROK_HOME") is None:
+        return None
+    # Both spellings: macOS resolves ``/home`` through a firmlink, so the
+    # resolved path alone would not show that one named another user's home.
+    for named in (config_dir, _real(config_dir)):
+        other_home = home_for_path(named)
+        if other_home is not None and _real(other_home) != _real(user_home):
+            return None
+    return config_dir
 
 
 def agent_command_product(
@@ -114,9 +198,9 @@ def agent_command_product(
     except (OSError, ValueError):
         return None
 
-    boundary = _grok_boundary(user_home, environ)
-    if boundary is not None and is_within(target, boundary):
-        return PRODUCT_GROK
+    for boundary in _grok_install_boundaries(user_home, environ):
+        if is_within(target, boundary):
+            return PRODUCT_GROK
     for root in cursor_cli_install_roots(user_home):
         if is_within(target, _real(root)):
             return PRODUCT_CURSOR_CLI
@@ -138,9 +222,17 @@ def grok_cli_candidates(
     three of those commands at it, so it is already reachable through them --
     while switching back restores the commands and leaves the agent host behind,
     where treating it as an install reported the device as both products at once.
+
+    Both ``~/.grok/bin`` and any relocated bin directory are tried, because
+    ``$GROK_HOME`` moves the config root and not an install already in the
+    default one.
     """
     bin_dir = grok_bin_dir(user_home, environ)
-    candidates = [bin_dir / "grok", bin_dir / "grok.exe"]
+    bin_dirs = [bin_dir]
+    default_bin = Path(user_home) / ".grok" / "bin"
+    if _real(default_bin) != _real(bin_dir):
+        bin_dirs.append(default_bin)
+    candidates = [d / name for d in bin_dirs for name in ("grok", "grok.exe")]
     local_bin = Path(user_home) / ".local" / "bin"
     candidates += [local_bin / name for name in SWITCHABLE_COMMANDS]
     return candidates

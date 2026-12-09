@@ -15,12 +15,17 @@ from typing import List, Dict
 
 from ...coding_tool_base import BaseCursorRulesExtractor
 from ...constants import MAX_SEARCH_DEPTH, scan_dir_entries
-from ...cursor_rules_helpers import is_cursor_rule_md_file, is_agents_md_file, extract_cursor_rules_from_dir
+from ...cursor_rules_helpers import (
+    add_marker_rules_file,
+    is_user_scope_rules_file,
+    is_cursor_rule_md_file, is_agents_md_file, extract_cursor_rules_from_dir,
+    LEGACY_RULES_MARKERS,
+    symlinked_legacy_rules_file,
+)
 from ...macos_extraction_helpers import (
     add_rule_to_project,
     build_project_list,
     extract_and_add_rule,
-    extract_single_rule_file,
     find_cursor_project_root,
     extract_project_level_rules_with_fallback,
     is_user_level_tool_dir,
@@ -82,7 +87,7 @@ class MacOSCursorRulesExtractor(BaseCursorRulesExtractor):
                 return
 
             extract_cursor_rules_from_dir(
-                user_cursor_dir, extract_single_rule_file, find_cursor_project_root,
+                user_cursor_dir, find_cursor_project_root,
                 add_rule_to_project, projects_by_root, str(user_home), scope="user"
             )
 
@@ -104,7 +109,9 @@ class MacOSCursorRulesExtractor(BaseCursorRulesExtractor):
             """Wrapper to use shared walk helper with tool-specific extraction."""
             walk_for_tool_directories(
                 root, current, ".cursor", self._extract_rules_from_cursor_directory,
-                projects, current_depth
+                projects, current_depth,
+                file_marker_names=LEGACY_RULES_MARKERS,
+                extract_from_file_func=self._extract_legacy_rules_file,
             )
         
         extract_project_level_rules_with_fallback(
@@ -112,7 +119,9 @@ class MacOSCursorRulesExtractor(BaseCursorRulesExtractor):
             ".cursor",
             self._extract_rules_from_cursor_directory,
             walk_for_cursor_dirs,
-            projects_by_root
+            projects_by_root,
+            file_marker_names=LEGACY_RULES_MARKERS,
+            extract_from_file_func=self._extract_legacy_rules_file,
         )
 
 
@@ -130,17 +139,9 @@ class MacOSCursorRulesExtractor(BaseCursorRulesExtractor):
         # Extract .mdc and .md files from .cursor/ and .cursor/rules/
         project_root_path = cursor_dir.parent
         extract_cursor_rules_from_dir(
-            cursor_dir, extract_single_rule_file, find_cursor_project_root,
+            cursor_dir, find_cursor_project_root,
             add_rule_to_project, projects_by_root, str(project_root_path), scope="project"
         )
-
-        # Check for legacy .cursorrules file in project root (project scope)
-        legacy_file = project_root_path / ".cursorrules"
-        if legacy_file.exists() and legacy_file.is_file():
-            extract_and_add_rule(
-                legacy_file, find_cursor_project_root, add_rule_to_project,
-                projects_by_root, scope="project"
-            )
 
         try:
             for item in project_root_path.iterdir():
@@ -164,6 +165,29 @@ class MacOSCursorRulesExtractor(BaseCursorRulesExtractor):
                     continue
         except (PermissionError, OSError):
             pass
+
+        linked_legacy = symlinked_legacy_rules_file(cursor_dir.parent)
+        if linked_legacy is not None:
+            self._extract_legacy_rules_file(linked_legacy, projects_by_root,
+                                            vetted_link=True)
+
+    def _extract_legacy_rules_file(self, legacy_file: Path, projects_by_root: Dict[str, List[Dict]],
+                                   vetted_link: bool = False) -> None:
+        """One project's legacy ``.cursorrules``, found as a project-root marker.
+
+        Matched as a file in its own right, not beside a ``.cursor/`` directory:
+        the legacy format predates that directory and a repo that never migrated
+        has nothing else, so keying off the directory missed the project whole.
+        """
+        # A file directly in a home would invent a project rooted at the whole
+        # home, which the directory callback refuses too, and one in another
+        # tool's config dir is that tool's. The CLI does collect the home's own.
+        if is_user_level_tool_dir(legacy_file) or is_user_scope_rules_file(legacy_file):
+            return
+
+        add_marker_rules_file(legacy_file, find_cursor_project_root,
+                              add_rule_to_project, projects_by_root,
+                              vetted_link=vetted_link)
 
     def _walk_for_agents_md(
         self,

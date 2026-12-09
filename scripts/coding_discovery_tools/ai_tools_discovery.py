@@ -31,6 +31,9 @@ from typing import Dict, Iterator, List, Optional, Callable, Tuple
 # unbound-cli's discover.js (which pass --timeout and use a larger kill backstop).
 # 200 minutes. Pass --timeout <=0 to disable.
 DEFAULT_RUN_TIMEOUT_SECONDS = 12000
+# How long the abort path may take before the process is ended from outside it.
+# Comfortably over the bounded failure report it has to let finish.
+ABORT_BACKSTOP_SECONDS = 60
 
 # Ceiling on the queue drain (seconds). The queue is its own retry, so a backlog
 # that cannot go now waits for the next run rather than spending this one.
@@ -112,13 +115,15 @@ try:
         JunieRulesExtractorFactory,
         CursorCliSettingsExtractorFactory,
         CursorCliMCPConfigExtractorFactory,
+        GrokCliMCPConfigExtractorFactory,
+        GrokCliRulesExtractorFactory,
         CursorCliRulesExtractorFactory,
         CursorSkillsExtractorFactory,
         ClineSkillsExtractorFactory,
         VisualStudioMCPConfigExtractorFactory,
         VisualStudioRulesExtractorFactory,
     )
-    from .utils import _is_scanning_users_own_home, _windows_process_is_elevated, send_report_to_backend, send_scan_event, silence_sentry_on_this_thread, sentry_silenced, send_discovery_metrics, get_user_info, get_audit_user, get_all_users_macos, get_all_users_windows, get_all_users_linux, load_pending_reports, save_failed_reports, report_to_sentry, set_sentry_run_context, get_claude_subscription_type, get_cursor_subscription_type, get_auggie_subscription_type, in_container, _get_queue_file_path, tool_config_dirs_present, wsl_distros_present, vscode_editors_present, rejected_binaries, npm_prefix_state, newest_tool_config_dir_age_days, home_is_readable, windows_user_homes, windows_home_for_user, machine_global_binary_owned_by_user, vscode_bundles_probed, vscode_registry_state, cowork_probes, xcode_probes, copilot_xcode_probes, copilot_app_probes, vs_probes, windows_user_path_dirs, install_surface_listing
+    from .utils import _is_scanning_users_own_home, _windows_process_is_elevated, send_report_to_backend, send_scan_event, silence_sentry_on_this_thread, sentry_silenced, send_discovery_metrics, get_user_info, get_audit_user, get_all_users_macos, get_all_users_windows, get_all_users_linux, load_pending_reports, save_failed_reports, report_to_sentry, set_sentry_run_context, get_claude_subscription_type, plan_skip_reason, get_cursor_subscription_type, get_auggie_subscription_type, in_container, _get_queue_file_path, tool_config_dirs_present, wsl_distros_present, vscode_editors_present, rejected_binaries, npm_prefix_state, newest_tool_config_dir_age_days, home_is_readable, windows_user_homes, windows_home_for_user, machine_global_binary_owned_by_user, vscode_bundles_probed, vscode_registry_state, cowork_probes, xcode_probes, copilot_xcode_probes, copilot_app_probes, vs_probes, windows_user_path_dirs, install_surface_listing
     from .linux_extraction_helpers import linux_home_for_user
     from .logging_helpers import configure_logger, log_rules_details, log_mcp_details, log_settings_details
     from .settings_transformers import MACHINE_SCOPES, transform_settings_to_backend_format
@@ -128,6 +133,8 @@ try:
     from .vscode_extension_helpers import VSCODE_EDITOR_DISPLAY_NAMES, VSCODE_EDITOR_ROW_LABELS
     from .skill_folder_helpers import attach_skill_folders
     from .plugin_extraction_helpers import extract_claude_code_plugins, extract_cursor_plugins, build_plugin_install_path_lookup, extract_plugin_skills
+    from .agent_host_identity import GROK_CLI_TOOL_NAME
+    from .cursor_rules_helpers import collect_grok_global_rules
     from .path_containment import owned_boundary
     from .s3_uploader import compute_payload_hash
     from .shared_contents import has_repeated_texts
@@ -206,13 +213,15 @@ except ImportError:
         JunieRulesExtractorFactory,
         CursorCliSettingsExtractorFactory,
         CursorCliMCPConfigExtractorFactory,
+        GrokCliMCPConfigExtractorFactory,
+        GrokCliRulesExtractorFactory,
         CursorCliRulesExtractorFactory,
         CursorSkillsExtractorFactory,
         ClineSkillsExtractorFactory,
         VisualStudioMCPConfigExtractorFactory,
         VisualStudioRulesExtractorFactory,
     )
-    from scripts.coding_discovery_tools.utils import _is_scanning_users_own_home, _windows_process_is_elevated, send_report_to_backend, send_scan_event, silence_sentry_on_this_thread, sentry_silenced, send_discovery_metrics, get_user_info, get_audit_user, get_all_users_macos, get_all_users_windows, get_all_users_linux, load_pending_reports, save_failed_reports, report_to_sentry, set_sentry_run_context, get_claude_subscription_type, get_cursor_subscription_type, get_auggie_subscription_type, in_container, _get_queue_file_path, tool_config_dirs_present, wsl_distros_present, vscode_editors_present, rejected_binaries, npm_prefix_state, newest_tool_config_dir_age_days, home_is_readable, windows_user_homes, windows_home_for_user, machine_global_binary_owned_by_user, vscode_bundles_probed, vscode_registry_state, cowork_probes, xcode_probes, copilot_xcode_probes, copilot_app_probes, vs_probes, windows_user_path_dirs, install_surface_listing
+    from scripts.coding_discovery_tools.utils import _is_scanning_users_own_home, _windows_process_is_elevated, send_report_to_backend, send_scan_event, silence_sentry_on_this_thread, sentry_silenced, send_discovery_metrics, get_user_info, get_audit_user, get_all_users_macos, get_all_users_windows, get_all_users_linux, load_pending_reports, save_failed_reports, report_to_sentry, set_sentry_run_context, get_claude_subscription_type, plan_skip_reason, get_cursor_subscription_type, get_auggie_subscription_type, in_container, _get_queue_file_path, tool_config_dirs_present, wsl_distros_present, vscode_editors_present, rejected_binaries, npm_prefix_state, newest_tool_config_dir_age_days, home_is_readable, windows_user_homes, windows_home_for_user, machine_global_binary_owned_by_user, vscode_bundles_probed, vscode_registry_state, cowork_probes, xcode_probes, copilot_xcode_probes, copilot_app_probes, vs_probes, windows_user_path_dirs, install_surface_listing
     from scripts.coding_discovery_tools.linux_extraction_helpers import linux_home_for_user
     from scripts.coding_discovery_tools.logging_helpers import configure_logger, log_rules_details, log_mcp_details, log_settings_details
     from scripts.coding_discovery_tools.settings_transformers import MACHINE_SCOPES, transform_settings_to_backend_format
@@ -222,6 +231,8 @@ except ImportError:
     from scripts.coding_discovery_tools.vscode_extension_helpers import VSCODE_EDITOR_DISPLAY_NAMES, VSCODE_EDITOR_ROW_LABELS
     from scripts.coding_discovery_tools.skill_folder_helpers import attach_skill_folders
     from scripts.coding_discovery_tools.plugin_extraction_helpers import extract_claude_code_plugins, extract_cursor_plugins, build_plugin_install_path_lookup, extract_plugin_skills
+    from scripts.coding_discovery_tools.agent_host_identity import GROK_CLI_TOOL_NAME
+    from scripts.coding_discovery_tools.cursor_rules_helpers import collect_grok_global_rules
     from scripts.coding_discovery_tools.path_containment import owned_boundary
     from scripts.coding_discovery_tools.s3_uploader import compute_payload_hash
     from scripts.coding_discovery_tools.shared_contents import has_repeated_texts
@@ -254,10 +265,15 @@ _AUGMENT_CACHE_UNSET = object()
 _METRIC_NAME_ILLEGAL = re.compile(r"[^a-zA-Z0-9_.\-]")
 
 
-# Artifact extraction routes on the reported name. The editor ships as Devin
-# Desktop since the rebrand, but its rules, skills and MCP still key on the
-# original name, so route the new one to it.
-_ROUTING_ALIASES = {"devin desktop": "windsurf", "grok build": "cursor"}
+# Rebrands: one product renamed, still reading the files it always did, so the
+# new name is routed to the old one every artifact path keys on. The mapping is
+# total -- the two names are the same product -- which is what lets every caller
+# use the result without qualification. A tool that merely BORROWS another's
+# files does not belong here; it gets its own branch instead.
+_ROUTING_ALIASES = {
+    "devin desktop": "windsurf",
+    "grok build": "cursor",
+}
 
 
 def _assign_detector_group(detector, tool_info) -> None:
@@ -273,6 +289,109 @@ def _routing_name(tool) -> str:
     """The lowercased name the artifact branches switch on."""
     name = (tool.get("name") or "").lower()
     return _ROUTING_ALIASES.get(name, name)
+
+
+# The timer standing in for SIGALRM where there is no alarm, kept so it can be
+# cancelled again.
+_exit_backstop: List = [None]
+
+
+def _backstop_seconds(seconds) -> int:
+    """At least one second: zero cancels an alarm and fires a timer at once."""
+    try:
+        return max(1, int(seconds))
+    except (TypeError, ValueError):
+        return ABORT_BACKSTOP_SECONDS
+
+
+def _alarm_is_blocked() -> bool:
+    """Whether SIGALRM is blocked, and so cannot be delivered however it is set.
+
+    An inherited mask survives exec, so a run can start with it already blocked.
+    Unknown counts as blocked: claiming a bound that does not hold is the one
+    answer that leaves a stalled run with nothing to end it.
+    """
+    try:
+        return signal.SIGALRM in signal.pthread_sigmask(signal.SIG_BLOCK, [])
+    except (AttributeError, ValueError, OSError):
+        return True
+
+
+def _arm_exit_backstop(seconds: int) -> bool:
+    """End the process within ``seconds`` whatever the interpreter is doing.
+
+    Cleanup waits on locks, threads and the network, so if one of those never
+    returns then no Python runs again and no in-process timer can fire.
+
+    Both mechanisms are armed because each covers the other's blind spot: an
+    alarm needs no interpreter, so it survives a thread that never yields the
+    GIL, while the timer still fires if an inherited SIG_IGN disposition leaves
+    the alarm inert -- and Windows has no alarm at all.
+
+    Nothing here may raise into the abort: a throw would skip the lock release
+    and the failed report that follow it. The timer is recorded before either
+    half is live, so a half that armed is always one the disarm can find.
+
+    Returns whether a half is really holding the exit. The caller drops repeat
+    termination requests on the strength of that, so it must not be assumed.
+    """
+    seconds = _backstop_seconds(seconds)
+    armed = False
+    backstop = threading.Timer(seconds, lambda: os._exit(1))
+    backstop.daemon = True
+    # This slot is module-wide while the abort's flags are per-run, so a second
+    # arm in one process would otherwise leave the first timer running past
+    # every disarm -- to fire os._exit(1) later, out of any run's reach.
+    previous, _exit_backstop[0] = _exit_backstop[0], backstop
+    if previous is not None:
+        previous.cancel()
+    if hasattr(signal, "alarm"):
+        try:
+            signal.alarm(seconds)
+            # Setting it is not holding it. It has to be deliverable AND end the
+            # run: an inherited SIG_IGN leaves it inert, a handler someone else
+            # installed need not exit, and a blocked signal never arrives at all
+            # while still reading as the default action.
+            if (signal.getsignal(signal.SIGALRM) is signal.SIG_DFL
+                    and not _alarm_is_blocked()):
+                armed = True
+        except (ValueError, OSError):
+            pass
+    try:
+        backstop.start()
+        armed = True
+    except RuntimeError:
+        # Out of threads -- which is itself a plausible reason the run stalled.
+        # A cancel on a timer that never started is harmless.
+        pass
+    return armed
+
+
+def _disarm_exit_backstop() -> None:
+    """Drop the backstop once the run no longer needs ending from outside.
+
+    It outlives the call that armed it, so anything that carries on instead of
+    exiting -- a watchdog firing into a clean finish, or a caller that stubs the
+    exit -- would otherwise be killed by it later.
+
+    Does nothing when no bound of ours is armed. A process has one alarm, and
+    main() runs in-process callers that may own it, so clearing it unconditionally
+    would cancel someone else's timeout on every clean run.
+    """
+    timer, _exit_backstop[0] = _exit_backstop[0], None
+    if timer is None:
+        return
+    if hasattr(signal, "alarm"):
+        try:
+            signal.alarm(0)
+        except (ValueError, OSError):
+            pass
+    timer.cancel()
+
+
+def _is_grok_cli(tool) -> bool:
+    """True for the switched terminal agent, whatever casing was reported."""
+    return (tool.get("name") or "").lower() == GROK_CLI_TOOL_NAME.lower()
 
 
 def _metric_safe_name(name: str) -> str:
@@ -862,6 +981,11 @@ class AIToolsDetector:
             self._cursor_cli_rules_extractor = CursorCliRulesExtractorFactory.create(self.system)
             self._cursor_cli_settings_extractor = CursorCliSettingsExtractorFactory.create(self.system)
             self._cursor_cli_mcp_extractor = CursorCliMCPConfigExtractorFactory.create(self.system)
+
+            # The Grok CLI's own config, which the Cursor CLI extractors above do
+            # not cover. Both run for it: it reads both roots at once.
+            self._grok_cli_mcp_extractor = GrokCliMCPConfigExtractorFactory.create(self.system)
+            self._grok_cli_rules_extractor = GrokCliRulesExtractorFactory.create(self.system)
         except ValueError as e:
             logger.error(f"Failed to initialize detectors: {e}")
             raise
@@ -1504,6 +1628,99 @@ class AIToolsDetector:
 
         return projects_dict
 
+    def _merge_grok_cli_native_mcp(self, projects_dict: Dict[str, Dict]) -> None:
+        """Add the Grok CLI's own MCP servers to a report built from Cursor's files.
+
+        The CLI reads both config roots at once, so this adds to the compat half
+        rather than replacing it. A device that never changed a default has no
+        native config at all, which is the common case and not a failure.
+
+        Where one server name is in both roots the native one is reported: that
+        is the precedence the vendor documents, and the compat server never runs.
+        """
+        if not self._grok_cli_mcp_extractor:
+            logger.warning(f"  ⚠ {GROK_CLI_TOOL_NAME} MCP extractor not available for this OS")
+            return
+
+        logger.info(f"  Extracting {GROK_CLI_TOOL_NAME} MCP configs from its own config...")
+        try:
+            native = self._grok_cli_mcp_extractor.extract_mcp_config()
+        except Exception as e:
+            logger.error(f"Error extracting {GROK_CLI_TOOL_NAME} MCP configs: {e}", exc_info=True)
+            report_to_sentry(
+                e, {"phase": "extract", "tool_name": GROK_CLI_TOOL_NAME}, level="warning"
+            )
+            return
+
+        if not native or not native.get("projects"):
+            logger.info(f"  ℹ No {GROK_CLI_TOOL_NAME} MCP configs in its own config")
+            return
+
+        logger.info(f"  ✓ Found {len(native['projects'])} own-config MCP project(s)")
+        # The vendor resolves a name conflict in favour of its own config root,
+        # so the native server is the one the CLI runs and the one to report.
+        self._merge_mcp_configs_into_projects(native["projects"], projects_dict,
+                                              incoming_wins=True)
+        log_mcp_details(projects_dict, GROK_CLI_TOOL_NAME)
+
+    def _merge_grok_cli_native_rules(self, projects_dict: Dict[str, Dict]) -> None:
+        """Add the Grok CLI's own global ``AGENTS.md`` to a report built from Cursor's files.
+
+        Project-level ``AGENTS.md`` arrives with the Cursor CLI rules, which match
+        it as a project-root marker; only the global one lives in a config root
+        that extractor never reads.
+        """
+        logger.info(f"  Extracting {GROK_CLI_TOOL_NAME} rules from its own config...")
+        try:
+            # Another user's home only when privileged, as the native MCP
+            # half of this config root requires: a home is world-readable on
+            # macOS. Own home always -- the scanning account need not be an
+            # enumerated user, and root is not.
+            elevated = (os.getuid() == 0 if hasattr(os, "getuid")
+                        else _windows_process_is_elevated())
+            homes = (_scan_user_homes() if elevated else []) + [Path.home()]
+            rules_projects = collect_grok_global_rules(homes)
+        except Exception as e:
+            logger.error(f"Error extracting {GROK_CLI_TOOL_NAME} rules: {e}", exc_info=True)
+            report_to_sentry(
+                e, {"phase": "extract", "tool_name": GROK_CLI_TOOL_NAME}, level="warning"
+            )
+            return
+
+        if not rules_projects:
+            logger.info(f"  ℹ No {GROK_CLI_TOOL_NAME} rules in its own config")
+            return
+
+        logger.info(f"  ✓ Found {len(rules_projects)} own-config rules file(s)")
+        self._merge_rules_into_projects(rules_projects, projects_dict)
+
+    def _merge_grok_cli_native_project_rules(self, projects_dict: Dict[str, Dict]) -> None:
+        """Add ``<project>/.grok/rules/*.md`` to a report built from Cursor's files.
+
+        Its own rules directory, which the Cursor extractors never look in. The
+        walk is served by the index the native MCP walk already builds.
+        """
+        if not self._grok_cli_rules_extractor:
+            logger.warning(f"  ⚠ {GROK_CLI_TOOL_NAME} rules extractor not available for this OS")
+            return
+
+        logger.info(f"  Extracting {GROK_CLI_TOOL_NAME} project rules from its own directory...")
+        try:
+            rules_projects = self._grok_cli_rules_extractor.extract_all_grok_cli_rules()
+        except Exception as e:
+            logger.error(f"Error extracting {GROK_CLI_TOOL_NAME} project rules: {e}", exc_info=True)
+            report_to_sentry(
+                e, {"phase": "extract", "tool_name": GROK_CLI_TOOL_NAME}, level="warning"
+            )
+            return
+
+        if not rules_projects:
+            logger.info(f"  ℹ No {GROK_CLI_TOOL_NAME} project rules directories")
+            return
+
+        logger.info(f"  ✓ Found {len(rules_projects)} own-directory rules project(s)")
+        self._merge_rules_into_projects(rules_projects, projects_dict)
+
     def _merge_desktop_surface_claudeai_connectors(self, projects_dict: Dict[str, Dict]) -> None:
         """Add the claude.ai connector project to a desktop-app surface's report."""
         connector_projects: List[Dict] = []
@@ -1822,7 +2039,8 @@ class AIToolsDetector:
     def _merge_mcp_configs_into_projects(
         self,
         mcp_projects: List[Dict],
-        projects_dict: Dict[str, Dict]
+        projects_dict: Dict[str, Dict],
+        incoming_wins: bool = False
     ) -> None:
         """
         Merge MCP configs into projects dictionary.
@@ -1830,6 +2048,11 @@ class AIToolsDetector:
         Args:
             mcp_projects: List of MCP project configs
             projects_dict: Dictionary mapping project paths to project configs
+            incoming_wins: On a server-name conflict, keep the incoming server
+                rather than the one already there. For a tool that reads several
+                config roots at once and resolves a conflict in favour of the
+                later-merged one, so the inventory reports the config the tool
+                actually runs.
         """
         total_mcp_servers = 0
         merged_count = 0
@@ -1844,8 +2067,10 @@ class AIToolsDetector:
             if project_path in projects_dict:
                 # Merge (union) MCP config into existing project so a second
                 # source for the same path can't overwrite the first's servers.
-                projects_dict[project_path]["mcpServers"] = self._union_mcp_servers(
-                    projects_dict[project_path].get("mcpServers", []), mcp_servers
+                kept = projects_dict[project_path].get("mcpServers", [])
+                projects_dict[project_path]["mcpServers"] = (
+                    self._union_mcp_servers(mcp_servers, kept) if incoming_wins
+                    else self._union_mcp_servers(kept, mcp_servers)
                 )
                 merged_count += 1
                 logger.info(f"  Merged MCP config into existing project: {project_path} ({num_servers} MCP servers)")
@@ -3705,6 +3930,22 @@ class AIToolsDetector:
                     extract_skills_func=self.extract_all_junie_skills,
                 )
 
+        elif _is_grok_cli(tool):
+            # Two config roots, so both sets of extractors run: the Cursor CLI's
+            # for the files this one reads through ``[compat.cursor]``, its own
+            # for ``<grok home>/config.toml`` on top. It is not a rebrand of the
+            # Cursor CLI, so Cursor's own posture is left out -- the plan belongs
+            # to an account a fresh install does not have.
+            projects_dict = self._process_tool_with_rules_and_mcp(
+                tool,
+                self._cursor_cli_rules_extractor,
+                self._cursor_cli_mcp_extractor,
+                self.extract_all_cursor_cli_rules,
+            )
+            self._merge_grok_cli_native_mcp(projects_dict)
+            self._merge_grok_cli_native_rules(projects_dict)
+            self._merge_grok_cli_native_project_rules(projects_dict)
+
         elif tool_name.lower() == "cursor cli":
             projects_dict = self._process_tool_with_rules_and_mcp(
                 tool,
@@ -4159,6 +4400,15 @@ def main():
     # of one idempotent "failed" event.
     _cleanup_done = [False]
     _finished = [False]
+    # Set while the abort path is running, so a second termination request can
+    # tell cleanup-in-progress from cleanup-stalled. Guarded because the watchdog
+    # thread and a main-thread signal handler can reach it at once, and two
+    # aborts arming would leave the first bound with nobody holding it.
+    _aborting = [False]
+    _abort_entry = threading.Lock()
+    # Whether the bound really armed. Dropping a repeat request is only safe
+    # while something else is guaranteeing the exit.
+    _bound_holds = [False]
     # The thread already telling the backend this run failed, if any.
     _failure_report: List = [None]
     # Set just before the completed event goes out: from then on the backend
@@ -4254,28 +4504,63 @@ def main():
         # late Timer fire would otherwise os._exit(1) over a successful exit 0.
         if _finished[0]:
             return
-        logger.error(message)
-        # Release the lock FIRST so a follow-up run is never blocked even if the
-        # reports below stall. Surface the abort to Sentry (the observability path
-        # an endpoint scanner actually has — no Prometheus here), on top of the
-        # "failed" scan event whose error_type already lets the backend graph
-        # timeout vs signal vs crash.
-        _release_lock_and_heartbeat()
+        # Never waits: a signal is delivered to the main thread, so blocking here
+        # would deadlock an abort that is already in this section on that thread.
+        # Not getting in means another abort holds it and owns the exit.
+        if not _abort_entry.acquire(blocking=False):
+            return
         try:
-            report_to_sentry(
-                RuntimeError(message),
-                {**sentry_ctx, "phase": "abort", "abort_reason": error_type},
-                level="warning",
-            )
-        except Exception:
-            pass
-        if not _completed_attempted[0] or _backend_lacks_the_outcome():
-            usage = None if _metrics_sent[0] else {
-                **_process_usage(),
-                "metadata": {"os": platform.system(), "script_version": SCRIPT_VERSION},
-            }
-            _report_failed_bounded(error_type, message, usage=usage)
-        os._exit(1)
+            # Cleanup is already running, under the bound armed below. A repeat
+            # request must not restart it or cut short the failed report the
+            # backend is waiting on, so leave it to that bound.
+            if _aborting[0]:
+                # Safe to leave to the bound -- unless nothing armed, in which
+                # case this request is the only thing left that can end the run.
+                if not _bound_holds[0]:
+                    # Leaves the lock alone: the release is an unconditional
+                    # unlink, a stall this long may have let the stale path hand
+                    # the lock to another run, and the next run steals a dead
+                    # owner's lock at once anyway.
+                    os._exit(1)
+                return
+            _aborting[0] = True
+            # Re-read now the flag is set: the run may have finished in between,
+            # and the teardown leaves the bound alone once it sees an abort in
+            # progress.
+            if _finished[0]:
+                return
+            _bound_holds[0] = _arm_exit_backstop(ABORT_BACKSTOP_SECONDS)
+        finally:
+            _abort_entry.release()
+        try:
+            logger.error(message)
+            # Release the lock FIRST so a follow-up run is never blocked even if
+            # the reports below stall. Surface the abort to Sentry (the
+            # observability path an endpoint scanner actually has — no Prometheus
+            # here), on top of the "failed" scan event whose error_type already
+            # lets the backend graph timeout vs signal vs crash.
+            _release_lock_and_heartbeat()
+            try:
+                report_to_sentry(
+                    RuntimeError(message),
+                    {**sentry_ctx, "phase": "abort", "abort_reason": error_type},
+                    level="warning",
+                )
+            except Exception:
+                pass
+            if not _completed_attempted[0] or _backend_lacks_the_outcome():
+                usage = None if _metrics_sent[0] else {
+                    **_process_usage(),
+                    "metadata": {"os": platform.system(), "script_version": SCRIPT_VERSION},
+                }
+                _report_failed_bounded(error_type, message, usage=usage)
+        finally:
+            # Cleanup is over, and the teardown will not drop a running abort's
+            # bound, so this is the only point that knows the stall has ended.
+            # All of cleanup sits in the try because a raise anywhere in it (the
+            # failed report needs a thread) would leave the bound with no owner.
+            _disarm_exit_backstop()
+            os._exit(1)
 
     def _on_watchdog_timeout() -> None:
         # Runs in the watchdog thread — can't safely raise into main, so it
@@ -4510,6 +4795,8 @@ def main():
         logger.info("Sending scan in_progress event...")
         scan_start_response: Dict = {}
         can_fix_memory = memory_fix.supports_fixes(all_users)
+        if can_fix_memory:
+            sentry_ctx["memory_fix_mode"] = memory_fix.run_mode()
         with time_step("send_in_progress", "send"):
             success, _ = send_scan_event(
                 args.domain, args.api_key, device_id, run_id, "in_progress",
@@ -4680,20 +4967,13 @@ def main():
                                     tool_filtered["plan"] = subscription
                                     logger.info(f"    Plan: {subscription}")
                                 else:
-                                    logger.debug(f"    Could not detect plan for {user_name}")
-                                    # Alert when the CLI succeeded (ok=True) somewhere but
-                                    # returned no plan, or when the exec gate refused the
-                                    # binary.  Every stage failing on its own means the user
-                                    # never authenticated — not actionable.
-                                    cli_succeeded = any(
-                                        d.get("data", {}).get("ok") is True
-                                        for d in plan_diagnostics
-                                    )
-                                    gate_refused = any(
-                                        d.get("data", {}).get("gate_refused")
-                                        for d in plan_diagnostics
-                                    )
-                                    if tool_filtered.get("projects") and (cli_succeeded or gate_refused):
+                                    skip_reason = plan_skip_reason(plan_diagnostics)
+                                    if skip_reason:
+                                        logger.info(f"    No plan for {user_name}: {skip_reason}")
+                                    else:
+                                        logger.debug(f"    Could not detect plan for {user_name}")
+                                    # Signed out, or an API-key or token sign-in: no plan to find, so only real failures alert.
+                                    if tool_filtered.get("projects") and skip_reason is None:
                                         report_to_sentry(
                                             RuntimeError("Claude Code plan detection failed"),
                                             context={
@@ -4708,8 +4988,10 @@ def main():
                             except (PermissionError, OSError) as e:
                                 logger.warning(f"    Could not detect plan for {user_name}: {e}")
 
-                        # Detect subscription plan for Cursor / Cursor CLI. Routed, so
-                        # a rebranded install still gets its plan.
+                        # The plan is read from the editor's own state database,
+                        # so it covers the editor under either brand -- routed, so
+                        # a rebranded install keeps it -- and the CLI that signs in
+                        # to the same account. Nothing else.
                         if _routing_name(tool) in ("cursor", "cursor cli"):
                             try:
                                 with time_step("detect_subscriptions", "process"):
@@ -5231,6 +5513,8 @@ def main():
         # (cancel() doesn't stop an already-dispatched callback) no-ops in _abort
         # instead of os._exit(1)-ing over a clean finish.
         _finished[0] = True
+        if not _aborting[0]:
+            _disarm_exit_backstop()
         if _watchdog is not None:
             _watchdog.cancel()
         for _sig, _prev in _prev_signal_handlers.items():

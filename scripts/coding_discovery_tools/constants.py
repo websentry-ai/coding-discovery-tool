@@ -114,7 +114,7 @@ SKIP_SYSTEM_DIRS = frozenset({
 OTHER_TOOL_CONFIG_DIRS = frozenset({
     ".cursor", ".claude", ".windsurf", ".devin", ".antigravity", ".roo", ".cline",
     ".clinerules", ".kilocode", ".kilo", ".gemini", ".codeium", ".junie",
-    ".codex", ".opencode", ".copilot",
+    ".codex", ".opencode", ".copilot", ".grok",
     # NOTE: ``.augment`` is intentionally omitted. The Augment extractor consults
     # this set but passes ``allow=SHARED_SKILL_DIRS`` (not its own ``.augment``),
     # so adding it here would make Augment skip its OWN dir. Add ``.augment`` only

@@ -1,4 +1,4 @@
-"""Fix It for memory files: after a completed macOS root or Windows SYSTEM scan, removes confirmed credentials."""
+"""Fix It for memory files: after a completed macOS or Windows SYSTEM scan, removes confirmed credentials."""
 import hashlib
 import json
 import logging
@@ -14,7 +14,7 @@ from .memory_fix_helper import FAILURE_REASONS, MAX_FILE_BYTES, PROTOCOL
 from .memory_secret_rules import find_secrets
 from .rule_read_helpers import _open_checked
 from .s3_uploader import _curl_post_json
-from .utils import clip_to_deadline, curl_kill_grace, normalize_url
+from .utils import clip_to_deadline, curl_kill_grace, normalize_url, windows_home_for_user
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +56,25 @@ def helper_command() -> List[str]:
 
 def _euid() -> int:
     return os.geteuid() if hasattr(os, "geteuid") else -1
+
+
+def _user_run() -> bool:
+    """A run as an ordinary user, which may fix only files in its own home."""
+    if sys.platform == "win32":
+        from . import memory_fix_windows
+        return memory_fix_windows.is_user_run()
+    return sys.platform == "darwin" and _euid() != 0
+
+
+def run_mode() -> str:
+    return "user" if _user_run() else "system"
+
+
+def _is_own_home(home: Optional[str]) -> bool:
+    if sys.platform == "win32":
+        from . import memory_fix_windows
+        return memory_fix_windows.is_own_profile(home)
+    return (_home_owner(home) or (None,))[0] == _euid()
 
 
 def _one_json_line(out: bytes) -> Optional[Dict]:
@@ -118,15 +137,19 @@ def _home_owner(home: Optional[str]) -> Optional[Tuple[int, int]]:
 
 
 def supports_fixes(users: List[str]) -> bool:
-    """True on a macOS root run whose helper answers as a scanned user, or a Windows SYSTEM run that can keep owners."""
+    """True on a macOS run whose helper answers (as a scanned user under root), or a Windows SYSTEM run."""
     try:
         if sys.platform == "win32":
             from . import memory_fix_windows
             from .windows_extraction_helpers import _running_as_local_system
+            if _user_run():
+                return any(_is_own_home(str(windows_home_for_user(user))) for user in users)
             return _running_as_local_system() and memory_fix_windows.available()
-        if sys.platform != "darwin" or _euid() != 0:
+        if sys.platform != "darwin":
             return False
-        owner = next((owner for owner in map(_owner, users) if owner and owner[0] != 0), None)
+        # A user run's helper runs as that user, so it needs no owner to switch to.
+        owner = (None, None) if _user_run() else next(
+            (owner for owner in map(_owner, users) if owner and owner[0] != 0), None)
         answer = owner and run_helper({"op": "ping"}, *owner, timeout=PING_TIMEOUT_SECONDS)
         return bool(answer) and answer.get("ok") is True and answer.get("protocol") == PROTOCOL
     except Exception as e:
@@ -136,6 +159,8 @@ def supports_fixes(users: List[str]) -> bool:
 
 def held_files(home_user: str, home: Path, memories: Optional[Dict]) -> List[Dict]:
     """The user-scope memory files under home/.claude that this run reported, as the report named them."""
+    if _user_run() and not _is_own_home(str(home)):
+        return []
     claude_dir = os.path.normcase(os.path.normpath(str(home / ".claude"))) + os.sep
     held = []
     for folder in (memories or {}).get("folders") or []:
@@ -235,13 +260,19 @@ def _outcome(entry: Dict, spans: List[List[int]], outside: bool) -> Optional[Dic
         from . import memory_fix_windows
         if not entry.get("home_user"):
             return None
+        # A user run leaves another user's file for that user's own run; posting a failure would end the fix.
+        if _user_run() and not _is_own_home(entry.get("home")):
+            return None
         return refused if outside else memory_fix_windows.fix_file(
-            entry["file_path"], entry["memory_root"], entry["sha256"], spans)
+            entry["file_path"], entry["memory_root"], entry["sha256"], spans, as_user=_user_run())
     owner = _home_owner(entry.get("home")) if entry.get("home_user") else None
     if owner is None:
         return None
     if owner[0] == 0 or outside:
         return refused
+    # A user run leaves another user's file for that user's own run; posting a failure would end the fix.
+    if _user_run() and owner[0] != _euid():
+        return None
     return run_helper({"op": "fix", "file_path": entry["file_path"], "memory_root": entry["memory_root"],
                        "sha256": entry["sha256"], "spans": spans}, *owner)
 
@@ -264,13 +295,16 @@ def _apply(entry: Dict, answer: Dict, deadline: Optional[float]) -> Optional[Dic
         return {"id": fix_id, "outcome": "fixed", "token": token}
     if outcome == "failed" and reply.get("reason") in FAILURE_REASONS:
         return {"id": fix_id, "outcome": "failed", "reason": reply["reason"], "token": token}
+    # Not a failure: the backend keeps the fix open for the device's SYSTEM scan.
+    if outcome == "deferred" and reply.get("reason") == "needs_system":
+        return {"id": fix_id, "outcome": "deferred", "reason": "needs_system", "token": token}
     return None
 
 
 def _tally(result: Optional[Dict]) -> str:
     if result is None:
         return "no_answer"
-    return "fixed" if result["outcome"] == "fixed" else "failed_" + result["reason"]
+    return "fixed" if result["outcome"] == "fixed" else f"{result['outcome']}_{result['reason']}"
 
 
 def _hashed(waiting: Dict[Tuple[str, str], Dict], counts: Counter) -> List[Dict]:
@@ -340,7 +374,8 @@ def apply_pending_fixes(domain: str, api_key: str, device_id: str, candidates: L
     try:
         link = _Link(domain, api_key, device_id, deadline)
         _poll(link, candidates, counts)
-        logger.info("Memory file fixes: " + (", ".join(f"{k}={v}" for k, v in sorted(counts.items())) or "none"))
+        summary = ", ".join(f"{k}={v}" for k, v in sorted(counts.items())) or "none"
+        logger.info(f"Memory file fixes: mode={run_mode()}, {summary}")
     except Exception as e:
         logger.warning(f"Memory file fixes stopped: {type(e).__name__}")
     return dict(counts)

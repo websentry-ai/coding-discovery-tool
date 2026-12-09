@@ -13,10 +13,17 @@ from ...coding_tool_base import BaseCursorCliRulesExtractor
 from ...windows_extraction_helpers import (
     add_rule_to_project,
     build_project_list,
-    extract_single_rule_file,
     find_project_root,
     walk_for_tool_directories,
     is_running_as_admin,
+)
+from ...cursor_rules_helpers import (
+    PROJECT_RULES_MARKERS,
+    add_contained_rule,
+    add_marker_rules_file,
+    cursor_cli_rule_files,
+    is_user_scope_rules_file,
+    symlinked_legacy_rules_file,
 )
 
 logger = logging.getLogger(__name__)
@@ -54,19 +61,10 @@ class WindowsCursorCliRulesExtractor(BaseCursorCliRulesExtractor):
             if not user_cursor_dir.exists() or not user_cursor_dir.is_dir():
                 return
 
-            for mdc_file in user_cursor_dir.glob("*.mdc"):
-                rule_info = extract_single_rule_file(mdc_file, find_project_root, scope="user")
-                if rule_info:
-                    project_root = str(user_home)
-                    add_rule_to_project(rule_info, project_root, projects_by_root)
-
-            rules_dir = user_cursor_dir / "rules"
-            if rules_dir.exists() and rules_dir.is_dir():
-                for mdc_file in rules_dir.glob("*.mdc"):
-                    rule_info = extract_single_rule_file(mdc_file, find_project_root, scope="user")
-                    if rule_info:
-                        project_root = str(user_home)
-                        add_rule_to_project(rule_info, project_root, projects_by_root)
+            for rule_file in cursor_cli_rule_files(user_cursor_dir):
+                add_contained_rule(rule_file, find_project_root,
+                                   add_rule_to_project, projects_by_root,
+                                   str(user_home), "user")
 
         if is_running_as_admin():
             users_dir = Path("C:\\Users")
@@ -94,34 +92,41 @@ class WindowsCursorCliRulesExtractor(BaseCursorCliRulesExtractor):
         walk_for_tool_directories(
             root_path, root_path, ".cursor",
             self._extract_rules_from_cursor_directory, projects_by_root,
+            file_marker_names=PROJECT_RULES_MARKERS,
+            extract_from_file_func=self._extract_project_rules_file,
         )
 
     def _extract_rules_from_cursor_directory(self, cursor_dir: Path, projects_by_root: Dict[str, List[Dict]]) -> None:
         """
         Extract all rule files from a .cursor directory (project scope).
         """
-        for mdc_file in cursor_dir.glob("*.mdc"):
-            rule_info = extract_single_rule_file(mdc_file, scope="project")
-            if rule_info:
-                project_root = rule_info.get('project_root')
-                if project_root:
-                    add_rule_to_project(rule_info, project_root, projects_by_root)
+        # The row key is the project the directory sits in. Deriving it from
+        # the file instead would invent one per subdirectory, now that these
+        # are read to any depth.
+        for rule_file in cursor_cli_rule_files(cursor_dir):
+            add_contained_rule(rule_file, find_project_root,
+                               add_rule_to_project, projects_by_root,
+                               str(cursor_dir.parent))
 
-        rules_dir = cursor_dir / "rules"
-        if rules_dir.exists() and rules_dir.is_dir():
-            for mdc_file in rules_dir.glob("*.mdc"):
-                rule_info = extract_single_rule_file(mdc_file, scope="project")
-                if rule_info:
-                    project_root = rule_info.get('project_root')
-                    if project_root:
-                        add_rule_to_project(rule_info, project_root, projects_by_root)
+        linked_legacy = symlinked_legacy_rules_file(cursor_dir.parent)
+        if linked_legacy is not None:
+            self._extract_project_rules_file(linked_legacy, projects_by_root,
+                                             vetted_link=True)
 
-        project_root_path = cursor_dir.parent
-        legacy_file = project_root_path / ".cursorrules"
-        if legacy_file.exists() and legacy_file.is_file():
-            rule_info = extract_single_rule_file(legacy_file, scope="project")
-            if rule_info:
-                project_root = rule_info.get('project_root')
-                if project_root:
-                    add_rule_to_project(rule_info, project_root, projects_by_root)
+    def _extract_project_rules_file(self, rules_file: Path, projects_by_root: Dict[str, List[Dict]],
+                                    vetted_link: bool = False) -> None:
+        """One project's rules file, found as a project-root marker.
+
+        ``.cursorrules`` and ``AGENTS.md`` are each read at a project root with
+        no ``.cursor/`` directory beside them, so keying off that directory
+        missed such a project whole.
+        """
+        # A file in another tool's config dir is that tool's:
+        # ``~/.codex/AGENTS.md`` is Codex's global rules.
+        if is_user_scope_rules_file(rules_file):
+            return
+
+        add_marker_rules_file(rules_file, find_project_root,
+                              add_rule_to_project, projects_by_root,
+                              vetted_link=vetted_link)
 

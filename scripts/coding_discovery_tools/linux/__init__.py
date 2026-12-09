@@ -10,6 +10,7 @@ from .antigravity import LinuxAntigravityDetector, LinuxAntigravityRulesExtracto
 from .kilocode import LinuxKiloCodeDetector, LinuxKiloCodeRulesExtractor, LinuxKiloCodeMCPConfigExtractor, LinuxKiloCodeSkillsExtractor
 from .gemini_cli import LinuxGeminiCliDetector, LinuxGeminiCliRulesExtractor, LinuxGeminiCliMCPConfigExtractor, LinuxGeminiCliSkillsExtractor
 from .cursor_cli import LinuxCursorCliDetector, LinuxCursorCliRulesExtractor, LinuxCursorCliMCPConfigExtractor, LinuxCursorCliSettingsExtractor
+from .grok_cli import LinuxGrokCliMCPConfigExtractor
 from .copilot_cli import LinuxCopilotCliDetector, LinuxCopilotCliMCPConfigExtractor, LinuxCopilotCliRulesExtractor, LinuxCopilotCliSettingsExtractor, LinuxCopilotCliSkillsExtractor
 from .augment import LinuxAugmentDetector, LinuxAugmentMCPConfigExtractor, LinuxAugmentRulesExtractor, LinuxAugmentSettingsExtractor, LinuxAugmentSkillsExtractor
 from .codex import LinuxCodexDetector, LinuxCodexRulesExtractor, LinuxCodexMCPConfigExtractor, LinuxCodexSkillsExtractor
@@ -55,6 +56,7 @@ __all__ = [
     "LinuxCursorCliDetector",
     "LinuxCursorCliRulesExtractor",
     "LinuxCursorCliMCPConfigExtractor",
+    "LinuxGrokCliMCPConfigExtractor",
     "LinuxCursorCliSettingsExtractor",
     "LinuxCopilotCliDetector",
     "LinuxCopilotCliMCPConfigExtractor",

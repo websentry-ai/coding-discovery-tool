@@ -25,10 +25,18 @@ _RENAME_INFORMATION_EX, _DISPOSITION_INFORMATION, _DISPOSITION_INFORMATION_EX = 
 # FILE_DISPOSITION_DELETE | FILE_DISPOSITION_POSIX_SEMANTICS: the name goes at once, even while others hold it open.
 _DELETE_NOW = 0x1 | 0x2
 _MISSING_STATUSES = (0xC0000034, 0xC000003A)
-_SHARING_VIOLATION, _NAME_COLLISION = 0xC0000043, 0xC0000035
+_SHARING_VIOLATION, _NAME_COLLISION, _ACCESS_DENIED = 0xC0000043, 0xC0000035, 0xC0000022
 _ACCESS_SYSTEM_SECURITY = 0x01000000
 # Owner, group, DACL and SACL; a new owner needs SeRestorePrivilege, reading and setting a SACL SeSecurityPrivilege.
 _SE_FILE_OBJECT, _SECURITY_TO_KEEP = 1, 0x1 | 0x2 | 0x4 | 0x8
+# A user run cannot read or set audit entries, so it keeps the integrity label in their place.
+_SECURITY_TO_KEEP_AS_USER = 0x1 | 0x2 | 0x4 | 0x10
+_TOKEN_USER_CLASS, _SID_BUFFER_BYTES, _DACL_INFO, _LABEL_INFO = 1, 256, 0x4, 0x10
+_DACL_AUTO_INHERIT_REQ, _SACL_AUTO_INHERIT_REQ, _DACL_AUTO_INHERITED, _SACL_AUTO_INHERITED = 0x100, 0x200, 0x400, 0x800
+# Local and domain accounts only; Entra ID accounts (S-1-12-1-) are not yet tested.
+_USER_ACCOUNT = re.compile(r"S-1-5-21-")
+_TEMP_PROFILE = re.compile(r"temp(\..*)?", re.IGNORECASE)
+_NEEDS_SYSTEM = "needs_system"
 _PRIVILEGES = ("SeRestorePrivilege", "SeSecurityPrivilege")
 _TOKEN_ADJUST_PRIVILEGES, _TOKEN_QUERY, _PRIVILEGE_ENABLED = 0x20, 0x8, 0x2
 _ERROR_NOT_ALL_ASSIGNED = 1300
@@ -103,11 +111,20 @@ class _Api:
                    ctypes.POINTER(void), void, ctypes.POINTER(void))
         self._type(self.advapi32.SetKernelObjectSecurity, wintypes.BOOL, handle, dword, void)
         self._type(self.advapi32.ConvertSidToStringSidW, wintypes.BOOL, void, ctypes.POINTER(void))
+        self._type(self.advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW, wintypes.BOOL, void, dword,
+                   dword, ctypes.POINTER(void), void)
+        self._type(self.advapi32.GetSecurityDescriptorControl, wintypes.BOOL, void, ctypes.POINTER(wintypes.WORD),
+                   ctypes.POINTER(dword))
+        self._type(self.advapi32.SetSecurityDescriptorControl, wintypes.BOOL, void, wintypes.WORD, wintypes.WORD)
+        self._type(self.advapi32.GetSecurityDescriptorSacl, wintypes.BOOL, void, ctypes.POINTER(wintypes.BOOL),
+                   ctypes.POINTER(void), ctypes.POINTER(wintypes.BOOL))
         self._type(self.advapi32.OpenProcessToken, wintypes.BOOL, handle, dword, ctypes.POINTER(handle))
         self._type(self.advapi32.LookupPrivilegeValueW, wintypes.BOOL, wintypes.LPCWSTR, wintypes.LPCWSTR,
                    ctypes.POINTER(_Luid))
         self._type(self.advapi32.AdjustTokenPrivileges, wintypes.BOOL, handle, wintypes.BOOL,
                    ctypes.POINTER(_TokenPrivilege), dword, ctypes.POINTER(_TokenPrivilege), ctypes.POINTER(dword))
+        self._type(self.advapi32.GetTokenInformation, wintypes.BOOL, handle, ctypes.c_int, void, dword,
+                   ctypes.POINTER(dword))
 
     @staticmethod
     def _type(function, restype, *argtypes) -> None:
@@ -125,7 +142,10 @@ def _status_failure(status: int) -> _Failed:
         return _Failed("missing")
     if status == _NAME_COLLISION:
         return _Failed("changed")
-    return _Failed("in_use" if status == _SHARING_VIOLATION else "refused")
+    failure = _Failed("in_use" if status == _SHARING_VIOLATION else "refused")
+    # A user run that Windows turns away leaves the file to the SYSTEM scan, which may be let in.
+    failure.access_denied = status == _ACCESS_DENIED
+    return failure
 
 
 def _contained(file_path: str, memory_root: str) -> Tuple[str, str]:
@@ -247,22 +267,166 @@ def _sid_text(sid: Optional[int]) -> str:
         api.kernel32.LocalFree(text)
 
 
-def _keep_security(folder: int, name: str, temp: int) -> None:
+def _process_token(access: int) -> int:
+    api, token = _api(), wintypes.HANDLE()
+    if not api.advapi32.OpenProcessToken(api.kernel32.GetCurrentProcess(), access, ctypes.byref(token)):
+        raise _Failed("refused")
+    return token.value
+
+
+@functools.lru_cache(maxsize=None)
+def _token_user_sid() -> str:
+    """The SID of the account this process runs as, as text; empty when it cannot be read."""
+    token = _process_token(_TOKEN_QUERY)
+    try:
+        buffer, size = ctypes.create_string_buffer(_SID_BUFFER_BYTES), wintypes.DWORD()
+        if not _api().advapi32.GetTokenInformation(token, _TOKEN_USER_CLASS, buffer, _SID_BUFFER_BYTES,
+                                                   ctypes.byref(size)):
+            return ""
+        # TOKEN_USER starts with SID_AND_ATTRIBUTES, whose first field points at the SID.
+        return _sid_text(ctypes.c_void_p.from_buffer(buffer).value)
+    finally:
+        _close(token)
+
+
+def _profile_directory() -> str:
+    """The profile folder Windows records for this process's account; empty when it has none."""
+    userenv = ctypes.WinDLL("userenv", use_last_error=True)
+    _Api._type(userenv.GetUserProfileDirectoryW, wintypes.BOOL, wintypes.HANDLE, wintypes.LPWSTR,
+               ctypes.POINTER(wintypes.DWORD))
+    token = _process_token(_TOKEN_QUERY)
+    try:
+        buffer, size = ctypes.create_unicode_buffer(_FINAL_PATH_CHARS), wintypes.DWORD(_FINAL_PATH_CHARS)
+        return buffer.value if userenv.GetUserProfileDirectoryW(token, buffer, ctypes.byref(size)) else ""
+    finally:
+        _close(token)
+
+
+def _compared(path: str) -> str:
+    return ntpath.normcase(ntpath.normpath(path))
+
+
+@functools.lru_cache(maxsize=None)
+def _own_profile() -> str:
+    """This account's profile folder as compared; empty for a temporary, linked or non-local profile."""
+    try:
+        profile = _profile_directory()
+        if not _LOCAL_DRIVE.fullmatch(ntpath.splitdrive(profile)[0]) or _TEMP_PROFILE.fullmatch(
+                ntpath.basename(ntpath.normpath(profile))):
+            return ""
+        folder = _open(None, "\\??\\" + ntpath.normpath(profile), _READ_ATTRIBUTES | _SYNCHRONIZE, _SHARE_ALL,
+                       _FILE_OPEN, _DIRECTORY_FILE | _SYNCHRONOUS_IO)
+        try:
+            real = _final_path(folder)
+        finally:
+            _close(folder)
+        # The open follows a junction, so a profile reached through one is not where Windows says it is.
+        return _compared(profile) if real and _compared(real) == _compared(profile) else ""
+    except Exception:  # pylint: disable=broad-except
+        return ""
+
+
+def is_own_profile(home: Optional[str]) -> bool:
+    """True when home is the profile folder of the account this process runs as."""
+    try:
+        return bool(home) and bool(_own_profile()) and _compared(home) == _own_profile()
+    except Exception:  # pylint: disable=broad-except
+        return False
+
+
+@functools.lru_cache(maxsize=None)
+def is_user_run() -> bool:
+    """True for a run as a local or domain user account that has its own profile; SYSTEM and services are not."""
+    try:
+        return bool(_USER_ACCOUNT.match(_token_user_sid())) and bool(_own_profile())
+    except Exception:  # pylint: disable=broad-except
+        return False
+
+
+def _dacl_text(descriptor: Optional[int]) -> str:
+    api, text = _api(), ctypes.c_void_p()
+    if not descriptor or not api.advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            descriptor, 1, _DACL_INFO, ctypes.byref(text), None):
+        return ""
+    try:
+        return ctypes.wstring_at(text.value)
+    finally:
+        api.kernel32.LocalFree(text)
+
+
+def _same_dacl(descriptor: int, temp: int) -> bool:
+    """True when the new file already inherited the original's permissions, so setting them would only mark them set."""
+    api, own = _api(), ctypes.c_void_p()
+    if api.advapi32.GetSecurityInfo(temp, _SE_FILE_OBJECT, _DACL_INFO, None, None, None, None, ctypes.byref(own)):
+        return False
+    try:
+        original = _dacl_text(descriptor)
+        return bool(original) and original == _dacl_text(own.value)
+    finally:
+        api.kernel32.LocalFree(own)
+
+
+def _kept_as_user(descriptor: int, temp: int) -> int:
+    """What a user run sets on the new file: no label the original lacks, no DACL the new file already has."""
+    api, control, revision = _api(), wintypes.WORD(), wintypes.DWORD()
+    present, sacl, defaulted = wintypes.BOOL(), ctypes.c_void_p(), wintypes.BOOL()
+    if not api.advapi32.GetSecurityDescriptorControl(descriptor, ctypes.byref(control), ctypes.byref(revision)) \
+            or not api.advapi32.GetSecurityDescriptorSacl(descriptor, ctypes.byref(present), ctypes.byref(sacl),
+                                                          ctypes.byref(defaulted)):
+        raise _Failed("refused")
+    kept = _SECURITY_TO_KEEP_AS_USER
+    # Setting an absent label leaves the new file a protected, empty audit list.
+    if not present or not sacl.value or not ctypes.c_uint16.from_address(sacl.value + 4).value:
+        kept &= ~_LABEL_INFO
+    # As a user, setting an inherited-only DACL makes its entries explicit and the DACL protected.
+    if _same_dacl(descriptor, temp):
+        kept &= ~_DACL_INFO
+    # Without the request bits the kernel drops the flags that let the folder's entries keep flowing in.
+    auto = 0
+    if kept & _DACL_INFO and control.value & _DACL_AUTO_INHERITED:
+        auto |= _DACL_AUTO_INHERIT_REQ | _DACL_AUTO_INHERITED
+    if kept & _LABEL_INFO and control.value & _SACL_AUTO_INHERITED:
+        auto |= _SACL_AUTO_INHERIT_REQ | _SACL_AUTO_INHERITED
+    if auto and not api.advapi32.SetSecurityDescriptorControl(descriptor, auto, auto):
+        raise _Failed("refused")
+    return kept
+
+
+def _owner_sid(handle: int) -> str:
+    api, owner, descriptor = _api(), ctypes.c_void_p(), ctypes.c_void_p()
+    if api.advapi32.GetSecurityInfo(handle, _SE_FILE_OBJECT, 0x1, ctypes.byref(owner), None, None, None,
+                                    ctypes.byref(descriptor)):
+        return ""
+    try:
+        return _sid_text(owner.value)
+    finally:
+        api.kernel32.LocalFree(descriptor)
+
+
+def _keep_security(folder: int, name: str, temp: int, as_user: bool) -> None:
     """Gives the new file the original's owner, group, permissions and audit entries; refused for a privileged owner."""
     api = _api()
+    kept = _SECURITY_TO_KEEP_AS_USER if as_user else _SECURITY_TO_KEEP
     # A second handle that reads security only; the held original keeps anything else from taking the name.
-    source = _open(folder, name, _READ_CONTROL | _ACCESS_SYSTEM_SECURITY | _SYNCHRONIZE, _SHARE_ALL, _FILE_OPEN,
-                   _FILE_OPTIONS)
+    source = _open(folder, name, _READ_CONTROL | _SYNCHRONIZE | (0 if as_user else _ACCESS_SYSTEM_SECURITY),
+                   _SHARE_ALL, _FILE_OPEN, _FILE_OPTIONS)
     owner, descriptor = ctypes.c_void_p(), ctypes.c_void_p()
     try:
-        if api.advapi32.GetSecurityInfo(source, _SE_FILE_OBJECT, _SECURITY_TO_KEEP, ctypes.byref(owner), None, None,
+        if api.advapi32.GetSecurityInfo(source, _SE_FILE_OBJECT, kept, ctypes.byref(owner), None, None,
                                         None, ctypes.byref(descriptor)):
             raise _Failed("refused")
-        if _sid_text(owner.value) in ("",) + _PRIVILEGED_OWNERS:
+        owner_sid = _sid_text(owner.value)
+        if owner_sid in ("",) + _PRIVILEGED_OWNERS:
             raise _Failed("refused")
+        # A user run keeps a file only when it is the owner; a SYSTEM run may still fix it.
+        if as_user and owner_sid != _token_user_sid():
+            raise _Failed(_NEEDS_SYSTEM)
+        if as_user:
+            kept = _kept_as_user(descriptor.value, temp)
         # The kernel call, not SetSecurityInfo: it sets the descriptor as given, with no inheritance pass.
-        if not api.advapi32.SetKernelObjectSecurity(temp, _SECURITY_TO_KEEP, descriptor):
-            raise _Failed("refused")
+        if not api.advapi32.SetKernelObjectSecurity(temp, kept, descriptor):
+            # A user may be barred from what SYSTEM can set, such as a label above its own.
+            raise _Failed(_NEEDS_SYSTEM if as_user else "refused")
     finally:
         if descriptor.value:
             api.kernel32.LocalFree(descriptor)
@@ -356,13 +520,14 @@ def _put_in_place(folder: int, original: int, temp: int, name: str) -> None:
         raise _Failed("refused")
 
 
-def _replace(folder: int, original: int, name: str, data: bytes) -> None:
+def _replace(folder: int, original: int, name: str, data: bytes, as_user: bool) -> None:
     """Writes data to a new file in the folder, as the original's twin, and puts it in the original's place."""
-    with _privileges():
+    with contextlib.nullcontext() if as_user else _privileges():
         temp = _open(folder, _scratch_name("fix"), _GENERIC_WRITE | _DELETE | _WRITE_DAC | _WRITE_OWNER
-                     | _ACCESS_SYSTEM_SECURITY | _SYNCHRONIZE, 0, _FILE_CREATE, _FILE_OPTIONS)
+                     | (_READ_CONTROL if as_user else _ACCESS_SYSTEM_SECURITY) | _SYNCHRONIZE, 0, _FILE_CREATE,
+                     _FILE_OPTIONS)
         try:
-            _keep_security(folder, name, temp)
+            _keep_security(folder, name, temp, as_user)
         except BaseException:
             _delete(temp)
             _close(temp)
@@ -379,7 +544,7 @@ def _replace(folder: int, original: int, name: str, data: bytes) -> None:
         _close(temp)
 
 
-def _fix(file_path: str, memory_root: str, sha256: str, spans: List, handles: List[int]) -> None:
+def _fix(file_path: str, memory_root: str, sha256: str, spans: List, handles: List[int], as_user: bool) -> None:
     folder_path, name = _contained(file_path, memory_root)
     folder = _open(None, "\\??\\" + folder_path, _TRAVERSE | _ADD_FILE | _READ_ATTRIBUTES | _SYNCHRONIZE,
                    _SHARE_ALL, _FILE_OPEN, _DIRECTORY_FILE | _SYNCHRONOUS_IO)
@@ -387,6 +552,16 @@ def _fix(file_path: str, memory_root: str, sha256: str, spans: List, handles: Li
     # The open follows any junction or link on the way, so the folder's real place decides.
     if ntpath.normcase(_final_path(folder)) != ntpath.normcase(folder_path):
         raise _Failed("refused")
+    if as_user:
+        # A handle that conflicts with no other opener, so a file someone holds open is still checked for its owner.
+        probe = _open(folder, name, _READ_CONTROL | _SYNCHRONIZE, _SHARE_ALL, _FILE_OPEN, _FILE_OPTIONS)
+        handles.append(probe)
+        # Checked before any lock or temp file; a SYSTEM run refuses the same privileged owners.
+        owner_sid = _owner_sid(probe)
+        if owner_sid in ("",) + _PRIVILEGED_OWNERS:
+            raise _Failed("refused")
+        if owner_sid != _token_user_sid():
+            raise _Failed(_NEEDS_SYSTEM)
     # Shared for reading only, so nothing else can write, rename or replace the file until it is moved aside.
     original = _open(folder, name, _GENERIC_READ | _READ_CONTROL | _DELETE | _SYNCHRONIZE, _SHARE_READ,
                      _FILE_OPEN, _FILE_OPTIONS)
@@ -406,20 +581,22 @@ def _fix(file_path: str, memory_root: str, sha256: str, spans: List, handles: Li
     # Checked before the write: past the cap the scan would stop reading the file in full.
     if len(fixed) > MAX_FILE_BYTES:
         raise _Failed("too_large")
-    _replace(folder, original, name, fixed)
+    _replace(folder, original, name, fixed, as_user)
     written = _open(folder, name, _GENERIC_READ | _SYNCHRONIZE, _SHARE_ALL, _FILE_OPEN, _FILE_OPTIONS)
     handles.append(written)
     if _read_single_file(written) != fixed:
         raise _Failed("changed")
 
 
-def fix_file(file_path: str, memory_root: str, sha256: str, spans: List) -> Dict:
-    """The outcome of removing spans from the file, which must still hash to sha256; the macOS helper's answers."""
+def fix_file(file_path: str, memory_root: str, sha256: str, spans: List, as_user: bool = False) -> Dict:
+    """The outcome of removing spans from the file, which must still hash to sha256."""
     handles: List[int] = []
     try:
-        _fix(file_path, memory_root, sha256, spans, handles)
+        _fix(file_path, memory_root, sha256, spans, handles, as_user)
         return {"outcome": "fixed"}
     except _Failed as failed:
+        if failed.reason == _NEEDS_SYSTEM or (as_user and getattr(failed, "access_denied", False)):
+            return {"outcome": "deferred", "reason": "needs_system"}
         return {"outcome": "failed", "reason": failed.reason}
     finally:
         for handle in reversed(handles):

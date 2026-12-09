@@ -7,10 +7,14 @@ from typing import Dict, Iterator, List, Pattern, Tuple
 # Bump RULES_VERSION on any change; a `value` group marks the secret inside a match, none means the whole match.
 RULES_VERSION = 7
 
-# A secret-manager path such as prod/team/app/api-key: lowercase word segments or a short version, no other digits.
+# A secret-manager path such as prod/team/app/api-key: lowercase words or a short version, ending in what it holds.
+_REFERENCE_SEGMENT = r'(?:[a-z_.-]{1,64}|v?\d{1,4})'
+_REFERENCE_KIND = r'(?:key|password|passwd|token|secret|credential)'
 _SECRET_REFERENCE = (
-    r'(?-i:(?:[a-z_.-]{1,64}|v?\d{1,4})(?:/(?:[a-z_.-]{1,64}|v?\d{1,4})){2,}'
-    r'(?:#[a-z0-9_.-]{1,64})?(?![^\s\'"]))'
+    r'(?-i:(?:' + _REFERENCE_SEGMENT + r'(?:/' + _REFERENCE_SEGMENT + r')+/[a-z_.-]{0,32}' + _REFERENCE_KIND
+    + r'[a-z_.-]{0,32}(?:#[a-z0-9_.-]{1,64})?|' + _REFERENCE_SEGMENT + r'(?:/' + _REFERENCE_SEGMENT + r'){2,}'
+    + r'#[a-z0-9_.-]{0,32}'
+    + _REFERENCE_KIND + r'[a-z0-9_.-]{0,32})(?![^\s\'"]))'
 )
 # A quoted value that is a placeholder, a shell variable, a template or a secret-manager path, not a secret.
 _PLACEHOLDER = (

@@ -84,10 +84,12 @@ SHOULD_MASK = [
      "https://maps.googleapis.com/maps/api/geocode/json?key=" + "AIza" + "SyD-3x4mpl3K3y_abcdefghijklmnopqrst"),
     ("Private key with a short last line", PRIVATE_KEY_BLOCK.replace("-----END", "AB==\n-----END")),
     ("Encrypted private key", PRIVATE_KEY_BLOCK.replace("RSA", "ENCRYPTED")),
-    ("Quoted API key with inner slashes", 'api_key = "aB3dE9fG7hI/jK9lM0nOpQrS"'),
-    ("Quoted token with a long digit segment between slashes", 'token: "k8s/a1b2c3d4e5f6g7h8i9j0/x"'),
-    ("Short password shaped as a path", 'password: "hunter2/x/y"'),
-    ("Password with digits in a path-shaped value", 'password: "letmein99/ok/go"'),
+    ("Quoted API key with inner slashes", 'api_key = "aB3dE9fG7hI/' + 'jK9lM0nOpQrS"'),
+    ("Quoted token with a long digit segment between slashes", 'token: "k8s/a1b2c3d4e5f6' + 'g7h8i9j0/x"'),
+    ("Short password shaped as a path", 'password: "hunter2/' + 'x/y"'),
+    ("Password with digits in a path-shaped value", 'password: "letmein99/' + 'ok/go"'),
+    ("Lowercase password shaped as a path", 'password: "admin/' + '2024/prod"'),
+    ("Passphrase shaped as a path", 'password: "correct-horse/' + 'battery-staple/x"'),
 ]
 
 SHOULD_NOT_MASK = [

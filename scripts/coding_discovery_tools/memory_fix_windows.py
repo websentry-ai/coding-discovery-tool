@@ -25,7 +25,7 @@ _RENAME_INFORMATION_EX, _DISPOSITION_INFORMATION, _DISPOSITION_INFORMATION_EX = 
 # FILE_DISPOSITION_DELETE | FILE_DISPOSITION_POSIX_SEMANTICS: the name goes at once, even while others hold it open.
 _DELETE_NOW = 0x1 | 0x2
 _MISSING_STATUSES = (0xC0000034, 0xC000003A)
-_SHARING_VIOLATION, _NAME_COLLISION = 0xC0000043, 0xC0000035
+_SHARING_VIOLATION, _NAME_COLLISION, _ACCESS_DENIED = 0xC0000043, 0xC0000035, 0xC0000022
 _ACCESS_SYSTEM_SECURITY = 0x01000000
 # Owner, group, DACL and SACL; a new owner needs SeRestorePrivilege, reading and setting a SACL SeSecurityPrivilege.
 _SE_FILE_OBJECT, _SECURITY_TO_KEEP = 1, 0x1 | 0x2 | 0x4 | 0x8
@@ -142,7 +142,10 @@ def _status_failure(status: int) -> _Failed:
         return _Failed("missing")
     if status == _NAME_COLLISION:
         return _Failed("changed")
-    return _Failed("in_use" if status == _SHARING_VIOLATION else "refused")
+    failure = _Failed("in_use" if status == _SHARING_VIOLATION else "refused")
+    # A user run that Windows turns away leaves the file to the SYSTEM scan, which may be let in.
+    failure.access_denied = status == _ACCESS_DENIED
+    return failure
 
 
 def _contained(file_path: str, memory_root: str) -> Tuple[str, str]:
@@ -587,7 +590,7 @@ def fix_file(file_path: str, memory_root: str, sha256: str, spans: List, as_user
         _fix(file_path, memory_root, sha256, spans, handles, as_user)
         return {"outcome": "fixed"}
     except _Failed as failed:
-        if failed.reason == _NOT_OWNER:
+        if failed.reason == _NOT_OWNER or (as_user and getattr(failed, "access_denied", False)):
             return {"outcome": "deferred", "reason": "needs_system"}
         return {"outcome": "failed", "reason": failed.reason}
     finally:

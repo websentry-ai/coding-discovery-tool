@@ -540,6 +540,25 @@ class WindowsUserRunFix(_Folder):
         self.assertEqual(path.read_bytes(), text.encode())
         self.assert_only("m.md")
 
+    def test_a_file_a_user_run_may_not_open_is_left_for_a_system_run(self):
+        text = "t " + SECRET
+        path = self.write("m.md", text.encode())
+        real_open = windows_fix._open
+
+        def denied_for_the_file(folder, name, *args, **kwargs):
+            if name == "m.md":
+                raise windows_fix._status_failure(0xC0000022)
+            return real_open(folder, name, *args, **kwargs)
+
+        with patch.object(windows_fix, "_open", side_effect=denied_for_the_file):
+            as_user = self.fix(path, text.encode(), [_span(text, SECRET)])
+            self.as_user = False
+            as_system = self.fix(path, text.encode(), [_span(text, SECRET)])
+
+        self.assertEqual(as_user, {"outcome": "deferred", "reason": "needs_system"})
+        self.assertEqual(as_system, {"outcome": "failed", "reason": "refused"})
+        self.assertEqual(path.read_bytes(), text.encode())
+
     def test_a_file_a_service_account_owns_is_refused_without_a_temp_file(self):
         text = "t " + SECRET
         path = self.write("m.md", text.encode())

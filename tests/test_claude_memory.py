@@ -92,6 +92,8 @@ SHOULD_MASK = [
     ("Passphrase shaped as a path", 'password: "correct-horse/' + 'battery-staple/x"'),
     ("Passphrase ending in a secret word", 'password: "blue/monkey/' + 'secret"'),
     ("Four-word passphrase ending in a secret word", 'password: "correct/horse/' + 'battery/secret"'),
+    ("Env word then a password word", 'password: "dev/' + 'admin/password"'),
+    ("Env word then a secret word", 'password: "test/' + 'app/secret"'),
     ("Short path with no known root", 'APP_PASSWORD: "team/' + 'crm/password"'),
 ]
 
@@ -142,9 +144,9 @@ SHOULD_NOT_MASK = [
     ("Vault path as an API key value", 'BILLING_API_KEY: "prod/platform/billing/api-key"'),
     ("Helm vault password path", 'APP_PASSWORD: "secret/team/crm/password"'),
     ("Vault KV path with a field", 'password: "secret/data/app#db-password"'),
-    ("Unquoted vault path", "DB_PASSWORD=prod/v2/db-password"),
-    ("Unquoted vault path before a shell semicolon", "DB_PASSWORD=prod/v2/db-password; make run"),
-    ("Vault path in a YAML flow mapping", "{DB_PASSWORD: prod/v2/db-password, USER: app}"),
+    ("Unquoted vault path", "DB_PASSWORD=prod/v2/app/db-password"),
+    ("Unquoted vault path before a shell semicolon", "DB_PASSWORD=prod/v2/app/db-password; make run"),
+    ("Vault path in a YAML flow mapping", "{DB_PASSWORD: prod/v2/app/db-password, USER: app}"),
 ]
 
 

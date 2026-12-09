@@ -143,6 +143,8 @@ SHOULD_NOT_MASK = [
     ("Helm vault password path", 'APP_PASSWORD: "secret/team/crm/password"'),
     ("Vault KV path with a field", 'password: "secret/data/app#db-password"'),
     ("Unquoted vault path", "DB_PASSWORD=prod/v2/db-password"),
+    ("Unquoted vault path before a shell semicolon", "DB_PASSWORD=prod/v2/db-password; make run"),
+    ("Vault path in a YAML flow mapping", "{DB_PASSWORD: prod/v2/db-password, USER: app}"),
 ]
 
 

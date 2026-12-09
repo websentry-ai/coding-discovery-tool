@@ -17,7 +17,7 @@ _REFERENCE_LAST = r'[a-z_.-]{0,32}' + _REFERENCE_KIND + r'[a-z_.-]{0,32}(?:#[a-z
 _REFERENCE_FIELD = r'#[a-z0-9_.-]{0,32}' + _REFERENCE_KIND + r'[a-z0-9_.-]{0,32}'
 _SECRET_REFERENCE = (
     r'(?-i:(?:' + _REFERENCE_ROOT + r'(?:/' + _REFERENCE_SEGMENT + r')+/' + _REFERENCE_LAST
-    + r'|' + _REFERENCE_ROOT + r'(?:/' + _REFERENCE_SEGMENT + r'){2,}' + _REFERENCE_FIELD + r')(?![^\s\'"]))'
+    + r'|' + _REFERENCE_ROOT + r'(?:/' + _REFERENCE_SEGMENT + r'){2,}' + _REFERENCE_FIELD + r')(?![^\s\'",;)}\]]))'
 )
 # A quoted value that is a placeholder, a shell variable, a template or a secret-manager path, not a secret.
 _PLACEHOLDER = (

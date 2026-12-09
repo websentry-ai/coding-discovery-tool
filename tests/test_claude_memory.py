@@ -98,6 +98,7 @@ SHOULD_MASK = [
     ("Quoted store path with a comma inside", 'password: "secret/team/' + 'password,1234"'),
     ("Bare path with text glued after a semicolon", 'DB_PASSWORD=prod/team/app/' + 'secret;1234'),
     ("Quoted path with a mismatched quote inside", 'password: "secret/team/app/' + "password'Xy9!q" + '"'),
+    ("Quoted path with a mismatched quote and a space inside", 'password: "secret/team/app/' + "password' Xy9!q" + '"'),
     ("Store-rooted passphrase ending in a word that contains key", 'password: "secret/blue/' + 'monkey"'),
     ("Env-rooted passphrase ending in a word that contains key", 'password: "prod/home/blue/' + 'monkey"'),
     ("Short path with no known root", 'APP_PASSWORD: "team/' + 'crm/password"'),

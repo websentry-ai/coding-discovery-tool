@@ -15,17 +15,20 @@ _REFERENCE_ENV = r'(?:prod(?:uction)?|preprod|staging|stage|stg|dev(?:elopment)?
 _REFERENCE_KIND = r'(?:key|password|passwd|token|secret|credential)'
 _REFERENCE_LAST = r'[a-z_.-]{0,32}' + _REFERENCE_KIND + r'[a-z_.-]{0,32}(?:#[a-z0-9_.-]{1,64})?'
 _REFERENCE_FIELD = r'#[a-z0-9_.-]{0,32}' + _REFERENCE_KIND + r'[a-z0-9_.-]{0,32}'
-_SECRET_REFERENCE = (
+_REFERENCE_PATH = (
     r'(?-i:(?:' + _REFERENCE_STORE + r'(?:/' + _REFERENCE_SEGMENT + r')+/' + _REFERENCE_LAST
     + r'|' + _REFERENCE_STORE + r'(?:/' + _REFERENCE_SEGMENT + r'){2,}' + _REFERENCE_FIELD
     + r'|' + _REFERENCE_ENV + r'(?:/' + _REFERENCE_SEGMENT + r'){2,}/' + _REFERENCE_LAST
-    + r'|' + _REFERENCE_ENV + r'(?:/' + _REFERENCE_SEGMENT + r'){3,}' + _REFERENCE_FIELD + r')(?![^\s\'",;)}\]]))'
+    + r'|' + _REFERENCE_ENV + r'(?:/' + _REFERENCE_SEGMENT + r'){3,}' + _REFERENCE_FIELD + r'))'
 )
+# Quoted, the path must run to the closing quote; bare, it may also end at ; , ) } ] that end the value.
+_QUOTED_REFERENCE = _REFERENCE_PATH + r'(?=["\'])'
+_BARE_REFERENCE = _REFERENCE_PATH + r'(?=[\s\'"]|$|[,;)}\]](?:\s|$))'
 # A quoted value that is a placeholder, a shell variable, a template or a secret-manager path, not a secret.
 _PLACEHOLDER = (
     r'(?![<{])(?!\$[({]|\$(?-i:[A-Z_][A-Z0-9_]*)["\'])(?![*xX]+["\'])'
     r'(?!(?:changeme|password|example|placeholder|redacted)["\'])(?!your[_-][^\'"\s]*["\'])'
-    r'(?!' + _SECRET_REFERENCE + r')'
+    r'(?!' + _QUOTED_REFERENCE + r')'
 )
 # A URL password that is only a variable name ($VAR, ${VAR}, ${{ secrets.NAME }}) is not a secret.
 _URL_VAR_PASSWORD = (
@@ -42,7 +45,7 @@ _DESCRIPTOR_KEY = (
 _NON_SECRET_VALUE = (
     r'(?![A-Za-z][A-Za-z0-9+.-]*://|arn:|~/|\./|\.\./|[A-Za-z]:\\'
     r'|/(?:Users|home|root|var|etc|tmp|opt|usr|run|mnt|srv|private|app|data|Volumes|workspaces?)/'
-    r'|' + _SECRET_REFERENCE + r')'
+    r'|' + _BARE_REFERENCE + r')'
 )
 # The rest of a key after its keyword, the separator, and the start of a value that can hold a secret.
 _KEY_TAIL = (

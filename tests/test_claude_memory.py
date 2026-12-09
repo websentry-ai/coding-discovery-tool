@@ -91,6 +91,7 @@ SHOULD_MASK = [
     ("Lowercase password shaped as a path", 'password: "admin/' + '2024/prod"'),
     ("Passphrase shaped as a path", 'password: "correct-horse/' + 'battery-staple/x"'),
     ("Passphrase ending in a secret word", 'password: "blue/monkey/' + 'secret"'),
+    ("Four-word passphrase ending in a secret word", 'password: "correct/horse/' + 'battery/secret"'),
     ("Short path with no known root", 'APP_PASSWORD: "team/' + 'crm/password"'),
 ]
 

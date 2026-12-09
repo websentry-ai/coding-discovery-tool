@@ -7,8 +7,8 @@ from typing import Dict, Iterator, List, Pattern, Tuple
 # Bump RULES_VERSION on any change; a `value` group marks the secret inside a match, none means the whole match.
 RULES_VERSION = 7
 
-# A secret-manager path such as prod/team/app/api-key: lowercase words or a short version, ending in what it holds,
-# under a known root or 4+ segments deep, so a passphrase like blue/monkey/secret is still caught.
+# A secret-manager path such as prod/team/app/api-key: lowercase words or a short version under a known root,
+# ending in what it holds, so a passphrase like blue/monkey/secret is still caught.
 _REFERENCE_SEGMENT = r'(?:[a-z_.-]{1,64}|v?\d{1,4})'
 _REFERENCE_ROOT = (r'(?:secrets?|kv|vault|prod(?:uction)?|preprod|staging|stage|stg|dev(?:elopment)?'
                    r'|qa|test|uat|sandbox|nonprod)')
@@ -17,9 +17,7 @@ _REFERENCE_LAST = r'[a-z_.-]{0,32}' + _REFERENCE_KIND + r'[a-z_.-]{0,32}(?:#[a-z
 _REFERENCE_FIELD = r'#[a-z0-9_.-]{0,32}' + _REFERENCE_KIND + r'[a-z0-9_.-]{0,32}'
 _SECRET_REFERENCE = (
     r'(?-i:(?:' + _REFERENCE_ROOT + r'(?:/' + _REFERENCE_SEGMENT + r')+/' + _REFERENCE_LAST
-    + r'|' + _REFERENCE_ROOT + r'(?:/' + _REFERENCE_SEGMENT + r'){2,}' + _REFERENCE_FIELD
-    + r'|' + _REFERENCE_SEGMENT + r'(?:/' + _REFERENCE_SEGMENT + r'){2,}/' + _REFERENCE_LAST
-    + r'|' + _REFERENCE_SEGMENT + r'(?:/' + _REFERENCE_SEGMENT + r'){3,}' + _REFERENCE_FIELD + r')(?![^\s\'"]))'
+    + r'|' + _REFERENCE_ROOT + r'(?:/' + _REFERENCE_SEGMENT + r'){2,}' + _REFERENCE_FIELD + r')(?![^\s\'"]))'
 )
 # A quoted value that is a placeholder, a shell variable, a template or a secret-manager path, not a secret.
 _PLACEHOLDER = (

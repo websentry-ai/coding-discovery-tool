@@ -97,6 +97,7 @@ SHOULD_MASK = [
     ("Quoted path with punctuation inside", 'password: "prod/team/app/' + 'secret;1234"'),
     ("Quoted store path with a comma inside", 'password: "secret/team/' + 'password,1234"'),
     ("Bare path with text glued after a semicolon", 'DB_PASSWORD=prod/team/app/' + 'secret;1234'),
+    ("Quoted path with a mismatched quote inside", 'password: "secret/team/app/' + "password'Xy9!q" + '"'),
     ("Short path with no known root", 'APP_PASSWORD: "team/' + 'crm/password"'),
 ]
 

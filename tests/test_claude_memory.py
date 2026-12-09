@@ -84,12 +84,14 @@ SHOULD_MASK = [
      "https://maps.googleapis.com/maps/api/geocode/json?key=" + "AIza" + "SyD-3x4mpl3K3y_abcdefghijklmnopqrst"),
     ("Private key with a short last line", PRIVATE_KEY_BLOCK.replace("-----END", "AB==\n-----END")),
     ("Encrypted private key", PRIVATE_KEY_BLOCK.replace("RSA", "ENCRYPTED")),
-    ("Quoted API key with inner slashes", 'api_key = "aB3dE9fG7hI/' + 'jK9lM0nOpQrS"'),
-    ("Quoted token with a long digit segment between slashes", 'token: "k8s/a1b2c3d4e5f6' + 'g7h8i9j0/x"'),
+    ("Quoted API key with inner slashes", 'api_key = "aB3dE9fG7hI/' + 'jK9lM0nOpQrS"'),  # gitleaks:allow
+    ("Quoted token with a long digit segment", 'token: "k8s/a1b2c3d4e5f6' + 'g7h8i9j0/x"'),  # gitleaks:allow
     ("Short password shaped as a path", 'password: "hunter2/' + 'x/y"'),
     ("Password with digits in a path-shaped value", 'password: "letmein99/' + 'ok/go"'),
     ("Lowercase password shaped as a path", 'password: "admin/' + '2024/prod"'),
     ("Passphrase shaped as a path", 'password: "correct-horse/' + 'battery-staple/x"'),
+    ("Passphrase ending in a secret word", 'password: "blue/monkey/' + 'secret"'),
+    ("Short path with no known root", 'APP_PASSWORD: "team/' + 'crm/password"'),
 ]
 
 SHOULD_NOT_MASK = [
@@ -137,7 +139,7 @@ SHOULD_NOT_MASK = [
     ("Bearer angle placeholder", "Authorization: Bearer <token>"),
     ("Bearer template placeholder", "Authorization: Bearer {{ token }}"),
     ("Vault path as an API key value", 'BILLING_API_KEY: "prod/platform/billing/api-key"'),
-    ("Helm vault password path", 'APP_PASSWORD: "team/crm/password"'),
+    ("Helm vault password path", 'APP_PASSWORD: "secret/team/crm/password"'),
     ("Vault KV path with a field", 'password: "secret/data/app#db-password"'),
     ("Unquoted vault path", "DB_PASSWORD=prod/v2/db-password"),
 ]

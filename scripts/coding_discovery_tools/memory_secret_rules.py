@@ -22,11 +22,11 @@ _REFERENCE_PATH = (
     + r'|' + _REFERENCE_ENV + r'(?:/' + _REFERENCE_SEGMENT + r'){2,}/' + _REFERENCE_LAST
     + r'|' + _REFERENCE_ENV + r'(?:/' + _REFERENCE_SEGMENT + r'){3,}' + _REFERENCE_FIELD + r'))'
 )
-# The path must end where the value ends: a closing quote or ; , ) } ] counts only when the line or a space follows.
+# The path must end where the value ends: a closing quote or ; , ) } ] ` counts only when the line or a space follows.
 # A quoted path must close with the quote that opened it.
-_QUOTED_REFERENCE = (r'(?:(?<=")' + _REFERENCE_PATH + r'(?="(?:[\s,;)}\]]|$))'
-                     r'|(?<=\')' + _REFERENCE_PATH + r'(?=\'(?:[\s,;)}\]]|$)))')
-_BARE_REFERENCE = _REFERENCE_PATH + r'(?=\s|$|[\'",;)}\]](?:\s|$))'
+_QUOTED_REFERENCE = (r'(?:(?<=")' + _REFERENCE_PATH + r'(?="(?:[\s,;)}\]`]|$))'
+                     r'|(?<=\')' + _REFERENCE_PATH + r'(?=\'(?:[\s,;)}\]`]|$)))')
+_BARE_REFERENCE = _REFERENCE_PATH + r'(?=\s|$|[\'",;)}\]`](?:\s|$))'
 # A quoted value that is a placeholder, a shell variable, a template or a secret-manager path, not a secret.
 _PLACEHOLDER = (
     r'(?![<{])(?!\$[({]|\$(?-i:[A-Z_][A-Z0-9_]*)["\'])(?![*xX]+["\'])'

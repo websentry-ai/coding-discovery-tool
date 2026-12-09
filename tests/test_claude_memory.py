@@ -99,6 +99,7 @@ SHOULD_MASK = [
     ("Bare path with text glued after a semicolon", 'DB_PASSWORD=prod/team/app/' + 'secret;1234'),
     ("Quoted path with a mismatched quote inside", 'password: "secret/team/app/' + "password'Xy9!q" + '"'),
     ("Quoted path with a mismatched quote and a space inside", 'password: "secret/team/app/' + "password' Xy9!q" + '"'),
+    ("Quoted path with a backtick inside", 'password: "secret/team/app/' + 'password`Xy9!q"'),
     ("Store-rooted passphrase ending in a word that contains key", 'password: "secret/blue/' + 'monkey"'),
     ("Env-rooted passphrase ending in a word that contains key", 'password: "prod/home/blue/' + 'monkey"'),
     ("Short path with no known root", 'APP_PASSWORD: "team/' + 'crm/password"'),
@@ -154,6 +155,8 @@ SHOULD_NOT_MASK = [
     ("Unquoted vault path", "DB_PASSWORD=prod/v2/app/db-password"),
     ("Unquoted vault path before a shell semicolon", "DB_PASSWORD=prod/v2/app/db-password; make run"),
     ("Vault path in a YAML flow mapping", "{DB_PASSWORD: prod/v2/app/db-password, USER: app}"),
+    ("Quoted vault path in markdown inline code", '`APP_PASSWORD: "secret/team/crm/password"`'),
+    ("Bare vault path in markdown inline code", "`DB_PASSWORD=prod/v2/app/db-password`"),
 ]
 
 

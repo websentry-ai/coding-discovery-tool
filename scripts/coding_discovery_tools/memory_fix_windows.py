@@ -552,16 +552,20 @@ def _fix(file_path: str, memory_root: str, sha256: str, spans: List, handles: Li
     # The open follows any junction or link on the way, so the folder's real place decides.
     if ntpath.normcase(_final_path(folder)) != ntpath.normcase(folder_path):
         raise _Failed("refused")
+    if as_user:
+        # A handle that conflicts with no other opener, so a file someone holds open is still checked for its owner.
+        probe = _open(folder, name, _READ_CONTROL | _SYNCHRONIZE, _SHARE_ALL, _FILE_OPEN, _FILE_OPTIONS)
+        handles.append(probe)
+        # Checked before any lock or temp file; a SYSTEM run refuses the same privileged owners.
+        owner_sid = _owner_sid(probe)
+        if owner_sid in ("",) + _PRIVILEGED_OWNERS:
+            raise _Failed("refused")
+        if owner_sid != _token_user_sid():
+            raise _Failed(_NEEDS_SYSTEM)
     # Shared for reading only, so nothing else can write, rename or replace the file until it is moved aside.
     original = _open(folder, name, _GENERIC_READ | _READ_CONTROL | _DELETE | _SYNCHRONIZE, _SHARE_READ,
                      _FILE_OPEN, _FILE_OPTIONS)
     handles.append(original)
-    # Checked before any temp file is made; a SYSTEM run refuses the same privileged owners.
-    owner_sid = _owner_sid(original) if as_user else None
-    if as_user and owner_sid in ("",) + _PRIVILEGED_OWNERS:
-        raise _Failed("refused")
-    if as_user and owner_sid != _token_user_sid():
-        raise _Failed(_NEEDS_SYSTEM)
     data = _read_single_file(original)
     if not _has_only_its_data(original):
         raise _Failed("refused")

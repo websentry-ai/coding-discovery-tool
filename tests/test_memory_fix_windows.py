@@ -570,6 +570,16 @@ class WindowsUserRunFix(_Folder):
         self.assertEqual(as_system, {"outcome": "failed", "reason": "refused"})
         self.assertEqual(path.read_bytes(), text.encode())
 
+    def test_a_file_another_account_owns_is_left_for_a_system_run_even_while_held_open(self):
+        text = "t " + SECRET
+        path = self.write("m.md", text.encode())
+        self.hold(path, 0x80000000, 0)
+
+        with patch.object(windows_fix, "_token_user_sid", return_value="S-1-5-21-1-2-3-1001"):
+            answer = self.fix(path, text.encode(), [_span(text, SECRET)])
+
+        self.assertEqual(answer, {"outcome": "deferred", "reason": "needs_system"})
+
     def test_a_file_a_service_account_owns_is_refused_without_a_temp_file(self):
         text = "t " + SECRET
         path = self.write("m.md", text.encode())

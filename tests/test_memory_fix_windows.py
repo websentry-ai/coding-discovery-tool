@@ -540,6 +540,17 @@ class WindowsUserRunFix(_Folder):
         self.assertEqual(path.read_bytes(), text.encode())
         self.assert_only("m.md")
 
+    def test_security_a_user_run_may_not_set_is_left_for_a_system_run(self):
+        text = "t " + SECRET
+        path = self.write("m.md", text.encode())
+
+        with patch.object(windows_fix._api().advapi32, "SetKernelObjectSecurity", return_value=0):
+            answer = self.fix(path, text.encode(), [_span(text, SECRET)])
+
+        self.assertEqual(answer, {"outcome": "deferred", "reason": "needs_system"})
+        self.assertEqual(path.read_bytes(), text.encode())
+        self.assert_only("m.md")
+
     def test_a_file_a_user_run_may_not_open_is_left_for_a_system_run(self):
         text = "t " + SECRET
         path = self.write("m.md", text.encode())

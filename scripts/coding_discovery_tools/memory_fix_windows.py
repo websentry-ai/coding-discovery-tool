@@ -36,7 +36,7 @@ _DACL_AUTO_INHERIT_REQ, _SACL_AUTO_INHERIT_REQ, _DACL_AUTO_INHERITED, _SACL_AUTO
 # Local and domain accounts only; Entra ID accounts (S-1-12-1-) are not yet tested.
 _USER_ACCOUNT = re.compile(r"S-1-5-21-")
 _TEMP_PROFILE = re.compile(r"temp(\..*)?", re.IGNORECASE)
-_NOT_OWNER = "not_owner"
+_NEEDS_SYSTEM = "needs_system"
 _PRIVILEGES = ("SeRestorePrivilege", "SeSecurityPrivilege")
 _TOKEN_ADJUST_PRIVILEGES, _TOKEN_QUERY, _PRIVILEGE_ENABLED = 0x20, 0x8, 0x2
 _ERROR_NOT_ALL_ASSIGNED = 1300
@@ -420,12 +420,13 @@ def _keep_security(folder: int, name: str, temp: int, as_user: bool) -> None:
             raise _Failed("refused")
         # A user run keeps a file only when it is the owner; a SYSTEM run may still fix it.
         if as_user and owner_sid != _token_user_sid():
-            raise _Failed(_NOT_OWNER)
+            raise _Failed(_NEEDS_SYSTEM)
         if as_user:
             kept = _kept_as_user(descriptor.value, temp)
         # The kernel call, not SetSecurityInfo: it sets the descriptor as given, with no inheritance pass.
         if not api.advapi32.SetKernelObjectSecurity(temp, kept, descriptor):
-            raise _Failed("refused")
+            # A user may be barred from what SYSTEM can set, such as a label above its own.
+            raise _Failed(_NEEDS_SYSTEM if as_user else "refused")
     finally:
         if descriptor.value:
             api.kernel32.LocalFree(descriptor)
@@ -560,7 +561,7 @@ def _fix(file_path: str, memory_root: str, sha256: str, spans: List, handles: Li
     if as_user and owner_sid in ("",) + _PRIVILEGED_OWNERS:
         raise _Failed("refused")
     if as_user and owner_sid != _token_user_sid():
-        raise _Failed(_NOT_OWNER)
+        raise _Failed(_NEEDS_SYSTEM)
     data = _read_single_file(original)
     if not _has_only_its_data(original):
         raise _Failed("refused")
@@ -590,7 +591,7 @@ def fix_file(file_path: str, memory_root: str, sha256: str, spans: List, as_user
         _fix(file_path, memory_root, sha256, spans, handles, as_user)
         return {"outcome": "fixed"}
     except _Failed as failed:
-        if failed.reason == _NOT_OWNER or (as_user and getattr(failed, "access_denied", False)):
+        if failed.reason == _NEEDS_SYSTEM or (as_user and getattr(failed, "access_denied", False)):
             return {"outcome": "deferred", "reason": "needs_system"}
         return {"outcome": "failed", "reason": failed.reason}
     finally:

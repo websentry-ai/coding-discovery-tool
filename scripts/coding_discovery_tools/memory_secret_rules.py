@@ -13,8 +13,9 @@ _REFERENCE_SEGMENT = r'(?:[a-z_.-]{1,64}|v?\d{1,4})'
 _REFERENCE_STORE = r'(?:secrets?|kv|vault)'
 _REFERENCE_ENV = r'(?:prod(?:uction)?|preprod|staging|stage|stg|dev(?:elopment)?|qa|test|uat|sandbox|nonprod)'
 _REFERENCE_KIND = r'(?:key|password|passwd|token|secret|credential)'
-_REFERENCE_LAST = r'[a-z_.-]{0,32}' + _REFERENCE_KIND + r'[a-z_.-]{0,32}(?:#[a-z0-9_.-]{1,64})?'
-_REFERENCE_FIELD = r'#[a-z0-9_.-]{0,32}' + _REFERENCE_KIND + r'[a-z0-9_.-]{0,32}'
+# The secret word is a whole word of the segment (api-key, db-password), so monkey or keyboard does not count.
+_REFERENCE_LAST = r'(?:[a-z]{1,32}[_.-]){0,4}' + _REFERENCE_KIND + r's?(?:[_.-][a-z]{1,32}){0,4}(?:#[a-z0-9_.-]{1,64})?'
+_REFERENCE_FIELD = r'#(?:[a-z0-9]{1,32}[_.-]){0,4}' + _REFERENCE_KIND + r's?\d{0,4}(?:[_.-][a-z0-9]{1,32}){0,4}'
 _REFERENCE_PATH = (
     r'(?-i:(?:' + _REFERENCE_STORE + r'(?:/' + _REFERENCE_SEGMENT + r')+/' + _REFERENCE_LAST
     + r'|' + _REFERENCE_STORE + r'(?:/' + _REFERENCE_SEGMENT + r'){2,}' + _REFERENCE_FIELD

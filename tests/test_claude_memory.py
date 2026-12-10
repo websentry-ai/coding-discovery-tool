@@ -113,6 +113,9 @@ SHOULD_MASK = [
     ("Field with a hex run after the secret word", 'password: "secret/data/app#password-9f86d0818' + '84c7d659a2f"'),
     ("Env path with a hex value after #", 'password: "prod/team/app/api-key#9f86d081884c' + '7d659a2feaa0c55ad015"'),
     ("Field name over 32 characters", 'password: "secret/team/password#' + 'a' * 33 + '"'),
+    ("Env path with a lowercase token after #", 'password: "prod/team/app/api-key#kqzmwrtxa9' + 'bcdfgh"'),
+    ("Hex value with four digits after #", 'password: "prod/team/app/api-key#abcdefabcdefabcdefabcd' + 'efabcd1234"'),
+    ("Field of 32 characters with 4 digits", 'password: "secret/team/password#' + 'a' * 28 + '1234"'),
 ]
 
 SHOULD_NOT_MASK = [
@@ -173,7 +176,8 @@ SHOULD_NOT_MASK = [
     ("Vault path with a 32-character digit segment", 'password: "secret/' + 'a' * 30 + '1b/password"'),
     ("Vault KV field with a digit", 'password: "secret/data/app#db-password2"'),
     ("Vault path with a field naming a key", 'password: "secret/team/app#api-key"'),
-    ("Field of 32 characters with 4 digits", 'password: "secret/team/password#' + 'a' * 28 + '1234"'),
+    ("Env path with a letters-only field", 'password: "prod/team/app/db-credentials#username"'),
+    ("Field of 32 letters", 'password: "secret/team/password#' + 'a' * 32 + '"'),
 ]
 
 

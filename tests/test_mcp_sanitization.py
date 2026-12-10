@@ -18,3 +18,7 @@ class TestMcpSanitization(unittest.TestCase):
             ["--TOKEN", "<redacted>"],
             _sanitize_mcp_args(["--TOKEN", "secret"]),
         )
+
+    def test_npx_package_flag_value_is_kept(self):
+        args = ["-y", "-p", "@upstash/context7-mcp", "context7-mcp"]
+        self.assertEqual(args, _sanitize_mcp_args(args))

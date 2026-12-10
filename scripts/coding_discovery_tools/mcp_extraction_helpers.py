@@ -1657,7 +1657,7 @@ def transform_mcp_servers_to_array(
 
 _MCP_SECRET_FLAGS = {
     "--api-key", "--apikey", "--token", "--password", "--secret",
-    "--access-token", "--client-secret", "-p",
+    "--access-token", "--client-secret",
 }
 
 

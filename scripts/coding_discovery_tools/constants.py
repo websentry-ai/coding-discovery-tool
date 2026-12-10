@@ -2,6 +2,7 @@
 Constants used across the AI tools discovery system
 """
 
+import ntpath
 import os
 import stat
 import threading
@@ -69,9 +70,10 @@ def is_link_entry(entry) -> bool:
 
 
 def is_tree_link(entry) -> bool:
-    """``is_link_entry``, except a volume mount point: a folder that mounts another
-    volume (a Dev Drive, say) holds that volume, not a path elsewhere in the tree,
-    so a walk should go into it as it would a drive. Never raises."""
+    """``is_link_entry``, except a link that leaves the link's own drive: a volume
+    mount point (a Dev Drive, say) or a junction to another drive (repos moved to
+    D:). A walk of the drive never reaches that target otherwise, so it goes in as
+    it would a drive. Never raises."""
     if not is_link_entry(entry):
         return False
     if not _IS_WINDOWS:
@@ -80,7 +82,15 @@ def is_tree_link(entry) -> bool:
         target = os.readlink(entry.path)
     except (OSError, ValueError):
         return True
-    return not target.lower().startswith(("\\\\?\\volume{", "\\??\\volume{"))
+    for prefix in ("\\\\?\\", "\\??\\"):
+        if target.startswith(prefix):
+            target = target[len(prefix):]
+            break
+    if target.lower().startswith("volume{"):
+        return False
+    target_drive = ntpath.splitdrive(target)[0].lower()
+    link_drive = ntpath.splitdrive(entry.path)[0].lower()
+    return not (target_drive and link_drive and target_drive != link_drive)
 
 
 # Invalid serial number values that should be ignored

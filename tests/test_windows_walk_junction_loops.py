@@ -22,10 +22,11 @@ from unittest.mock import patch
 
 from scripts.coding_discovery_tools import constants
 from scripts.coding_discovery_tools import project_dir_index as pdi
-from scripts.coding_discovery_tools.constants import is_link_entry, scan_dir_entries
+from scripts.coding_discovery_tools.constants import is_link_entry, is_walk_loop_link, scan_dir_entries
 from scripts.coding_discovery_tools.mcp_extraction_helpers import walk_for_claude_project_mcp_configs
 from scripts.coding_discovery_tools.windows.claude_code.skills_extractor import WindowsClaudeSkillsExtractor
 from scripts.coding_discovery_tools.windows.cursor.settings_extractor import WindowsCursorSettingsExtractor
+from scripts.coding_discovery_tools.windows.openclaw.detect_openclaw import WindowsOpenClawDetector
 from scripts.coding_discovery_tools.windows_extraction_helpers import walk_for_tool_directories
 
 _TAG_MOUNT_POINT = 0xA0000003
@@ -86,6 +87,7 @@ class _WindowsJunctions:
         self.listings = Counter()
         self._patches = [
             patch.object(constants, "_IS_WINDOWS", True),
+            patch.object(constants, "_NO_DESCENT", set()),
             patch("os.scandir", lambda d: _Scan(d, self.listings)),
         ]
         for p in self._patches:
@@ -170,13 +172,54 @@ class TestWalkersSkipJunctions(_ProfileTree):
         self.assertEqual(found, [self.project / ".cursor" / "permissions.json"])
 
 
+    def test_openclaw_search_lists_each_dir_once(self):
+        local = self.root / "Users" / "alice" / "AppData" / "Local"
+        exe = local / "Vendor" / "App" / "data" / "OpenClaw.exe"
+        exe.write_text("")
+        env = {"LOCALAPPDATA": str(local), "APPDATA": ""}
+        with _WindowsJunctions() as fs, patch.dict(os.environ, env):
+            found = WindowsOpenClawDetector()._search_for_executable()
+        self.assertEqual(found, exe)
+        self.assert_each_dir_listed_once(fs.listings)
+
+    def test_linked_tool_folder_is_still_matched(self):
+        shared = self.tmp / "shared-cursor"
+        shared.mkdir()
+        (shared / "permissions.json").write_text("{}")
+        other = self.root / "Users" / "alice" / "repos" / "other"
+        other.mkdir()
+        os.symlink(str(shared), str(other / ".cursor"))
+        found = []
+        with _WindowsJunctions():
+            WindowsCursorSettingsExtractor()._walk_for_permissions(
+                self.root, self.tmp / "no-global", set(), found)
+        self.assertIn(other / ".cursor" / "permissions.json", found)
+
+    def test_link_to_another_drive_is_followed(self):
+        elsewhere = self.tmp / "dev-drive" / "app"
+        (elsewhere / ".cursor").mkdir(parents=True)
+        (elsewhere / ".cursor" / "permissions.json").write_text("{}")
+        os.symlink(str(self.tmp / "dev-drive"), str(self.root / "Users" / "alice" / "source"))
+        drives = {str(self.root / "Users" / "alice" / "source"): "d:"}
+        found = []
+        with _WindowsJunctions(), \
+                patch.object(constants, "_HOME_DRIVE", "c:"), \
+                patch.object(constants, "_link_target_drive", lambda p: drives.get(p, "c:")):
+            WindowsCursorSettingsExtractor()._walk_for_permissions(
+                self.root, self.tmp / "no-global", set(), found)
+        self.assertIn(self.root / "Users" / "alice" / "source" / "app" / ".cursor" / "permissions.json", found)
+        self.assertIn(self.project / ".cursor" / "permissions.json", found)
+
+
 class TestScanDirEntries(_ProfileTree):
     def test_root_that_is_a_link_is_still_listed(self):
         local = self.root / "Users" / "alice" / "AppData" / "Local"
         with _WindowsJunctions():
             names = {e.name for e in scan_dir_entries(local / "Application Data")}
-        self.assertIn("Vendor", names)
-        self.assertNotIn("Application Data", names)
+            self.assertIn("Vendor", names)
+            self.assertIn("Application Data", names)
+            # Once seen as an entry, the junction is never listed again.
+            self.assertEqual(list(scan_dir_entries(local / "Application Data" / "Application Data")), [])
 
     def test_symlinked_file_is_kept(self):
         target = self.tmp / "target.md"
@@ -197,6 +240,7 @@ class _FakeEntry:
         self._tag = tag
         self._symlink = symlink
         self.stat_calls = 0
+        self.path = "link"
 
     def is_symlink(self):
         return self._symlink
@@ -204,6 +248,31 @@ class _FakeEntry:
     def stat(self, follow_symlinks=True):
         self.stat_calls += 1
         return _Lstat(self._tag)
+
+
+class TestIsWalkLoopLink(unittest.TestCase):
+    def test_junction_on_its_own_drive_is_not_descended(self):
+        with patch.object(constants, "_IS_WINDOWS", True), \
+                patch.object(constants, "_link_target_drive", lambda p: ""):
+            self.assertTrue(is_walk_loop_link(_FakeEntry(_TAG_MOUNT_POINT)))
+
+    def test_junction_to_the_home_drive_is_not_descended(self):
+        with patch.object(constants, "_IS_WINDOWS", True), \
+                patch.object(constants, "_HOME_DRIVE", "c:"), \
+                patch.object(constants, "_link_target_drive", lambda p: "c:"):
+            self.assertTrue(is_walk_loop_link(_FakeEntry(_TAG_MOUNT_POINT)))
+
+    def test_junction_to_another_drive_is_descended(self):
+        with patch.object(constants, "_IS_WINDOWS", True), \
+                patch.object(constants, "_HOME_DRIVE", "c:"), \
+                patch.object(constants, "_link_target_drive", lambda p: "d:"):
+            self.assertFalse(is_walk_loop_link(_FakeEntry(_TAG_MOUNT_POINT)))
+
+    def test_plain_dir_and_posix_symlink(self):
+        with patch.object(constants, "_IS_WINDOWS", True):
+            self.assertFalse(is_walk_loop_link(_FakeEntry(0)))
+        with patch.object(constants, "_IS_WINDOWS", False):
+            self.assertTrue(is_walk_loop_link(_FakeEntry(0, symlink=True)))
 
 
 class TestIsLinkEntry(unittest.TestCase):

@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, List, Dict, Optional, Callable, Tuple, Union
 from urllib.parse import unquote, urlsplit, urlunsplit
 
-from .constants import MAX_SEARCH_DEPTH, is_link_entry, is_symlink_or_junction
+from .constants import MAX_SEARCH_DEPTH, is_walk_loop_link, is_symlink_or_junction
 from .mcp_script_hash import augment_script_fields
 from .project_dir_index import dispatch_matches
 from .vscode_extension_helpers import (
@@ -2583,7 +2583,7 @@ def walk_for_claude_project_mcp_configs(
                     if de.is_dir():
                         if should_skip_func(entry) or is_home_dotdir_descendant(entry):
                             continue
-                        if is_link_entry(de):
+                        if is_walk_loop_link(de):
                             continue
                         walk_for_claude_project_mcp_configs(
                             root_path, entry, projects,

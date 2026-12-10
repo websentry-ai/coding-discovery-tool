@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Optional, Dict, List
 
 from ...coding_tool_base import BaseOpenClawDetector
-from ...constants import is_symlink_or_junction
+from ...constants import scan_dir_entries
 from ...windows_extraction_helpers import (
     is_running_as_admin,
 )
@@ -186,27 +186,26 @@ class WindowsOpenClawDetector(BaseOpenClawDetector):
         if program_files_x86.exists():
             search_roots.append(program_files_x86)
 
+        skip = {'node_modules', '.git', '__pycache__', 'cache', 'temp', 'tmp', 'logs', 'log'}
         for root in search_roots:
-            try:
-                for dirpath, dirnames, filenames in os.walk(root):
-                    # Skip common directories that slow down search
-                    # os.walk follows junctions before Python 3.12, and AppData's
-                    # legacy junctions loop back on themselves.
-                    dirnames[:] = [d for d in dirnames if d.lower() not in [
-                        'node_modules', '.git', '__pycache__', 'cache',
-                        'temp', 'tmp', 'logs', 'log'
-                    ] and not is_symlink_or_junction(os.path.join(dirpath, d))]
-
-                    if "openclaw.exe" in [f.lower() for f in filenames]:
-                        # Find the actual filename with correct case
-                        for f in filenames:
-                            if f.lower() == "openclaw.exe":
-                                full_path = Path(dirpath) / f
-                                logger.debug(f"Found openclaw.exe at: {full_path}")
-                                return full_path
-            except (PermissionError, OSError) as e:
-                logger.debug(f"Error searching {root}: {e}")
-                continue
+            # scan_dir_entries, not os.walk: before Python 3.12 os.walk follows
+            # junctions, and AppData's legacy junctions loop back on themselves.
+            stack = [root]
+            while stack:
+                current = stack.pop()
+                try:
+                    for entry in scan_dir_entries(current):
+                        try:
+                            if entry.is_dir():
+                                if entry.name.lower() not in skip:
+                                    stack.append(Path(entry.path))
+                            elif entry.name.lower() == "openclaw.exe":
+                                logger.debug(f"Found openclaw.exe at: {entry.path}")
+                                return Path(entry.path)
+                        except OSError:
+                            continue
+                except (PermissionError, OSError) as e:
+                    logger.debug(f"Error searching {current}: {e}")
 
         return None
 

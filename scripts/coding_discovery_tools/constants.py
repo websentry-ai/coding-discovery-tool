@@ -67,14 +67,43 @@ def is_link_entry(entry) -> bool:
     return bool(tag) and tag in _REDIRECTING_REPARSE_TAGS
 
 
-def _is_linked_dir(entry) -> bool:
-    """A symlink or junction that points at a directory. Never raises."""
+def _drive(path: str) -> str:
+    if path.startswith("\\\\?\\"):
+        path = path[4:]
+    return os.path.normcase(os.path.splitdrive(path)[0])
+
+
+_HOME_DRIVE = _drive(os.path.expanduser("~"))
+
+
+def _link_target_drive(path: str) -> str:
+    return _drive(os.path.realpath(path))
+
+
+def is_walk_loop_link(entry) -> bool:
+    """True for a linked ``os.DirEntry`` that a drive walk must not descend.
+
+    On POSIX that is any symlink. On Windows it is a symlink or junction whose
+    target is on its own drive or the home drive: the walk reaches that target
+    by its real path anyway, and a profile's legacy junctions loop back on
+    themselves (``AppData\\Local\\Application Data`` points at its own parent).
+    A link to another drive, such as a source folder on a Dev Drive, is still
+    followed, since nothing else walks that drive. Never raises.
+    """
     if not is_link_entry(entry):
         return False
-    try:
-        return entry.is_dir()
-    except OSError:
+    if not _IS_WINDOWS:
         return True
+    try:
+        target = _link_target_drive(entry.path)
+    except (OSError, ValueError):
+        return True
+    return not target or target in (_drive(entry.path), _HOME_DRIVE)
+
+
+# Linked dirs seen by ``scan_dir_entries`` that a walk must not list. Only ever
+# grows by the few links on a drive; set membership is atomic under the GIL.
+_NO_DESCENT = set()
 
 
 # Invalid serial number values that should be ignored
@@ -208,17 +237,18 @@ def scan_dir_entries(directory):
     syscall each, and Windows ``stat`` is ~63us. Raises exactly where
     ``iterdir()`` did, so callers keep their existing error handling.
 
-    On Windows, directory symlinks and junctions inside ``directory`` are left
-    out, because the walks built on this descend every directory they get. A
-    profile's legacy junctions loop back on themselves (``Application Data``
-    points at its own parent), so following them re-walked the same folders
-    many times over. ``directory`` itself is always listed, so a scan root that
-    is a link still works.
+    On Windows a linked directory is still yielded, so a walk can match a linked
+    tool folder by name, but when ``is_walk_loop_link`` says not to descend it,
+    a later call to list it yields nothing. Every walk recurses through this
+    call, so none of them can follow a profile junction back into the same
+    folders.
     """
+    if _IS_WINDOWS and os.path.normcase(os.fspath(directory)) in _NO_DESCENT:
+        return
     with os.scandir(directory) as it:
         for entry in it:
-            if _IS_WINDOWS and _is_linked_dir(entry):
-                continue
+            if _IS_WINDOWS and is_walk_loop_link(entry):
+                _NO_DESCENT.add(os.path.normcase(entry.path))
             yield entry
 
 

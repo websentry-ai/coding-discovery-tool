@@ -85,22 +85,22 @@ class WindowsCursorSettingsExtractor(BaseCursorSettingsExtractor):
                 try:
                     if not _entry.is_dir():
                         continue
-                except OSError:
-                    continue
 
-                if entry.name in SKIP_DIRS or entry.name in system_dirs:
-                    continue
-
-                if entry.name == CURSOR_DIR_NAME:
-                    if entry != global_cursor:
-                        perms_file = entry / PERMISSIONS_FILENAME
-                        if perms_file.exists() and perms_file.is_file():
-                            found.append(perms_file)
-                else:
-                    if entry.is_symlink():
+                    if entry.name in SKIP_DIRS or entry.name in system_dirs:
                         continue
-                    self._walk_for_permissions(
-                        entry, global_cursor, system_dirs, found, current_depth + 1
-                    )
+
+                    if entry.name == CURSOR_DIR_NAME:
+                        if entry != global_cursor:
+                            perms_file = entry / PERMISSIONS_FILENAME
+                            if perms_file.exists() and perms_file.is_file():
+                                found.append(perms_file)
+                    else:
+                        if _entry.is_symlink():
+                            continue
+                        self._walk_for_permissions(
+                            entry, global_cursor, system_dirs, found, current_depth + 1
+                        )
+                except (PermissionError, OSError):
+                    continue
         except (PermissionError, OSError) as e:
             logger.debug(f"Skipping directory {root}: {e}")

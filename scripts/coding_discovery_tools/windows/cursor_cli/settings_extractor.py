@@ -183,20 +183,20 @@ class WindowsCursorCliSettingsExtractor:
                 try:
                     if not _entry.is_dir():
                         continue
-                except OSError:
-                    continue
 
-                if entry.name in SKIP_DIRS or entry.name in system_dirs:
-                    continue
+                    if entry.name in SKIP_DIRS or entry.name in system_dirs:
+                        continue
 
-                if entry.name == self.CURSOR_DIR_NAME:
-                    if entry not in global_cursor_dirs:
-                        self._extract_settings_from_cursor_directory(entry, settings_list)
-                else:
-                    self._walk_for_cursor_cli_settings(
-                        entry, settings_list, global_cursor_dirs,
-                        system_dirs, current_depth + 1
-                    )
+                    if entry.name == self.CURSOR_DIR_NAME:
+                        if entry not in global_cursor_dirs:
+                            self._extract_settings_from_cursor_directory(entry, settings_list)
+                    else:
+                        self._walk_for_cursor_cli_settings(
+                            entry, settings_list, global_cursor_dirs,
+                            system_dirs, current_depth + 1
+                        )
+                except (PermissionError, OSError):
+                    continue
         except (PermissionError, OSError) as e:
             logger.debug(f"Skipping directory {root}: {e}")
 

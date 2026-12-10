@@ -5,7 +5,7 @@ from itertools import accumulate
 from typing import Dict, Iterator, List, Pattern, Tuple
 
 # Bump RULES_VERSION on any change; a `value` group marks the secret inside a match, none means the whole match.
-RULES_VERSION = 8
+RULES_VERSION = 9
 
 # A secret-manager path such as prod/k8s/app/api-key: lowercase words (up to 4 digits in 32 chars) under a store root,
 # or two levels under an env root, ending in what it holds; dev/admin/password or blue/monkey/secret still match.
@@ -16,9 +16,9 @@ _REFERENCE_KIND = r'(?:key|password|passwd|token|secret|credential)'
 # A #field is a name: lowercase words, at most 32 characters and 4 digits, so a hex value after # does not count.
 _REFERENCE_FIELD_NAME = (r'#(?=[a-z0-9_.-]{1,32}(?![a-z0-9_.-]))'
                          r'(?=[a-z_.-]{0,32}(?:\d[a-z_.-]{0,32}){0,4}(?![a-z0-9_.-]))')
-# The secret word is a whole word of the segment (api-key, db-password), so monkey or keyboard does not count.
+# The secret word is a whole word (api-key, db-password, not monkey); a #field after it must be letters only.
 _REFERENCE_LAST = (r'(?:[a-z]{1,32}[_.-]){0,4}' + _REFERENCE_KIND + r's?(?:[_.-][a-z]{1,32}){0,4}'
-                   r'(?:' + _REFERENCE_FIELD_NAME + r'[a-z0-9_.-]{1,32})?')
+                   r'(?:#[a-z_.-]{1,32}(?![a-z0-9_.-]))?')
 _REFERENCE_FIELD = (_REFERENCE_FIELD_NAME + r'(?:[a-z0-9]{1,32}[_.-]){0,4}' + _REFERENCE_KIND
                     + r's?\d{0,4}(?:[_.-][a-z0-9]{1,32}){0,4}')
 _REFERENCE_PATH = (

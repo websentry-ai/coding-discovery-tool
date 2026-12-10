@@ -103,6 +103,11 @@ SHOULD_MASK = [
     ("Store-rooted passphrase ending in a word that contains key", 'password: "secret/blue/' + 'monkey"'),
     ("Env-rooted passphrase ending in a word that contains key", 'password: "prod/home/blue/' + 'monkey"'),
     ("Short path with no known root", 'APP_PASSWORD: "team/' + 'crm/password"'),
+    ("Store path with six digits in a segment", 'password: "secret/a1b2c3d4e5' + 'f6/password"'),
+    ("Store path with an uppercase digit segment", 'password: "secret/Team1/' + 'password"'),
+    ("Store path with a digit segment over 32 characters", 'password: "secret/' + 'a' * 32 + '1b/password"'),
+    ("Env word, a digit segment, then a password word", 'password: "dev/' + 'admin1/password"'),
+    ("Store path whose last segment names no secret", 'password: "secret/team/' + 'app-v2"'),
 ]
 
 SHOULD_NOT_MASK = [
@@ -157,6 +162,10 @@ SHOULD_NOT_MASK = [
     ("Vault path in a YAML flow mapping", "{DB_PASSWORD: prod/v2/app/db-password, USER: app}"),
     ("Quoted vault path in markdown inline code", '`APP_PASSWORD: "secret/team/crm/password"`'),
     ("Bare vault path in markdown inline code", "`DB_PASSWORD=prod/v2/app/db-password`"),
+    ("Vault path with a digit in a segment", 'APP_PASSWORD: "secret/team1/crm/password"'),
+    ("Unquoted env path with digit segments", "DB_PASSWORD=prod/k8s/s3/api-key"),
+    ("Vault path with a dotted version and a field", 'password: "secret/v1.2.3/app#password"'),
+    ("Vault path with a 32-character digit segment", 'password: "secret/' + 'a' * 30 + '1b/password"'),
 ]
 
 

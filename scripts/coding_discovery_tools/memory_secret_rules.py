@@ -5,11 +5,11 @@ from itertools import accumulate
 from typing import Dict, Iterator, List, Pattern, Tuple
 
 # Bump RULES_VERSION on any change; a `value` group marks the secret inside a match, none means the whole match.
-RULES_VERSION = 7
+RULES_VERSION = 8
 
-# A secret-manager path such as prod/team/app/api-key: lowercase words or a short version under a secret store root,
+# A secret-manager path such as prod/k8s/app/api-key: lowercase words (up to 4 digits in 32 chars) under a store root,
 # or two levels under an env root, ending in what it holds; dev/admin/password or blue/monkey/secret still match.
-_REFERENCE_SEGMENT = r'(?:[a-z_.-]{1,64}|v?\d{1,4})'
+_REFERENCE_SEGMENT = r'(?:[a-z_.-]{1,64}|(?=[a-z0-9_.-]{1,32}(?![a-z0-9_.-]))(?:[a-z_.-]{0,32}\d){1,4}[a-z_.-]{0,32})'
 _REFERENCE_STORE = r'(?:secrets?|kv|vault)'
 _REFERENCE_ENV = r'(?:prod(?:uction)?|preprod|staging|stage|stg|dev(?:elopment)?|qa|test|uat|sandbox|nonprod)'
 _REFERENCE_KIND = r'(?:key|password|passwd|token|secret|credential)'

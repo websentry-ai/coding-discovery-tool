@@ -1,0 +1,20 @@
+import unittest
+
+from scripts.coding_discovery_tools.mcp_extraction_helpers import (
+    _sanitize_mcp_args,
+    _sanitize_mcp_url,
+)
+
+
+class TestMcpSanitization(unittest.TestCase):
+    def test_url_preserves_port_and_brackets_ipv6(self):
+        self.assertEqual(
+            "https://[::1]:8443/mcp",
+            _sanitize_mcp_url("https://user:pass@[::1]:8443/mcp?token=secret#fragment"),
+        )
+
+    def test_separate_secret_flag_is_case_insensitive(self):
+        self.assertEqual(
+            ["--TOKEN", "<redacted>"],
+            _sanitize_mcp_args(["--TOKEN", "secret"]),
+        )

@@ -1668,7 +1668,12 @@ def _sanitize_mcp_url(value: Any) -> Optional[str]:
         parts = urlsplit(value)
         if not parts.scheme or not parts.hostname:
             return None
-        return urlunsplit((parts.scheme, parts.hostname, parts.path, "", ""))
+        host = parts.hostname
+        if ":" in host:
+            host = f"[{host}]"
+        if parts.port is not None:
+            host = f"{host}:{parts.port}"
+        return urlunsplit((parts.scheme, host, parts.path, "", ""))
     except ValueError:
         return None
 
@@ -1684,7 +1689,7 @@ def _sanitize_mcp_args(args: Any) -> Optional[List[str]]:
         if redact_next:
             result.append("<redacted>")
             redact_next = False
-        elif raw in _MCP_SECRET_FLAGS:
+        elif raw.lower() in _MCP_SECRET_FLAGS:
             result.append(raw)
             redact_next = True
         elif "=" in raw and raw.split("=", 1)[0].lower() in _MCP_SECRET_FLAGS:

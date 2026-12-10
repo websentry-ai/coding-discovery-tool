@@ -84,6 +84,25 @@ SHOULD_MASK = [
      "https://maps.googleapis.com/maps/api/geocode/json?key=" + "AIza" + "SyD-3x4mpl3K3y_abcdefghijklmnopqrst"),
     ("Private key with a short last line", PRIVATE_KEY_BLOCK.replace("-----END", "AB==\n-----END")),
     ("Encrypted private key", PRIVATE_KEY_BLOCK.replace("RSA", "ENCRYPTED")),
+    ("Quoted API key with inner slashes", 'api_key = "aB3dE9fG7hI/' + 'jK9lM0nOpQrS"'),  # gitleaks:allow
+    ("Quoted token with a long digit segment", 'token: "k8s/a1b2c3d4e5f6' + 'g7h8i9j0/x"'),  # gitleaks:allow
+    ("Short password shaped as a path", 'password: "hunter2/' + 'x/y"'),
+    ("Password with digits in a path-shaped value", 'password: "letmein99/' + 'ok/go"'),
+    ("Lowercase password shaped as a path", 'password: "admin/' + '2024/prod"'),
+    ("Passphrase shaped as a path", 'password: "correct-horse/' + 'battery-staple/x"'),
+    ("Passphrase ending in a secret word", 'password: "blue/monkey/' + 'secret"'),
+    ("Four-word passphrase ending in a secret word", 'password: "correct/horse/' + 'battery/secret"'),
+    ("Env word then a password word", 'password: "dev/' + 'admin/password"'),
+    ("Env word then a secret word", 'password: "test/' + 'app/secret"'),
+    ("Quoted path with punctuation inside", 'password: "prod/team/app/' + 'secret;1234"'),
+    ("Quoted store path with a comma inside", 'password: "secret/team/' + 'password,1234"'),
+    ("Bare path with text glued after a semicolon", 'DB_PASSWORD=prod/team/app/' + 'secret;1234'),
+    ("Quoted path with a mismatched quote inside", 'password: "secret/team/app/' + "password'Xy9!q" + '"'),
+    ("Quoted path with a mismatched quote and a space inside", 'password: "secret/team/app/' + "password' Xy9!q" + '"'),
+    ("Quoted path with a backtick inside", 'password: "secret/team/app/' + 'password`Xy9!q"'),
+    ("Store-rooted passphrase ending in a word that contains key", 'password: "secret/blue/' + 'monkey"'),
+    ("Env-rooted passphrase ending in a word that contains key", 'password: "prod/home/blue/' + 'monkey"'),
+    ("Short path with no known root", 'APP_PASSWORD: "team/' + 'crm/password"'),
 ]
 
 SHOULD_NOT_MASK = [
@@ -130,6 +149,14 @@ SHOULD_NOT_MASK = [
     ("Bearer shell variable", "Authorization: Bearer $TOKEN"),
     ("Bearer angle placeholder", "Authorization: Bearer <token>"),
     ("Bearer template placeholder", "Authorization: Bearer {{ token }}"),
+    ("Vault path as an API key value", 'BILLING_API_KEY: "prod/platform/billing/api-key"'),
+    ("Helm vault password path", 'APP_PASSWORD: "secret/team/crm/password"'),
+    ("Vault KV path with a field", 'password: "secret/data/app#db-password"'),
+    ("Unquoted vault path", "DB_PASSWORD=prod/v2/app/db-password"),
+    ("Unquoted vault path before a shell semicolon", "DB_PASSWORD=prod/v2/app/db-password; make run"),
+    ("Vault path in a YAML flow mapping", "{DB_PASSWORD: prod/v2/app/db-password, USER: app}"),
+    ("Quoted vault path in markdown inline code", '`APP_PASSWORD: "secret/team/crm/password"`'),
+    ("Bare vault path in markdown inline code", "`DB_PASSWORD=prod/v2/app/db-password`"),
 ]
 
 

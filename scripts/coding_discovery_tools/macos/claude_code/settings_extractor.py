@@ -399,6 +399,12 @@ class MacOSClaudeSettingsExtractor(BaseClaudeSettingsExtractor):
                 logger.warning(f"Invalid JSON in settings file {settings_path}: {e}")
                 return None
 
+            if isinstance(settings_data, dict) and isinstance(settings_data.get("env"), dict):
+                settings_data = dict(settings_data)
+                settings_data["env"] = {
+                    key: "<redacted>" for key in settings_data["env"]
+                }
+
             # Extract permissions and sandbox settings
             permissions = settings_data.get("permissions", {})
             sandbox = settings_data.get("sandbox", {})
@@ -453,4 +459,3 @@ class MacOSClaudeSettingsExtractor(BaseClaudeSettingsExtractor):
         except Exception as e:
             logger.warning(f"Error reading settings file {settings_path}: {e}")
             return None
-

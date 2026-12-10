@@ -108,6 +108,11 @@ SHOULD_MASK = [
     ("Store path with a digit segment over 32 characters", 'password: "secret/' + 'a' * 32 + '1b/password"'),
     ("Env word, a digit segment, then a password word", 'password: "dev/' + 'admin1/password"'),
     ("Store path whose last segment names no secret", 'password: "secret/team/' + 'app-v2"'),
+    ("Store path with a hex value after #", 'password: "secret/team/password#9f86d081884c' + '7d659a2feaa0c55ad015"'),
+    ("Store path with a short hex value after #", 'password: "secret/team/password#a1b2c3d4' + 'e5f6a7b8"'),
+    ("Field with a hex run after the secret word", 'password: "secret/data/app#password-9f86d0818' + '84c7d659a2f"'),
+    ("Env path with a hex value after #", 'password: "prod/team/app/api-key#9f86d081884c' + '7d659a2feaa0c55ad015"'),
+    ("Field name over 32 characters", 'password: "secret/team/password#' + 'a' * 33 + '"'),
 ]
 
 SHOULD_NOT_MASK = [
@@ -166,6 +171,9 @@ SHOULD_NOT_MASK = [
     ("Unquoted env path with digit segments", "DB_PASSWORD=prod/k8s/s3/api-key"),
     ("Vault path with a dotted version and a field", 'password: "secret/v1.2.3/app#password"'),
     ("Vault path with a 32-character digit segment", 'password: "secret/' + 'a' * 30 + '1b/password"'),
+    ("Vault KV field with a digit", 'password: "secret/data/app#db-password2"'),
+    ("Vault path with a field naming a key", 'password: "secret/team/app#api-key"'),
+    ("Field of 32 characters with 4 digits", 'password: "secret/team/password#' + 'a' * 28 + '1234"'),
 ]
 
 

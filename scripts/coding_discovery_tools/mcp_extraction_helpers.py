@@ -1640,7 +1640,7 @@ def transform_mcp_servers_to_array(
                 **{field_name: field_value for field_name, field_value in server_config.items()
                     if field_name not in excluded_fields}
             }
-            if "url" in server_obj:
+            if server_obj.get("url"):
                 server_obj["url"] = _sanitize_mcp_url(server_obj["url"]) or "<redacted>"
             if "args" in server_obj:
                 server_obj["args"] = _sanitize_mcp_args(server_obj["args"]) or ["<redacted>"]
@@ -1695,7 +1695,12 @@ def _sanitize_mcp_args(args: Any) -> Optional[List[str]]:
         elif "=" in raw and raw.split("=", 1)[0].lower() in _MCP_SECRET_FLAGS:
             result.append(raw.split("=", 1)[0] + "=<redacted>")
         elif "://" in raw:
-            result.append(_sanitize_mcp_url(raw) or "<redacted>")
+            # Keep the flag or name in "--registry=https://..." so the package stays identifiable.
+            key, sep, value = raw.partition("=")
+            if sep and "://" not in key:
+                result.append(f"{key}={_sanitize_mcp_url(value) or '<redacted>'}")
+            else:
+                result.append(_sanitize_mcp_url(raw) or "<redacted>")
         else:
             result.append(raw)
     return result

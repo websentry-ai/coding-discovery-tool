@@ -4,6 +4,7 @@ Constants used across the AI tools discovery system
 
 import os
 import stat
+import threading
 
 # Reparse tags that REDIRECT to another location. Windows-only concept; the
 # ``stat`` constants are absent on POSIX (and on some builds), so fall back to
@@ -51,8 +52,8 @@ _IS_WINDOWS = os.name == "nt"
 def is_link_entry(entry) -> bool:
     """``is_symlink_or_junction`` for an ``os.DirEntry``, with no extra syscall.
 
-    ``DirEntry.is_symlink()`` is False for a junction before Python 3.12, so on
-    Windows the reparse tag is read from the entry's own lstat, which the
+    ``DirEntry.is_symlink()`` is False for a junction on every Python version, so
+    on Windows the reparse tag is read from the entry's own lstat, which the
     directory listing already filled in. Never raises; an unreadable entry
     counts as a link (do not traverse).
     """
@@ -65,45 +66,6 @@ def is_link_entry(entry) -> bool:
     except OSError:
         return True
     return bool(tag) and tag in _REDIRECTING_REPARSE_TAGS
-
-
-def _drive(path: str) -> str:
-    if path.startswith("\\\\?\\"):
-        path = path[4:]
-    return os.path.normcase(os.path.splitdrive(path)[0])
-
-
-_HOME_DRIVE = _drive(os.path.expanduser("~"))
-
-
-def _link_target_drive(path: str) -> str:
-    return _drive(os.path.realpath(path))
-
-
-def is_walk_loop_link(entry) -> bool:
-    """True for a linked ``os.DirEntry`` that a drive walk must not descend.
-
-    On POSIX that is any symlink. On Windows it is a symlink or junction whose
-    target is on its own drive or the home drive: the walk reaches that target
-    by its real path anyway, and a profile's legacy junctions loop back on
-    themselves (``AppData\\Local\\Application Data`` points at its own parent).
-    A link to another drive, such as a source folder on a Dev Drive, is still
-    followed, since nothing else walks that drive. Never raises.
-    """
-    if not is_link_entry(entry):
-        return False
-    if not _IS_WINDOWS:
-        return True
-    try:
-        target = _link_target_drive(entry.path)
-    except (OSError, ValueError):
-        return True
-    return not target or target in (_drive(entry.path), _HOME_DRIVE)
-
-
-# Linked dirs seen by ``scan_dir_entries`` that a walk must not list. Only ever
-# grows by the few links on a drive; set membership is atomic under the GIL.
-_NO_DESCENT = set()
 
 
 # Invalid serial number values that should be ignored
@@ -229,6 +191,10 @@ def is_skipped_windows_user_dir(name: str) -> bool:
     return name.lower() in _WINDOWS_SKIP_USER_DIRS_LOWER
 
 
+# Per thread: the links each in-progress ``scan_dir_entries`` listing has yielded.
+_LISTING_LINKS = threading.local()
+
+
 def scan_dir_entries(directory):
     """``os.scandir`` as a drop-in for ``Path.iterdir()`` in the scan walks.
 
@@ -237,19 +203,30 @@ def scan_dir_entries(directory):
     syscall each, and Windows ``stat`` is ~63us. Raises exactly where
     ``iterdir()`` did, so callers keep their existing error handling.
 
-    On Windows a linked directory is still yielded, so a walk can match a linked
-    tool folder by name, but when ``is_walk_loop_link`` says not to descend it,
-    a later call to list it yields nothing. Every walk recurses through this
-    call, so none of them can follow a profile junction back into the same
-    folders.
+    On Windows a walk never lists a symlink or junction it reached from the
+    listing above it. The link is still yielded, so a walk can match a linked
+    tool folder by name, but a recursive call into it yields nothing. A
+    profile's legacy junctions loop back on themselves (``Application Data``
+    points at its own parent), so following them re-walked the same folders
+    many times over. A directory passed in as a walk's root is always listed.
     """
-    if _IS_WINDOWS and os.path.normcase(os.fspath(directory)) in _NO_DESCENT:
+    stack = _LISTING_LINKS.__dict__.setdefault("stack", [])
+    if _IS_WINDOWS and stack and os.path.normcase(os.fspath(directory)) in stack[-1]:
         return
-    with os.scandir(directory) as it:
-        for entry in it:
-            if _IS_WINDOWS and is_walk_loop_link(entry):
-                _NO_DESCENT.add(os.path.normcase(entry.path))
-            yield entry
+    links = set()
+    stack.append(links)
+    try:
+        with os.scandir(directory) as it:
+            for entry in it:
+                if _IS_WINDOWS and is_link_entry(entry):
+                    links.add(os.path.normcase(entry.path))
+                yield entry
+    finally:
+        # By identity: two empty sets compare equal.
+        for i in range(len(stack) - 1, -1, -1):
+            if stack[i] is links:
+                del stack[i]
+                break
 
 
 GITHUB_COPILOT_GROUP_ID = "github-copilot"

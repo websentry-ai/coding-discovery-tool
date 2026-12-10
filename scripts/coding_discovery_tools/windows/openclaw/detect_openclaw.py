@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Optional, Dict, List
 
 from ...coding_tool_base import BaseOpenClawDetector
-from ...constants import scan_dir_entries
+from ...constants import is_link_entry, scan_dir_entries
 from ...windows_extraction_helpers import (
     is_running_as_admin,
 )
@@ -188,17 +188,18 @@ class WindowsOpenClawDetector(BaseOpenClawDetector):
 
         skip = {'node_modules', '.git', '__pycache__', 'cache', 'temp', 'tmp', 'logs', 'log'}
         for root in search_roots:
-            # scan_dir_entries, not os.walk: before Python 3.12 os.walk follows
-            # junctions, and AppData's legacy junctions loop back on themselves.
+            # Not os.walk: before Python 3.12 it follows junctions, and AppData's
+            # legacy junctions loop back on themselves. Same order as os.walk.
             stack = [root]
             while stack:
                 current = stack.pop()
+                subdirs = []
                 try:
                     for entry in scan_dir_entries(current):
                         try:
                             if entry.is_dir():
-                                if entry.name.lower() not in skip:
-                                    stack.append(Path(entry.path))
+                                if entry.name.lower() not in skip and not is_link_entry(entry):
+                                    subdirs.append(Path(entry.path))
                             elif entry.name.lower() == "openclaw.exe":
                                 logger.debug(f"Found openclaw.exe at: {entry.path}")
                                 return Path(entry.path)
@@ -206,6 +207,7 @@ class WindowsOpenClawDetector(BaseOpenClawDetector):
                             continue
                 except (PermissionError, OSError) as e:
                     logger.debug(f"Error searching {current}: {e}")
+                stack.extend(reversed(subdirs))
 
         return None
 

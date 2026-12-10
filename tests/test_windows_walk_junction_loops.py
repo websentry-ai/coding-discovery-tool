@@ -22,7 +22,7 @@ from unittest.mock import patch
 
 from scripts.coding_discovery_tools import constants
 from scripts.coding_discovery_tools import project_dir_index as pdi
-from scripts.coding_discovery_tools.constants import is_link_entry, scan_dir_entries
+from scripts.coding_discovery_tools.constants import is_link_entry, is_tree_link, scan_dir_entries
 from scripts.coding_discovery_tools.mcp_extraction_helpers import walk_for_claude_project_mcp_configs
 from scripts.coding_discovery_tools.windows.claude_code.skills_extractor import WindowsClaudeSkillsExtractor
 from scripts.coding_discovery_tools.windows.cursor.settings_extractor import WindowsCursorSettingsExtractor
@@ -215,6 +215,15 @@ class TestScanDirEntries(_ProfileTree):
         self.assertEqual(inner["Vendor"], ["App"])
         self.assertIn("Vendor", again)
 
+    def test_volume_mount_is_walked(self):
+        local = self.root / "Users" / "alice" / "AppData" / "Local"
+        volume = "\\\\?\\Volume{0f1e2d3c-0000-0000-0000-000000000000}\\"
+        inner = {}
+        with _WindowsJunctions(), patch("os.readlink", lambda p: volume):
+            for entry in scan_dir_entries(local):
+                inner[entry.name] = [e.name for e in scan_dir_entries(entry.path)]
+        self.assertIn("Vendor", inner["Application Data"])
+
     def test_symlinked_file_is_kept(self):
         target = self.tmp / "target.md"
         target.write_text("x")
@@ -242,6 +251,30 @@ class _FakeEntry:
     def stat(self, follow_symlinks=True):
         self.stat_calls += 1
         return _Lstat(self._tag)
+
+
+class TestIsTreeLink(unittest.TestCase):
+    def test_junction_into_the_tree_is_a_tree_link(self):
+        with patch.object(constants, "_IS_WINDOWS", True), \
+                patch("os.readlink", lambda p: "C:\\Users\\alice\\AppData\\Local"):
+            self.assertTrue(is_tree_link(_FakeEntry(_TAG_MOUNT_POINT)))
+
+    def test_volume_mount_point_is_not(self):
+        for target in ("\\\\?\\Volume{abc}\\", "\\??\\Volume{abc}\\"):
+            with patch.object(constants, "_IS_WINDOWS", True), patch("os.readlink", lambda p: target):
+                self.assertFalse(is_tree_link(_FakeEntry(_TAG_MOUNT_POINT)), target)
+
+    def test_unreadable_target_is_a_tree_link(self):
+        def denied(_p):
+            raise PermissionError("denied")
+        with patch.object(constants, "_IS_WINDOWS", True), patch("os.readlink", denied):
+            self.assertTrue(is_tree_link(_FakeEntry(_TAG_MOUNT_POINT)))
+
+    def test_plain_dir_and_posix_symlink(self):
+        with patch.object(constants, "_IS_WINDOWS", True):
+            self.assertFalse(is_tree_link(_FakeEntry(0)))
+        with patch.object(constants, "_IS_WINDOWS", False):
+            self.assertTrue(is_tree_link(_FakeEntry(0, symlink=True)))
 
 
 class TestIsLinkEntry(unittest.TestCase):

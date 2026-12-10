@@ -68,6 +68,21 @@ def is_link_entry(entry) -> bool:
     return bool(tag) and tag in _REDIRECTING_REPARSE_TAGS
 
 
+def is_tree_link(entry) -> bool:
+    """``is_link_entry``, except a volume mount point: a folder that mounts another
+    volume (a Dev Drive, say) holds that volume, not a path elsewhere in the tree,
+    so a walk should go into it as it would a drive. Never raises."""
+    if not is_link_entry(entry):
+        return False
+    if not _IS_WINDOWS:
+        return True
+    try:
+        target = os.readlink(entry.path)
+    except (OSError, ValueError):
+        return True
+    return not target.lower().startswith(("\\\\?\\volume{", "\\??\\volume{"))
+
+
 # Invalid serial number values that should be ignored
 INVALID_SERIAL_VALUES = [
     "",
@@ -218,7 +233,7 @@ def scan_dir_entries(directory):
     try:
         with os.scandir(directory) as it:
             for entry in it:
-                if _IS_WINDOWS and is_link_entry(entry):
+                if _IS_WINDOWS and is_tree_link(entry):
                     links.add(os.path.normcase(entry.path))
                 yield entry
     finally:

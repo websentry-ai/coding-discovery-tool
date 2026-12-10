@@ -1640,6 +1640,10 @@ def transform_mcp_servers_to_array(
                 **{field_name: field_value for field_name, field_value in server_config.items()
                     if field_name not in excluded_fields}
             }
+            if "url" in server_obj:
+                server_obj["url"] = _sanitize_mcp_url(server_obj["url"]) or "<redacted>"
+            if "args" in server_obj:
+                server_obj["args"] = _sanitize_mcp_args(server_obj["args"]) or ["<redacted>"]
             if (
                 not _skip_script_augmentation
                 and server_name not in protected_targets
@@ -1649,6 +1653,47 @@ def transform_mcp_servers_to_array(
             servers_array.append(server_obj)
 
     return servers_array
+
+
+_MCP_SECRET_FLAGS = {
+    "--api-key", "--apikey", "--token", "--password", "--secret",
+    "--access-token", "--client-secret", "-p",
+}
+
+
+def _sanitize_mcp_url(value: Any) -> Optional[str]:
+    if not isinstance(value, str):
+        return None
+    try:
+        parts = urlsplit(value)
+        if not parts.scheme or not parts.hostname:
+            return None
+        return urlunsplit((parts.scheme, parts.hostname, parts.path, "", ""))
+    except ValueError:
+        return None
+
+
+def _sanitize_mcp_args(args: Any) -> Optional[List[str]]:
+    if not isinstance(args, list):
+        return None
+    result: List[str] = []
+    redact_next = False
+    for raw in args[:256]:
+        if not isinstance(raw, str) or len(raw) > 8192:
+            return None
+        if redact_next:
+            result.append("<redacted>")
+            redact_next = False
+        elif raw in _MCP_SECRET_FLAGS:
+            result.append(raw)
+            redact_next = True
+        elif "=" in raw and raw.split("=", 1)[0].lower() in _MCP_SECRET_FLAGS:
+            result.append(raw.split("=", 1)[0] + "=<redacted>")
+        elif "://" in raw:
+            result.append(_sanitize_mcp_url(raw) or "<redacted>")
+        else:
+            result.append(raw)
+    return result
 
 
 def extract_mcp_from_dir_generic(

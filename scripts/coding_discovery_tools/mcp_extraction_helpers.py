@@ -1697,7 +1697,12 @@ def _sanitize_mcp_args(args: Any) -> Optional[List[str]]:
         elif "=" in raw and raw.split("=", 1)[0].lower() in _MCP_SECRET_FLAGS:
             result.append(raw.split("=", 1)[0] + "=<redacted>")
         elif "://" in raw:
-            result.append(_sanitize_mcp_url(raw) or "<redacted>")
+            # Keep the flag or name in "--registry=https://..." so the package stays identifiable.
+            key, sep, value = raw.partition("=")
+            if sep and "://" not in key:
+                result.append(f"{key}={_sanitize_mcp_url(value) or '<redacted>'}")
+            else:
+                result.append(_sanitize_mcp_url(raw) or "<redacted>")
         else:
             result.append(raw)
     return result

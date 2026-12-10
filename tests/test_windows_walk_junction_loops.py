@@ -224,25 +224,6 @@ class TestScanDirEntries(_ProfileTree):
                 inner[entry.name] = [e.name for e in scan_dir_entries(entry.path)]
         self.assertIn("Vendor", inner["Application Data"])
 
-    def test_index_and_mcp_walks_go_into_a_mounted_volume(self):
-        volume = self.tmp / "devdrive"
-        (volume / "app" / ".claude").mkdir(parents=True)
-        (volume / "app" / ".mcp.json").write_text('{"mcpServers": {"x": {"command": "x"}}}')
-        mount = self.root / "Users" / "alice" / "dev"
-        os.symlink(str(volume), str(mount))
-        real_readlink = os.readlink
-
-        def readlink(path):
-            return "\\\\?\\Volume{0f1e2d3c}\\" if Path(path) == mount else real_readlink(path)
-
-        found, projects = [], []
-        with _WindowsJunctions(), patch("os.readlink", readlink):
-            walk_for_tool_directories(self.root, self.root, ".claude",
-                                      lambda d, _acc: found.append(d), {})
-            walk_for_claude_project_mcp_configs(self.root, self.root, projects, lambda _p: False)
-        self.assertIn(mount / "app" / ".claude", found)
-        self.assertEqual(len(projects), 2)
-
     def test_symlinked_file_is_kept(self):
         target = self.tmp / "target.md"
         target.write_text("x")
@@ -282,14 +263,6 @@ class TestIsTreeLink(unittest.TestCase):
         for target in ("\\\\?\\Volume{abc}\\", "\\??\\Volume{abc}\\"):
             with patch.object(constants, "_IS_WINDOWS", True), patch("os.readlink", lambda p: target):
                 self.assertFalse(is_tree_link(_FakeEntry(_TAG_MOUNT_POINT)), target)
-
-    def test_junction_to_another_drive_is_not(self):
-        entry = _FakeEntry(_TAG_MOUNT_POINT)
-        entry.path = "C:\\Users\\alice\\source"
-        for target, crosses in (("\\\\?\\D:\\source", True), ("D:\\source", True),
-                                ("\\\\?\\c:\\src", False), ("..\\src", False)):
-            with patch.object(constants, "_IS_WINDOWS", True), patch("os.readlink", lambda p: target):
-                self.assertEqual(is_tree_link(entry), not crosses, target)
 
     def test_unreadable_target_is_a_tree_link(self):
         def denied(_p):

@@ -5,12 +5,38 @@ from itertools import accumulate
 from typing import Dict, Iterator, List, Pattern, Tuple
 
 # Bump RULES_VERSION on any change; a `value` group marks the secret inside a match, none means the whole match.
-RULES_VERSION = 6
+RULES_VERSION = 9
 
-# A quoted value that is a placeholder, a shell variable or a template, not a secret.
+# A secret-manager path such as prod/k8s/app/api-key: lowercase words (up to 4 digits in 32 chars) under a store root,
+# or two levels under an env root, ending in what it holds; dev/admin/password or blue/monkey/secret still match.
+_REFERENCE_SEGMENT = r'(?:[a-z_.-]{1,64}|(?=[a-z0-9_.-]{1,32}(?![a-z0-9_.-]))(?:[a-z_.-]{0,32}\d){1,4}[a-z_.-]{0,32})'
+_REFERENCE_STORE = r'(?:secrets?|kv|vault)'
+_REFERENCE_ENV = r'(?:prod(?:uction)?|preprod|staging|stage|stg|dev(?:elopment)?|qa|test|uat|sandbox|nonprod)'
+_REFERENCE_KIND = r'(?:key|password|passwd|token|secret|credential)'
+# A #field is a name: lowercase words, at most 32 characters and 4 digits, so a hex value after # does not count.
+_REFERENCE_FIELD_NAME = (r'#(?=[a-z0-9_.-]{1,32}(?![a-z0-9_.-]))'
+                         r'(?=[a-z_.-]{0,32}(?:\d[a-z_.-]{0,32}){0,4}(?![a-z0-9_.-]))')
+# The secret word is a whole word (api-key, db-password, not monkey); a #field after it must be letters only.
+_REFERENCE_LAST = (r'(?:[a-z]{1,32}[_.-]){0,4}' + _REFERENCE_KIND + r's?(?:[_.-][a-z]{1,32}){0,4}'
+                   r'(?:#[a-z_.-]{1,32}(?![a-z0-9_.-]))?')
+_REFERENCE_FIELD = (_REFERENCE_FIELD_NAME + r'(?:[a-z0-9]{1,32}[_.-]){0,4}' + _REFERENCE_KIND
+                    + r's?\d{0,4}(?:[_.-][a-z0-9]{1,32}){0,4}')
+_REFERENCE_PATH = (
+    r'(?-i:(?:' + _REFERENCE_STORE + r'(?:/' + _REFERENCE_SEGMENT + r')+/' + _REFERENCE_LAST
+    + r'|' + _REFERENCE_STORE + r'(?:/' + _REFERENCE_SEGMENT + r'){2,}' + _REFERENCE_FIELD
+    + r'|' + _REFERENCE_ENV + r'(?:/' + _REFERENCE_SEGMENT + r'){2,}/' + _REFERENCE_LAST
+    + r'|' + _REFERENCE_ENV + r'(?:/' + _REFERENCE_SEGMENT + r'){3,}' + _REFERENCE_FIELD + r'))'
+)
+# The path must end where the value ends: a closing quote or ; , ) } ] ` counts only when the line or a space follows.
+# A quoted path must close with the quote that opened it.
+_QUOTED_REFERENCE = (r'(?:(?<=")' + _REFERENCE_PATH + r'(?="(?:[\s,;)}\]`]|$))'
+                     r'|(?<=\')' + _REFERENCE_PATH + r'(?=\'(?:[\s,;)}\]`]|$)))')
+_BARE_REFERENCE = _REFERENCE_PATH + r'(?=\s|$|[\'",;)}\]`](?:\s|$))'
+# A quoted value that is a placeholder, a shell variable, a template or a secret-manager path, not a secret.
 _PLACEHOLDER = (
     r'(?![<{])(?!\$[({]|\$(?-i:[A-Z_][A-Z0-9_]*)["\'])(?![*xX]+["\'])'
     r'(?!(?:changeme|password|example|placeholder|redacted)["\'])(?!your[_-][^\'"\s]*["\'])'
+    r'(?!' + _QUOTED_REFERENCE + r')'
 )
 # A URL password that is only a variable name ($VAR, ${VAR}, ${{ secrets.NAME }}) is not a secret.
 _URL_VAR_PASSWORD = (
@@ -23,10 +49,11 @@ _DESCRIPTOR_KEY = (
     r'(?:name|url|uri|arn|path|file|dir|ttl|ttl_ms|expiry|expires|expires_at|age|days|seconds|timeout|limit|attempts|'
     r'length|count|type|id|hashers?|endpoint|header|policy|prefix|format|version|field|label)["\']?[ \t]*[=:])'
 )
-# A value that is a URL, an ARN or a path under a well-known root rather than secret material.
+# A value that is a URL, an ARN, a path under a well-known root or a secret-manager path rather than secret material.
 _NON_SECRET_VALUE = (
     r'(?![A-Za-z][A-Za-z0-9+.-]*://|arn:|~/|\./|\.\./|[A-Za-z]:\\'
-    r'|/(?:Users|home|root|var|etc|tmp|opt|usr|run|mnt|srv|private|app|data|Volumes|workspaces?)/)'
+    r'|/(?:Users|home|root|var|etc|tmp|opt|usr|run|mnt|srv|private|app|data|Volumes|workspaces?)/'
+    r'|' + _BARE_REFERENCE + r')'
 )
 # The rest of a key after its keyword, the separator, and the start of a value that can hold a secret.
 _KEY_TAIL = (

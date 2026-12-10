@@ -1640,6 +1640,12 @@ def transform_mcp_servers_to_array(
                 **{field_name: field_value for field_name, field_value in server_config.items()
                     if field_name not in excluded_fields}
             }
+            # An empty url or args holds no secret (built-ins have none); only a value that fails to sanitize is redacted.
+            if server_obj.get("url") not in (None, ""):
+                server_obj["url"] = _sanitize_mcp_url(server_obj["url"]) or "<redacted>"
+            if server_obj.get("args") is not None:
+                sanitized_args = _sanitize_mcp_args(server_obj["args"])
+                server_obj["args"] = sanitized_args if sanitized_args is not None else ["<redacted>"]
             if (
                 not _skip_script_augmentation
                 and server_name not in protected_targets
@@ -1649,6 +1655,52 @@ def transform_mcp_servers_to_array(
             servers_array.append(server_obj)
 
     return servers_array
+
+
+_MCP_SECRET_FLAGS = {
+    "--api-key", "--apikey", "--token", "--password", "--secret",
+    "--access-token", "--client-secret",
+}
+
+
+def _sanitize_mcp_url(value: Any) -> Optional[str]:
+    if not isinstance(value, str):
+        return None
+    try:
+        parts = urlsplit(value)
+        if not parts.scheme or not parts.hostname:
+            return None
+        host = parts.hostname
+        if ":" in host:
+            host = f"[{host}]"
+        if parts.port is not None:
+            host = f"{host}:{parts.port}"
+        return urlunsplit((parts.scheme, host, parts.path, "", ""))
+    except ValueError:
+        return None
+
+
+def _sanitize_mcp_args(args: Any) -> Optional[List[str]]:
+    if not isinstance(args, list):
+        return None
+    result: List[str] = []
+    redact_next = False
+    for raw in args[:256]:
+        if not isinstance(raw, str) or len(raw) > 8192:
+            return None
+        if redact_next:
+            result.append("<redacted>")
+            redact_next = False
+        elif raw.lower() in _MCP_SECRET_FLAGS:
+            result.append(raw)
+            redact_next = True
+        elif "=" in raw and raw.split("=", 1)[0].lower() in _MCP_SECRET_FLAGS:
+            result.append(raw.split("=", 1)[0] + "=<redacted>")
+        elif "://" in raw:
+            result.append(_sanitize_mcp_url(raw) or "<redacted>")
+        else:
+            result.append(raw)
+    return result
 
 
 def extract_mcp_from_dir_generic(

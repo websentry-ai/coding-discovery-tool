@@ -1640,10 +1640,12 @@ def transform_mcp_servers_to_array(
                 **{field_name: field_value for field_name, field_value in server_config.items()
                     if field_name not in excluded_fields}
             }
-            if server_obj.get("url"):
+            # An empty url or args holds no secret (built-ins have none); only a value that fails to sanitize is redacted.
+            if server_obj.get("url") not in (None, ""):
                 server_obj["url"] = _sanitize_mcp_url(server_obj["url"]) or "<redacted>"
-            if "args" in server_obj:
-                server_obj["args"] = _sanitize_mcp_args(server_obj["args"]) or ["<redacted>"]
+            if server_obj.get("args") is not None:
+                sanitized_args = _sanitize_mcp_args(server_obj["args"])
+                server_obj["args"] = sanitized_args if sanitized_args is not None else ["<redacted>"]
             if (
                 not _skip_script_augmentation
                 and server_name not in protected_targets

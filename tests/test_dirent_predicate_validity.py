@@ -108,25 +108,26 @@ class TestRaiseIsEquivalentToSkippingOneEntry(unittest.TestCase):
         self.assertEqual(self._walk_outer_try(self._dirent_like), ["a"])  # 'c' lost
 
 
-class TestExcludedWalkersStillUseIterdir(unittest.TestCase):
-    """The two walkers the transform refused must not have been converted."""
+class TestOuterTryWalkersGuardIsDir(unittest.TestCase):
+    """These two walkers wrap the whole loop in one try, so once moved onto
+    ``scan_dir_entries`` their ``DirEntry.is_dir()`` must sit in its own try."""
 
-    EXCLUDED = [
+    WALKERS = [
         ("windows/cursor/settings_extractor.py", "_walk_for_permissions"),
         ("windows/cursor_cli/settings_extractor.py", "_walk_for_cursor_cli_settings"),
     ]
 
-    def test_excluded_walkers_were_left_on_iterdir(self):
+    def test_is_dir_has_its_own_try(self):
         import ast
         pkg = Path(__file__).resolve().parent.parent / "scripts" / "coding_discovery_tools"
-        for rel, fname in self.EXCLUDED:
-            src = (pkg / rel).read_text()
-            tree = ast.parse(src)
+        for rel, fname in self.WALKERS:
+            tree = ast.parse((pkg / rel).read_text())
             fn = next(n for n in ast.walk(tree)
                       if isinstance(n, ast.FunctionDef) and n.name == fname)
-            seg = "\n".join(src.split("\n")[fn.lineno - 1:fn.end_lineno])
-            self.assertIn(".iterdir()", seg, f"{rel}::{fname} was converted but is unsafe")
-            self.assertNotIn("scan_dir_entries", seg, f"{rel}::{fname} must not be converted")
+            loop = next(n for n in ast.walk(fn) if isinstance(n, ast.For))
+            first = loop.body[0] if not isinstance(loop.body[0], ast.Assign) else loop.body[1]
+            self.assertIsInstance(first, ast.Try, f"{rel}::{fname}: is_dir() is not guarded")
+            self.assertIn("is_dir", ast.dump(first.body[0]), f"{rel}::{fname}: is_dir() is not guarded")
 
 
 if __name__ == "__main__":

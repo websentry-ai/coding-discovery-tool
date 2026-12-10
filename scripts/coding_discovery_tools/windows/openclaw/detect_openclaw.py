@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Optional, Dict, List
 
 from ...coding_tool_base import BaseOpenClawDetector
+from ...constants import is_symlink_or_junction
 from ...windows_extraction_helpers import (
     is_running_as_admin,
 )
@@ -189,10 +190,12 @@ class WindowsOpenClawDetector(BaseOpenClawDetector):
             try:
                 for dirpath, dirnames, filenames in os.walk(root):
                     # Skip common directories that slow down search
+                    # os.walk follows junctions before Python 3.12, and AppData's
+                    # legacy junctions loop back on themselves.
                     dirnames[:] = [d for d in dirnames if d.lower() not in [
                         'node_modules', '.git', '__pycache__', 'cache',
                         'temp', 'tmp', 'logs', 'log'
-                    ]]
+                    ] and not is_symlink_or_junction(os.path.join(dirpath, d))]
 
                     if "openclaw.exe" in [f.lower() for f in filenames]:
                         # Find the actual filename with correct case

@@ -45,6 +45,38 @@ def is_symlink_or_junction(path) -> bool:
     return bool(tag) and tag in _REDIRECTING_REPARSE_TAGS
 
 
+_IS_WINDOWS = os.name == "nt"
+
+
+def is_link_entry(entry) -> bool:
+    """``is_symlink_or_junction`` for an ``os.DirEntry``, with no extra syscall.
+
+    ``DirEntry.is_symlink()`` is False for a junction before Python 3.12, so on
+    Windows the reparse tag is read from the entry's own lstat, which the
+    directory listing already filled in. Never raises; an unreadable entry
+    counts as a link (do not traverse).
+    """
+    try:
+        if entry.is_symlink():
+            return True
+        if not _IS_WINDOWS:
+            return False
+        tag = getattr(entry.stat(follow_symlinks=False), "st_reparse_tag", 0)
+    except OSError:
+        return True
+    return bool(tag) and tag in _REDIRECTING_REPARSE_TAGS
+
+
+def _is_linked_dir(entry) -> bool:
+    """A symlink or junction that points at a directory. Never raises."""
+    if not is_link_entry(entry):
+        return False
+    try:
+        return entry.is_dir()
+    except OSError:
+        return True
+
+
 # Invalid serial number values that should be ignored
 INVALID_SERIAL_VALUES = [
     "",
@@ -175,9 +207,18 @@ def scan_dir_entries(directory):
     the dirent instead of re-stat-ing -- the same predicates on a ``Path`` cost a
     syscall each, and Windows ``stat`` is ~63us. Raises exactly where
     ``iterdir()`` did, so callers keep their existing error handling.
+
+    On Windows, directory symlinks and junctions inside ``directory`` are left
+    out, because the walks built on this descend every directory they get. A
+    profile's legacy junctions loop back on themselves (``Application Data``
+    points at its own parent), so following them re-walked the same folders
+    many times over. ``directory`` itself is always listed, so a scan root that
+    is a link still works.
     """
     with os.scandir(directory) as it:
         for entry in it:
+            if _IS_WINDOWS and _is_linked_dir(entry):
+                continue
             yield entry
 
 

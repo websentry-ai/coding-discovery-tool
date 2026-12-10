@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Iterable, List
 
 from ...coding_tool_base import BaseCursorSettingsExtractor
-from ...constants import MAX_SEARCH_DEPTH, SKIP_DIRS, WINDOWS_SKIP_USER_DIRS
+from ...constants import MAX_SEARCH_DEPTH, SKIP_DIRS, WINDOWS_SKIP_USER_DIRS, scan_dir_entries
 from ...windows_extraction_helpers import (
     is_running_as_admin,
     get_windows_system_directories,
@@ -80,8 +80,12 @@ class WindowsCursorSettingsExtractor(BaseCursorSettingsExtractor):
             return
 
         try:
-            for entry in root.iterdir():
-                if not entry.is_dir():
+            for _entry in scan_dir_entries(root):
+                entry = Path(_entry.path)
+                try:
+                    if not _entry.is_dir():
+                        continue
+                except OSError:
                     continue
 
                 if entry.name in SKIP_DIRS or entry.name in system_dirs:

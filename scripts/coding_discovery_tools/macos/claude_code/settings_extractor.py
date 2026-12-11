@@ -320,6 +320,7 @@ class MacOSClaudeSettingsExtractor(BaseClaudeSettingsExtractor):
             plist_data = plistlib.loads(result.stdout)
             if not isinstance(plist_data, dict) or not plist_data:
                 return settings_list
+            plist_data = self.redact_env_values(plist_data)
 
             # Extract permissions and sandbox from plist data
             permissions = plist_data.get("permissions", {})
@@ -399,11 +400,7 @@ class MacOSClaudeSettingsExtractor(BaseClaudeSettingsExtractor):
                 logger.warning(f"Invalid JSON in settings file {settings_path}: {e}")
                 return None
 
-            if isinstance(settings_data, dict) and isinstance(settings_data.get("env"), dict):
-                settings_data = dict(settings_data)
-                settings_data["env"] = {
-                    key: "<redacted>" for key in settings_data["env"]
-                }
+            settings_data = self.redact_env_values(settings_data)
 
             # Extract permissions and sandbox settings
             permissions = settings_data.get("permissions", {})

@@ -366,6 +366,8 @@ class WindowsClaudeSettingsExtractor(BaseClaudeSettingsExtractor):
                 logger.warning(f"Invalid JSON in settings file {settings_path}: {e}")
                 return None
 
+            settings_data = self.redact_env_values(settings_data)
+
             # Extract permissions and sandbox settings
             permissions = settings_data.get("permissions", {})
             sandbox = settings_data.get("sandbox", {})

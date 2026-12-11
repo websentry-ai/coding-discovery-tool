@@ -45,6 +45,33 @@ def is_symlink_or_junction(path) -> bool:
     return bool(tag) and tag in _REDIRECTING_REPARSE_TAGS
 
 
+def is_link_back_into_drive(entry) -> bool:
+    """True if a walk should not descend into this directory: a symlink, or a
+    Windows junction to a folder path.
+
+    Junctions point back into the drive being walked (a profile's
+    ``Application Data`` points at its own parent), so following them re-walks
+    the same folders down to the depth limit. A folder that holds another volume
+    carries the same reparse tag but is walked like a drive, unless the volume is
+    the walked drive itself. Takes an ``os.DirEntry`` (no extra syscall) or a
+    ``Path``. Never raises; an unreadable entry is not descended.
+    """
+    try:
+        if entry.is_symlink():
+            return True
+        if os.name != "nt":
+            return False
+        st = entry.stat(follow_symlinks=False) if isinstance(entry, os.DirEntry) else os.lstat(entry)
+        if getattr(st, "st_reparse_tag", 0) != _IO_REPARSE_TAG_MOUNT_POINT:
+            return False
+        path = os.fspath(entry)
+        if not os.readlink(path).startswith("\\\\?\\Volume{"):
+            return True
+        return os.stat(path).st_dev == os.stat(os.path.splitdrive(path)[0] + os.sep).st_dev
+    except (OSError, ValueError):
+        return True
+
+
 # Invalid serial number values that should be ignored
 INVALID_SERIAL_VALUES = [
     "",

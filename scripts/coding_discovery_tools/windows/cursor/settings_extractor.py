@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Iterable, List
 
 from ...coding_tool_base import BaseCursorSettingsExtractor
-from ...constants import MAX_SEARCH_DEPTH, SKIP_DIRS, WINDOWS_SKIP_USER_DIRS
+from ...constants import MAX_SEARCH_DEPTH, SKIP_DIRS, WINDOWS_SKIP_USER_DIRS, is_link_back_into_drive
 from ...windows_extraction_helpers import (
     is_running_as_admin,
     get_windows_system_directories,
@@ -93,7 +93,7 @@ class WindowsCursorSettingsExtractor(BaseCursorSettingsExtractor):
                         if perms_file.exists() and perms_file.is_file():
                             found.append(perms_file)
                 else:
-                    if entry.is_symlink():
+                    if is_link_back_into_drive(entry):
                         continue
                     self._walk_for_permissions(
                         entry, global_cursor, system_dirs, found, current_depth + 1

@@ -1,0 +1,169 @@
+"""Windows walks must not re-walk a folder through a junction that points back
+into the drive, and must still walk a folder that holds another volume.
+
+These build real NTFS junctions with ``mklink /J`` (no admin needed), so the
+Windows cases only run on Windows.
+"""
+
+import os
+import shutil
+import string
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from scripts.coding_discovery_tools.constants import is_link_back_into_drive
+from scripts.coding_discovery_tools.mcp_extraction_helpers import walk_for_claude_project_mcp_configs
+from scripts.coding_discovery_tools.project_dir_index import _INDEX_CACHE, get_subtree_index
+
+IS_WINDOWS = os.name == "nt"
+windows_only = unittest.skipUnless(IS_WINDOWS, "NTFS junctions exist only on Windows")
+
+
+def _junction(link: Path, target: str) -> None:
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(link), target],
+                   check=True, capture_output=True)
+
+
+def _volume_of(drive: str) -> str:
+    out = subprocess.run(["mountvol", drive, "/L"], capture_output=True, text=True)
+    return out.stdout.strip()
+
+
+def _other_volume() -> str:
+    """A fixed volume other than the temp dir's, or "" when there is none."""
+    own = os.path.splitdrive(tempfile.gettempdir())[0].upper()
+    for letter in string.ascii_uppercase[2:]:
+        drive = f"{letter}:\\"
+        if drive[:2] != own and os.path.isdir(drive):
+            vol = _volume_of(drive)
+            if vol.startswith("\\\\?\\Volume{"):
+                return vol
+    return ""
+
+
+class _Tree(unittest.TestCase):
+    """``root/home`` with a project and a junction looping back to ``home``."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(self._cleanup)
+        self.home = self.root / "home"
+        self.project = self.home / "code" / "app"
+        (self.project / ".claude").mkdir(parents=True)
+        (self.project / ".cursor").mkdir()
+        (self.project / ".cursor" / "permissions.json").write_text("{}")
+        (self.project / ".cursor" / "cli.json").write_text("{}")
+        (self.project / ".mcp.json").write_text('{"mcpServers": {}}')
+        self.links = []
+        if IS_WINDOWS:
+            self.loop = self.home / "Application Data"
+            self._link(self.loop, str(self.home))
+
+    def _link(self, link: Path, target: str) -> None:
+        _junction(link, target)
+        self.links.append(link)
+
+    def _cleanup(self):
+        # Remove junctions first so rmtree never follows one out of the tree.
+        for link in self.links:
+            if os.path.lexists(link):
+                os.rmdir(link)
+        shutil.rmtree(self.root, ignore_errors=True)
+
+
+class TestIsLinkBackIntoDrive(_Tree):
+    def test_plain_folder_is_walked(self):
+        self.assertFalse(is_link_back_into_drive(self.project))
+        with os.scandir(self.project.parent) as it:
+            self.assertFalse(is_link_back_into_drive(next(it)))
+
+    def test_symlink_is_not_walked(self):
+        try:
+            os.symlink(str(self.project), str(self.root / "sym"), target_is_directory=True)
+        except OSError:
+            self.skipTest("symlink creation is not permitted here")
+        self.assertTrue(is_link_back_into_drive(self.root / "sym"))
+
+    @windows_only
+    def test_junction_back_into_the_drive_is_not_walked(self):
+        self.assertTrue(is_link_back_into_drive(self.loop))
+        with os.scandir(self.home) as it:
+            entry = next(e for e in it if e.name == self.loop.name)
+        self.assertTrue(is_link_back_into_drive(entry))
+
+    @windows_only
+    def test_folder_holding_the_walked_volume_is_not_walked(self):
+        vol = _volume_of(os.path.splitdrive(str(self.root))[0] + "\\")
+        if not vol.startswith("\\\\?\\Volume{"):
+            self.skipTest("mountvol could not name this volume")
+        self._link(self.root / "self_volume", vol)
+        self.assertTrue(is_link_back_into_drive(self.root / "self_volume"))
+
+    @windows_only
+    def test_folder_holding_another_volume_is_walked(self):
+        vol = _other_volume()
+        if not vol:
+            self.skipTest("no second fixed volume here")
+        self._link(self.root / "data_volume", vol)
+        self.assertFalse(is_link_back_into_drive(self.root / "data_volume"))
+
+
+@windows_only
+class TestWalksDoNotLoop(_Tree):
+    def test_shared_index_lists_each_project_once(self):
+        _INDEX_CACHE.clear()
+        index = get_subtree_index(self.home, self.home, lambda p: False, "junction-test")
+        self.assertEqual(index.get(".claude"), [self.project / ".claude"])
+
+    def test_claude_project_mcp_walk_finds_each_config_once(self):
+        projects = []
+        walk_for_claude_project_mcp_configs(self.home, self.home, projects, lambda p: False)
+        self.assertEqual(len(projects), 1, projects)
+
+    def test_cursor_permissions_walk_finds_each_file_once(self):
+        from scripts.coding_discovery_tools.windows.cursor.settings_extractor import (
+            WindowsCursorSettingsExtractor,
+        )
+        found = []
+        WindowsCursorSettingsExtractor()._walk_for_permissions(
+            self.home, self.home / ".cursor", set(), found)
+        self.assertEqual(found, [self.project / ".cursor" / "permissions.json"])
+
+    def test_cursor_cli_walk_finds_each_settings_file_once(self):
+        from scripts.coding_discovery_tools.windows.cursor_cli.settings_extractor import (
+            WindowsCursorCliSettingsExtractor,
+        )
+        settings = []
+        ext = WindowsCursorCliSettingsExtractor()
+        with patch.object(ext, "_extract_settings_from_cursor_directory",
+                          lambda d, out: out.append(d)):
+            ext._walk_for_cursor_cli_settings(self.home, settings, set(), set())
+        self.assertEqual(settings, [self.project / ".cursor"])
+
+    def test_openclaw_search_skips_the_loop(self):
+        from scripts.coding_discovery_tools.windows.openclaw.detect_openclaw import (
+            WindowsOpenClawDetector,
+        )
+        visited = []
+        real_walk = os.walk
+
+        def recording_walk(top, *a, **kw):
+            for dirpath, dirnames, filenames in real_walk(top, *a, **kw):
+                visited.append(dirpath)
+                yield dirpath, dirnames, filenames
+
+        env = {"LOCALAPPDATA": str(self.home), "APPDATA": ""}
+        with patch.dict(os.environ, env), \
+                patch("scripts.coding_discovery_tools.windows.openclaw.detect_openclaw.os.walk",
+                      recording_walk), \
+                patch("scripts.coding_discovery_tools.windows.openclaw.detect_openclaw.Path.exists",
+                      lambda p: str(p).startswith(str(self.home))):
+            self.assertIsNone(WindowsOpenClawDetector()._search_for_executable())
+        self.assertFalse([d for d in visited if self.loop.name in d], visited)
+
+
+if __name__ == "__main__":
+    unittest.main()

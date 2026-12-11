@@ -154,6 +154,8 @@ class LinuxClaudeSettingsExtractor(BaseClaudeSettingsExtractor):
                 logger.warning(f"Invalid JSON in {settings_path}: {e}")
                 return None
 
+            data = self.redact_env_values(data)
+
             permissions = data.get("permissions", {})
             sandbox = data.get("sandbox", {})
             mcp_servers = data.get("mcpServers", {})

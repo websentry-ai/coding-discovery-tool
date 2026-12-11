@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Optional, Dict, List
 
 from ...coding_tool_base import BaseOpenClawDetector
-from ...constants import is_tree_link, scan_dir_entries
+from ...constants import is_link_entry, scan_dir_entries
 from ...windows_extraction_helpers import (
     is_running_as_admin,
 )
@@ -198,7 +198,7 @@ class WindowsOpenClawDetector(BaseOpenClawDetector):
                     for entry in scan_dir_entries(current):
                         try:
                             if entry.is_dir():
-                                if entry.name.lower() not in skip and not is_tree_link(entry):
+                                if entry.name.lower() not in skip and not is_link_entry(entry):
                                     subdirs.append(Path(entry.path))
                             elif entry.name.lower() == "openclaw.exe":
                                 logger.debug(f"Found openclaw.exe at: {entry.path}")

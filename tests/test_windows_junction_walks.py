@@ -56,7 +56,7 @@ class _Tree(unittest.TestCase):
         (self.project / ".cursor").mkdir()
         (self.project / ".cursor" / "permissions.json").write_text("{}")
         (self.project / ".cursor" / "cli.json").write_text("{}")
-        (self.project / ".mcp.json").write_text('{"mcpServers": {}}')
+        (self.project / ".mcp.json").write_text('{"mcpServers": {"fs": {"command": "npx"}}}')
         self.links = []
         if IS_WINDOWS:
             self.loop = self.home / "Application Data"

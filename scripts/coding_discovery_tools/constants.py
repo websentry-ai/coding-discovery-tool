@@ -57,10 +57,17 @@ def is_link_back_into_drive(entry) -> bool:
     ``Path``. Never raises; an unreadable entry is not descended.
     """
     try:
-        if entry.is_symlink():
-            return True
-        if os.name != "nt":
-            return False
+        return entry.is_symlink() or _is_junction_into_drive(entry)
+    except OSError:
+        return True
+
+
+def _is_junction_into_drive(entry) -> bool:
+    """The Windows half of :func:`is_link_back_into_drive`: a junction to a
+    folder path. Never raises; an unreadable entry counts as one."""
+    if os.name != "nt":
+        return False
+    try:
         st = entry.stat(follow_symlinks=False) if isinstance(entry, os.DirEntry) else os.lstat(entry)
         if getattr(st, "st_reparse_tag", 0) != _IO_REPARSE_TAG_MOUNT_POINT:
             return False
@@ -202,10 +209,14 @@ def scan_dir_entries(directory):
     the dirent instead of re-stat-ing -- the same predicates on a ``Path`` cost a
     syscall each, and Windows ``stat`` is ~63us. Raises exactly where
     ``iterdir()`` did, so callers keep their existing error handling.
+
+    On Windows a junction back into the drive is left out, so no walk re-walks
+    a folder through one; the folder itself is still reached by its real path.
     """
     with os.scandir(directory) as it:
         for entry in it:
-            yield entry
+            if not _is_junction_into_drive(entry):
+                yield entry
 
 
 GITHUB_COPILOT_GROUP_ID = "github-copilot"

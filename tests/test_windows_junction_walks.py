@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from scripts.coding_discovery_tools.constants import is_link_back_into_drive
+from scripts.coding_discovery_tools.constants import is_link_back_into_drive, scan_dir_entries
 from scripts.coding_discovery_tools.mcp_extraction_helpers import walk_for_claude_project_mcp_configs
 from scripts.coding_discovery_tools.project_dir_index import _INDEX_CACHE, get_subtree_index
 
@@ -57,6 +57,7 @@ class _Tree(unittest.TestCase):
         (self.project / ".cursor" / "permissions.json").write_text("{}")
         (self.project / ".cursor" / "cli.json").write_text("{}")
         (self.project / ".mcp.json").write_text('{"mcpServers": {"fs": {"command": "npx"}}}')
+        (self.project / "AGENTS.md").write_text("# agents")
         self.links = []
         if IS_WINDOWS:
             self.loop = self.home / "Application Data"
@@ -111,6 +112,41 @@ class TestIsLinkBackIntoDrive(_Tree):
         self.assertFalse(is_link_back_into_drive(self.root / "data_volume"))
 
 
+class TestSharedListing(_Tree):
+    def test_plain_folders_are_listed(self):
+        names = {e.name for e in scan_dir_entries(self.home)}
+        self.assertIn("code", names)
+
+    @windows_only
+    def test_junction_back_into_the_drive_is_left_out(self):
+        self.assertNotIn(self.loop.name, {e.name for e in scan_dir_entries(self.home)})
+
+    @windows_only
+    def test_a_walk_rooted_at_a_junction_still_lists_it(self):
+        self.assertIn("code", {e.name for e in scan_dir_entries(self.loop)})
+
+    @windows_only
+    def test_folder_holding_another_volume_is_listed(self):
+        vol = _other_volume()
+        if not vol:
+            self.skipTest("no second fixed volume here")
+        self._link(self.root / "data_volume", vol)
+        self.assertIn("data_volume", {e.name for e in scan_dir_entries(self.root)})
+
+    @windows_only
+    def test_top_level_junction_is_skipped_as_a_walk_start(self):
+        from scripts.coding_discovery_tools.windows_extraction_helpers import should_skip_path
+        drive = os.path.splitdrive(str(self.root))[0] + "\\"
+        top = Path(drive) / f"junction_walk_test_{os.getpid()}"
+        try:
+            self._link(top, str(self.home))
+        except subprocess.CalledProcessError:
+            self.skipTest("cannot create a junction at the drive root here")
+        self.assertTrue(should_skip_path(top, set()))
+        self.assertFalse(should_skip_path(Path(drive) / "Users", set()))
+        self.assertFalse(should_skip_path(self.loop.parent / "code", set()))
+
+
 @windows_only
 class TestWalksDoNotLoop(_Tree):
     def test_shared_index_lists_each_project_once(self):
@@ -142,6 +178,16 @@ class TestWalksDoNotLoop(_Tree):
                           lambda d, out: out.append(d)):
             ext._walk_for_cursor_cli_settings(self.home, settings, set(), set())
         self.assertEqual(settings, [self.project / ".cursor"])
+
+    def test_codex_rules_walk_finds_each_agents_file_once(self):
+        from scripts.coding_discovery_tools.windows.codex.codex_rules_extractor import (
+            WindowsCodexRulesExtractor,
+        )
+        found = []
+        ext = WindowsCodexRulesExtractor()
+        with patch.object(ext, "_extract_agents_file", lambda f, out: found.append(f)):
+            ext._walk_for_agents_files(self.home, self.home, {})
+        self.assertEqual(found, [self.project / "AGENTS.md"])
 
     def test_openclaw_search_skips_the_loop(self):
         from scripts.coding_discovery_tools.windows.openclaw.detect_openclaw import (

@@ -17,20 +17,26 @@ on:
         type: boolean
         default: false
 
+permissions:
+  contents: read
+
 jobs:
-  deploy:
+  # Runs the merged staging code's tests. Holds no deploy credential: whatever the
+  # tests do to the workspace, git config or step environment stays in this job.
+  test:
     # Run on macOS: the test suite is validated on macOS/Windows (see tests.yml),
-    # not Linux. Git merge/push are platform-agnostic.
+    # not Linux.
     runs-on: macos-latest
     if: inputs.confirm_deployment == true
-    environment: production
+    outputs:
+      main_sha: ${{ steps.refs.outputs.main_sha }}
+      staging_sha: ${{ steps.refs.outputs.staging_sha }}
 
     steps:
-    # Checkout code with full history for proper merging
     - uses: actions/checkout@v4
       with:
         fetch-depth: 0
-        token: ${{ secrets.DEPLOY_AUTOMATION_SECRET }}
+        persist-credentials: false
 
     # Validate inputs to prevent injection attacks
     - name: Validate inputs
@@ -58,10 +64,46 @@ jobs:
           exit 1
         fi
 
+    # Pin the exact commits under test; the deploy job merges these, not the branch tips.
+    - name: Record main and staging commits
+      id: refs
+      run: |
+        echo "main_sha=$(git rev-parse origin/main)" >> "$GITHUB_OUTPUT"
+        echo "staging_sha=$(git rev-parse origin/staging)" >> "$GITHUB_OUTPUT"
+
     - name: Set up Python
       uses: actions/setup-python@v5
       with:
         python-version: '3.12'
+
+    - name: Merge staging into main (local only)
+      env:
+        MAIN_SHA: ${{ steps.refs.outputs.main_sha }}
+        STAGING_SHA: ${{ steps.refs.outputs.staging_sha }}
+      run: |
+        git config user.name 'Unbound Automation'
+        git config user.email 'engg@unboundsecurity.ai'
+        git checkout -B main "$MAIN_SHA"
+        git merge --no-ff "$STAGING_SHA" -m "Merge staging into main (pre-deploy test)"
+
+    # Verify the merge result before the deploy job pushes it
+    - name: Run post-merge tests
+      run: |
+        python -m unittest discover -s tests -t . -v
+
+  # Recreates the tested merge and pushes it. Runs no repository code.
+  deploy:
+    needs: test
+    runs-on: macos-latest
+    environment: production
+
+    steps:
+    # Checkout code with full history for proper merging; the deploy token is
+    # supplied only to the push commands below, never written to .git/config.
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+        persist-credentials: false
 
     # Configure Git for merge commits
     - name: Configure Git
@@ -71,43 +113,52 @@ jobs:
 
     # Use merge commit (--no-ff) to preserve history and make rollbacks easier
     - name: Merge staging into main
+      env:
+        MAIN_SHA: ${{ needs.test.outputs.main_sha }}
+        STAGING_SHA: ${{ needs.test.outputs.staging_sha }}
+        DEPLOYMENT_NOTES: ${{ inputs.deployment_notes }}
+        TICKET_REFERENCE: ${{ inputs.ticket_reference }}
       run: |
-        git checkout main
-        git pull origin main
-        git fetch origin staging
-        git merge --no-ff origin/staging -m "Merge staging into main for production deployment
+        git checkout -B main "$MAIN_SHA"
+        git merge --no-ff "$STAGING_SHA" -m "Merge staging into main for production deployment
 
-        Deployment Notes: ${{ inputs.deployment_notes }}
-        Ticket Reference: ${{ inputs.ticket_reference }}"
+        Deployment Notes: $DEPLOYMENT_NOTES
+        Ticket Reference: $TICKET_REFERENCE"
 
-    # Verify the merge result before pushing
-    - name: Run post-merge tests
-      run: |
-        python -m unittest discover -s tests -t . -v
-
-    # Push to main - this will trigger CICD deployment
+    # Push to main - this will trigger CICD deployment. If main moved since the
+    # test job, the push is rejected as non-fast-forward rather than deploying
+    # an untested merge.
     - name: Push to main
+      env:
+        DEPLOY_TOKEN: ${{ secrets.DEPLOY_AUTOMATION_SECRET }}
       run: |
-        git push origin main
+        git push "https://x-access-token:${DEPLOY_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/main
 
     # Create a tag for deployment tracking
     - name: Create deployment tag
+      env:
+        DEPLOY_TOKEN: ${{ secrets.DEPLOY_AUTOMATION_SECRET }}
+        DEPLOYMENT_NOTES: ${{ inputs.deployment_notes }}
+        TICKET_REFERENCE: ${{ inputs.ticket_reference }}
       run: |
         TIMESTAMP=$(date +%Y%m%d_%H%M%S)
         git tag -a "prod_${TIMESTAMP}" -m "Production deployment $TIMESTAMP
 
-        Deployment Notes: ${{ inputs.deployment_notes }}
-        Ticket Reference: ${{ inputs.ticket_reference }}"
-        git push origin "prod_${TIMESTAMP}"
+        Deployment Notes: $DEPLOYMENT_NOTES
+        Ticket Reference: $TICKET_REFERENCE"
+        git push "https://x-access-token:${DEPLOY_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "refs/tags/prod_${TIMESTAMP}"
 
     - name: Deployment status
+      env:
+        DEPLOYMENT_NOTES: ${{ inputs.deployment_notes }}
+        TICKET_REFERENCE: ${{ inputs.ticket_reference }}
       run: |
         echo "✅ Deployment process completed"
         echo "🔍 Please monitor:"
         echo "  - CICD pipeline status"
         echo "  - Application health checks"
         echo ""
-        echo "Deployment Notes: ${{ inputs.deployment_notes }}"
-        if [ ! -z "${{ inputs.ticket_reference }}" ]; then
-          echo "Ticket Reference: ${{ inputs.ticket_reference }}"
+        echo "Deployment Notes: $DEPLOYMENT_NOTES"
+        if [ -n "$TICKET_REFERENCE" ]; then
+          echo "Ticket Reference: $TICKET_REFERENCE"
         fi

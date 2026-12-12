@@ -14,7 +14,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import List, Dict, Optional, Tuple, Callable
 
-from .constants import MAX_CONFIG_FILE_SIZE, SKIP_DIRS
+from .constants import MAX_CONFIG_FILE_SIZE, SKIP_DIRS, is_junction_into_drive
 from .project_dir_index import dispatch_matches, dispatch_file_matches
 
 logger = logging.getLogger(__name__)
@@ -373,6 +373,12 @@ def should_skip_path(path: Path, system_dirs: Optional[set] = None) -> bool:
     
     # Skip system directories if provided (Windows-specific)
     if system_dirs and path.name in system_dirs:
+        return True
+
+    # Walks start from each top-level folder of the drive, listed without the
+    # junction check the walks themselves use, so ``C:\Documents and Settings``
+    # would re-walk all of ``C:\Users``. Deeper junctions never reach here.
+    if len(path.parts) == 2 and path.parts[0].endswith(("\\", "/")) and is_junction_into_drive(path):
         return True
 
     return False

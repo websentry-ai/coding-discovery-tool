@@ -84,23 +84,26 @@ def is_junction_into_drive(entry, st=None, unreadable: bool = True) -> bool:
         # volume (the walk may reach a D: profile through C:\Users).
         if st.st_file_attributes & _HIDDEN_SYSTEM == _HIDDEN_SYSTEM:
             link = os.readlink(path)
-            link = link[4:] if link.startswith("\\\\?\\") else link
+            if link.startswith("\\\\?\\") and link[5:6] == ":":  # not \\?\Volume{...}
+                link = link[4:]
             if (os.path.splitdrive(link)[0].lower() == os.path.splitdrive(path)[0].lower()
                     or os.lstat(link).st_dev == here.st_dev):
                 return True
         target = os.stat(path)
         if not target.st_ino:  # the volume reports no file id: identity unknown
             return False
-        # Compare folder identity, not path text: the target or an ancestor may
-        # be named through another junction or a mounted volume.
-        while True:
-            if (here.st_dev, here.st_ino) == (target.st_dev, target.st_ino):
-                return True
-            parent = os.path.dirname(folder)
-            if parent == folder:
-                return False
-            folder = parent
-            here = os.stat(folder)
+        # Compare folder identity, not path text, up both the walked path and
+        # the real one: either may pass through another junction or a mount.
+        for folder in {folder, os.path.realpath(folder)}:
+            while True:
+                here = os.stat(folder)
+                if (here.st_dev, here.st_ino) == (target.st_dev, target.st_ino):
+                    return True
+                parent = os.path.dirname(folder)
+                if parent == folder:
+                    break
+                folder = parent
+        return False
     except (OSError, ValueError, TypeError):
         return unreadable
 

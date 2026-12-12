@@ -228,6 +228,28 @@ class TestIsLinkBackIntoDrive(_Tree):
         self.assertTrue(is_link_back_into_drive(self.root / "Users" / "Local Settings"))
 
     @windows_only
+    def test_hidden_mount_of_another_volume_is_walked(self):
+        _, vol = _other_volume()
+        if not vol:
+            self.skipTest("no second fixed volume here")
+        self._link(self.root / "hidden_volume", vol)
+        _mark_compatibility(self.root / "hidden_volume")
+        self.assertFalse(is_link_back_into_drive(self.root / "hidden_volume"))
+
+    @windows_only
+    def test_loop_above_a_relocated_folder_is_not_walked(self):
+        # C:\Users -> D:\x\inner, and D:\x\inner\up -> D:\x: the folders above
+        # the link on the walked path are all on C:, the real ones on D:.
+        outer = self._folder_on_other_volume()
+        inner = outer / "inner"
+        inner.mkdir()
+        up = inner / "up"
+        _junction(up, str(outer))
+        self.addCleanup(os.rmdir, up)
+        self._link(self.root / "Users", str(inner))
+        self.assertTrue(is_link_back_into_drive(self.root / "Users" / "up"))
+
+    @windows_only
     def test_hidden_junction_to_another_drive_is_walked(self):
         folder = self._folder_on_other_volume()
         self._link(self.home / "Work", str(folder))

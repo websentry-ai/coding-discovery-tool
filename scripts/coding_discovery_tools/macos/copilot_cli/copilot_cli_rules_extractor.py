@@ -39,7 +39,7 @@ from pathlib import Path
 from typing import Dict, List
 
 from ...coding_tool_base import BaseCopilotCliRulesExtractor
-from ...constants import MAX_SEARCH_DEPTH, is_link_back_into_drive, traverses_other_tool_config_dir, scan_dir_entries
+from ...constants import MAX_SEARCH_DEPTH, is_junction_into_drive, is_link_back_into_drive, traverses_other_tool_config_dir, scan_dir_entries
 from ...macos_extraction_helpers import (
     add_rule_to_project,
     build_project_list,
@@ -259,7 +259,8 @@ class MacOSCopilotCliRulesExtractor(BaseCopilotCliRulesExtractor):
 
                         if item.name == GITHUB_DIR_NAME:
                             # P1 + P2 live under .github; handle here, don't recurse in.
-                            self._extract_github_dir_rules(item, projects_by_root)
+                            if not is_junction_into_drive(de):
+                                self._extract_github_dir_rules(item, projects_by_root)
                             continue
 
                         if is_link_back_into_drive(de):

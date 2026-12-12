@@ -81,8 +81,10 @@ def is_junction_into_drive(entry, st=None) -> bool:
             return False
         folder = os.path.dirname(path)
         here = os.stat(folder)
+        # The link's own target, not the final one: C:\Documents and Settings
+        # stays on C: even when C:\Users is itself a junction to D:\Users.
         if (st.st_file_attributes & _HIDDEN_SYSTEM == _HIDDEN_SYSTEM
-                and here.st_dev == target.st_dev):
+                and here.st_dev == os.lstat(os.readlink(path)).st_dev):
             return True
         # Compare folder identity, not path text: the target or an ancestor may
         # be named through another junction or a mounted volume.

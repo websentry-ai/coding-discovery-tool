@@ -173,6 +173,16 @@ class TestIsLinkBackIntoDrive(_Tree):
             self.assertFalse(is_link_back_into_drive(self.home / "source"))
 
     @windows_only
+    def test_compatibility_junction_to_a_relocated_folder_is_not_walked(self):
+        # Profiles moved to another drive: C:\Users -> D:\Users, while
+        # C:\Documents and Settings still points at C:\Users.
+        users = self.root / "Users"
+        self._link(users, str(self._folder_on_other_volume()))
+        self._link(self.root / "Documents and Settings", str(users))
+        _mark_compatibility(self.root / "Documents and Settings")
+        self.assertTrue(is_link_back_into_drive(self.root / "Documents and Settings"))
+
+    @windows_only
     def test_hidden_junction_to_another_drive_is_walked(self):
         folder = self._folder_on_other_volume()
         self._link(self.home / "Work", str(folder))
@@ -303,6 +313,18 @@ class TestWalksDoNotLoop(_Tree):
                           lambda d, out: dirs.append(d)):
             ext._walk_for_cursor_cli_settings(self.home, [], set(), set())
         self.assertEqual(dirs, [self.project / ".cursor"])
+
+    def test_copilot_rules_walk_skips_a_github_folder_that_loops(self):
+        from scripts.coding_discovery_tools.windows.copilot_cli.copilot_cli_rules_extractor import (
+            WindowsCopilotCliRulesExtractor,
+        )
+        (self.home / "copilot-instructions.md").write_text("# not a project rule")
+        self._link(self.project / ".github", str(self.home))
+        ext = WindowsCopilotCliRulesExtractor()
+        dirs = []
+        with patch.object(ext, "_extract_github_dir_rules", lambda d, out: dirs.append(d)):
+            ext._walk_for_project_rules(self.home, self.home, {})
+        self.assertEqual(dirs, [])
 
     def test_cursor_cli_walk_finds_each_settings_file_once(self):
         from scripts.coding_discovery_tools.windows.cursor_cli.settings_extractor import (

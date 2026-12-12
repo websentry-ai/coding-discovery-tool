@@ -245,6 +245,15 @@ class TestSharedListing(_Tree):
         self.assertNotIn(self.compat.name, names)
 
     @windows_only
+    def test_dangling_junction_stays_listed_but_is_not_walked(self):
+        gone = self.root / "gone"
+        gone.mkdir()
+        self._link(self.home / "offline", str(gone))
+        gone.rmdir()
+        self.assertIn("offline", {e.name for e in scan_dir_entries(self.home)})
+        self.assertTrue(is_link_back_into_drive(self.home / "offline"))
+
+    @windows_only
     def test_dot_named_loop_is_left_out(self):
         self._link(self.project / ".loop", str(self.project))
         self.assertNotIn(".loop", {e.name for e in scan_dir_entries(self.project)})

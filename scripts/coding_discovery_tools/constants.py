@@ -61,13 +61,14 @@ def is_link_back_into_drive(entry) -> bool:
         return True
 
 
-def is_junction_into_drive(entry, st=None) -> bool:
+def is_junction_into_drive(entry, st=None, unreadable: bool = True) -> bool:
     """True for a Windows junction that would re-walk folders: one Windows made
     for compatibility (hidden + system, to the same drive, like a profile's
     ``Application Data``), whose target is walked by its real path, or one to the
     folder holding it or a folder above, which loops. Other junctions, such as repos linked in from
     elsewhere, are walked. ``st`` is the entry's ``lstat`` if already taken.
-    Never raises; an unreadable entry counts as one."""
+    Never raises; an unreadable entry (a dangling or offline target) returns
+    ``unreadable``."""
     if os.name != "nt":
         return False
     try:
@@ -86,7 +87,7 @@ def is_junction_into_drive(entry, st=None) -> bool:
         folder = os.path.dirname(path)
         here = os.stat(folder)
         target = os.stat(path)
-        if not target.st_ino:  # identity unknown (stat fell back after access denied)
+        if not target.st_ino:  # the volume reports no file id: identity unknown
             return False
         # Compare folder identity, not path text: the target or an ancestor may
         # be named through another junction or a mounted volume.
@@ -99,7 +100,7 @@ def is_junction_into_drive(entry, st=None) -> bool:
             folder = parent
             here = os.stat(folder)
     except (OSError, ValueError, TypeError):
-        return True
+        return unreadable
 
 
 # Invalid serial number values that should be ignored
@@ -234,11 +235,12 @@ def scan_dir_entries(directory):
     ``iterdir()`` did, so callers keep their existing error handling.
 
     On Windows a junction that would re-walk folders is left out (see
-    :func:`is_junction_into_drive`), so no walk loops through one.
+    :func:`is_junction_into_drive`), so no walk loops through one. One that
+    can't be judged (a dangling target) stays listed, as before.
     """
     with os.scandir(directory) as it:
         for entry in it:
-            if not is_junction_into_drive(entry):
+            if not is_junction_into_drive(entry, unreadable=False):
                 yield entry
 
 

@@ -32,16 +32,17 @@ def _volume_of(drive: str) -> str:
     return out.stdout.strip()
 
 
-def _other_volume() -> str:
-    """A fixed volume other than the temp dir's, or "" when there is none."""
+def _other_volume():
+    """``(drive, volume)`` of a fixed volume other than the temp dir's, or
+    ``("", "")`` when there is none."""
     own = os.path.splitdrive(tempfile.gettempdir())[0].upper()
     for letter in string.ascii_uppercase[2:]:
         drive = f"{letter}:\\"
         if drive[:2] != own and os.path.isdir(drive):
             vol = _volume_of(drive)
             if vol.startswith("\\\\?\\Volume{"):
-                return vol
-    return ""
+                return drive, vol
+    return "", ""
 
 
 class _Tree(unittest.TestCase):
@@ -105,11 +106,36 @@ class TestIsLinkBackIntoDrive(_Tree):
 
     @windows_only
     def test_folder_holding_another_volume_is_walked(self):
-        vol = _other_volume()
+        _, vol = _other_volume()
         if not vol:
             self.skipTest("no second fixed volume here")
         self._link(self.root / "data_volume", vol)
         self.assertFalse(is_link_back_into_drive(self.root / "data_volume"))
+
+    def _folder_on_other_volume(self) -> Path:
+        drive, _ = _other_volume()
+        if not drive:
+            self.skipTest("no second fixed volume here")
+        folder = Path(tempfile.mkdtemp(dir=drive))
+        self.addCleanup(shutil.rmtree, folder, True)
+        return folder
+
+    @windows_only
+    def test_junction_to_a_folder_on_another_drive_is_walked(self):
+        folder = self._folder_on_other_volume()
+        self._link(self.home / "source", str(folder))
+        self.assertFalse(is_link_back_into_drive(self.home / "source"))
+
+    @windows_only
+    def test_junction_back_into_a_mounted_volume_is_not_walked(self):
+        folder = self._folder_on_other_volume()
+        _, vol = _other_volume()
+        self._link(self.root / "data_volume", vol)
+        # Removed before cleanup walks the tree, so rmtree never follows it.
+        loop = folder / "back"
+        _junction(loop, str(folder))
+        self.addCleanup(os.rmdir, loop)
+        self.assertTrue(is_link_back_into_drive(self.root / "data_volume" / folder.name / "back"))
 
 
 class TestSharedListing(_Tree):
@@ -127,7 +153,7 @@ class TestSharedListing(_Tree):
 
     @windows_only
     def test_folder_holding_another_volume_is_listed(self):
-        vol = _other_volume()
+        _, vol = _other_volume()
         if not vol:
             self.skipTest("no second fixed volume here")
         self._link(self.root / "data_volume", vol)

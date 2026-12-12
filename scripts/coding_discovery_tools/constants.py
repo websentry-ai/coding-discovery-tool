@@ -47,14 +47,13 @@ def is_symlink_or_junction(path) -> bool:
 
 def is_link_back_into_drive(entry) -> bool:
     """True if a walk should not descend into this directory: a symlink, or a
-    Windows junction to a folder path.
+    Windows junction back into the volume being walked.
 
-    Junctions point back into the drive being walked (a profile's
-    ``Application Data`` points at its own parent), so following them re-walks
-    the same folders down to the depth limit. A folder that holds another volume
-    carries the same reparse tag but is walked like a drive, unless the volume is
-    the walked drive itself. Takes an ``os.DirEntry`` (no extra syscall) or a
-    ``Path``. Never raises; an unreadable entry is not descended.
+    A junction whose target is on the volume the walk is already on (a
+    profile's ``Application Data`` points at its own parent) re-walks the same
+    folders down to the depth limit. One to another volume, such as repos kept
+    on D:, is walked. Takes an ``os.DirEntry`` (no extra syscall) or a ``Path``.
+    Never raises; an unreadable entry is not descended.
     """
     try:
         return entry.is_symlink() or _is_junction_into_drive(entry)
@@ -63,18 +62,18 @@ def is_link_back_into_drive(entry) -> bool:
 
 
 def _is_junction_into_drive(entry) -> bool:
-    """The Windows half of :func:`is_link_back_into_drive`: a junction to a
-    folder path. Never raises; an unreadable entry counts as one."""
+    """The Windows half of :func:`is_link_back_into_drive`. Never raises; an
+    unreadable entry counts as one."""
     if os.name != "nt":
         return False
     try:
         st = entry.stat(follow_symlinks=False) if isinstance(entry, os.DirEntry) else os.lstat(entry)
         if getattr(st, "st_reparse_tag", 0) != _IO_REPARSE_TAG_MOUNT_POINT:
             return False
+        # Compare with the parent, not the drive letter: under a folder that
+        # holds another volume, the parent is on that volume.
         path = os.fspath(entry)
-        if not os.readlink(path).startswith("\\\\?\\Volume{"):
-            return True
-        return os.stat(path).st_dev == os.stat(os.path.splitdrive(path)[0] + os.sep).st_dev
+        return os.stat(path).st_dev == os.stat(os.path.dirname(path)).st_dev
     except (OSError, ValueError):
         return True
 

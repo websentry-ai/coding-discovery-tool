@@ -127,13 +127,13 @@ class TestIsLinkBackIntoDrive(_Tree):
         self.assertFalse(is_link_back_into_drive(self.home / "source"))
 
     @windows_only
-    def test_junction_back_into_a_mounted_volume_is_not_walked(self):
+    def test_mounted_volume_mounting_itself_again_is_not_walked(self):
         folder = self._folder_on_other_volume()
         _, vol = _other_volume()
         self._link(self.root / "data_volume", vol)
         # Removed before cleanup walks the tree, so rmtree never follows it.
         loop = folder / "back"
-        _junction(loop, str(folder))
+        _junction(loop, vol)
         self.addCleanup(os.rmdir, loop)
         self.assertTrue(is_link_back_into_drive(self.root / "data_volume" / folder.name / "back"))
 

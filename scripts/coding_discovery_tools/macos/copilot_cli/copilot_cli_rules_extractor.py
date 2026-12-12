@@ -259,7 +259,7 @@ class MacOSCopilotCliRulesExtractor(BaseCopilotCliRulesExtractor):
 
                         if item.name == GITHUB_DIR_NAME:
                             # P1 + P2 live under .github; handle here, don't recurse in.
-                            if not is_junction_into_drive(de):
+                            if not is_junction_into_drive(de, unreadable=False):
                                 self._extract_github_dir_rules(item, projects_by_root)
                             continue
 

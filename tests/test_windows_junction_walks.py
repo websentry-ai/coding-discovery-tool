@@ -215,6 +215,19 @@ class TestIsLinkBackIntoDrive(_Tree):
         self.assertTrue(is_link_back_into_drive(self.home / "Old Settings"))
 
     @windows_only
+    def test_compatibility_junction_on_a_profile_reached_through_a_junction_is_not_walked(self):
+        # ProfilesDirectory on D: with C:\Users -> D:\Users: Windows writes the
+        # compatibility junction with a D: path, the walk reaches it through C:.
+        profile = self._folder_on_other_volume()
+        (profile / "AppData" / "Local").mkdir(parents=True)
+        compat = profile / "Local Settings"
+        _junction(compat, str(profile / "AppData" / "Local"))
+        self.addCleanup(os.rmdir, compat)
+        _mark_compatibility(compat)
+        self._link(self.root / "Users", str(profile))
+        self.assertTrue(is_link_back_into_drive(self.root / "Users" / "Local Settings"))
+
+    @windows_only
     def test_hidden_junction_to_another_drive_is_walked(self):
         folder = self._folder_on_other_volume()
         self._link(self.home / "Work", str(folder))
@@ -252,6 +265,16 @@ class TestSharedListing(_Tree):
         gone.rmdir()
         self.assertIn("offline", {e.name for e in scan_dir_entries(self.home)})
         self.assertTrue(is_link_back_into_drive(self.home / "offline"))
+
+    @windows_only
+    def test_dangling_tool_folder_junction_is_still_indexed(self):
+        gone = self.root / "gone"
+        gone.mkdir()
+        self._link(self.home / "code" / ".claude", str(gone))
+        gone.rmdir()
+        _INDEX_CACHE.clear()
+        index = get_subtree_index(self.home, self.home, lambda p: False, "junction-test-dangling")
+        self.assertIn(self.home / "code" / ".claude", index.get(".claude", []))
 
     @windows_only
     def test_dot_named_loop_is_left_out(self):

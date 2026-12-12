@@ -88,7 +88,7 @@ class WindowsCursorSettingsExtractor(BaseCursorSettingsExtractor):
                     continue
 
                 if entry.name == CURSOR_DIR_NAME:
-                    if entry != global_cursor and not is_junction_into_drive(entry):
+                    if entry != global_cursor and not is_junction_into_drive(entry, unreadable=False):
                         perms_file = entry / PERMISSIONS_FILENAME
                         if perms_file.exists() and perms_file.is_file():
                             found.append(perms_file)

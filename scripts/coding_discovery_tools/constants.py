@@ -77,15 +77,17 @@ def is_junction_into_drive(entry, st=None, unreadable: bool = True) -> bool:
         if getattr(st, "st_reparse_tag", 0) != _IO_REPARSE_TAG_MOUNT_POINT:
             return False
         path = os.path.abspath(os.fspath(entry))
-        # Compare the link's text, not where it resolves: C:\Documents and
-        # Settings names C:\Users even when C:\Users is a junction to D:.
+        folder = os.path.dirname(path)
+        here = os.stat(folder)
+        # A compatibility junction names a folder on its own drive. Check the
+        # link's drive letter (C:\Users may itself be a junction to D:) or its
+        # volume (the walk may reach a D: profile through C:\Users).
         if st.st_file_attributes & _HIDDEN_SYSTEM == _HIDDEN_SYSTEM:
             link = os.readlink(path)
             link = link[4:] if link.startswith("\\\\?\\") else link
-            if os.path.splitdrive(link)[0].lower() == os.path.splitdrive(path)[0].lower():
+            if (os.path.splitdrive(link)[0].lower() == os.path.splitdrive(path)[0].lower()
+                    or os.lstat(link).st_dev == here.st_dev):
                 return True
-        folder = os.path.dirname(path)
-        here = os.stat(folder)
         target = os.stat(path)
         if not target.st_ino:  # the volume reports no file id: identity unknown
             return False

@@ -133,7 +133,7 @@ def _collect(root_path: Path, current_dir: Path,
                                 _FILE_KEY_PREFIX + _marker_key(entry.name), []).append(item)
                         continue
                     # A symlinked tool folder is still indexed; a looping junction is not.
-                    if entry.name.startswith(".") and not is_junction_into_drive(entry):
+                    if entry.name.startswith(".") and not is_junction_into_drive(entry, unreadable=False):
                         index.setdefault(entry.name, []).append(item)
                     if not is_link_back_into_drive(entry):
                         if _collect(root_path, item, should_skip, index) is False:
@@ -198,7 +198,7 @@ def _walk_direct(root_path: Path, current_dir: Path,
                         continue
                     if not entry.is_dir():
                         continue
-                    if is_match(entry.name) and not is_junction_into_drive(entry):
+                    if is_match(entry.name) and not is_junction_into_drive(entry, unreadable=False):
                         root_real = os.path.realpath(str(root_path))
                         if _is_dispatchable(item) and _within_scan_root(item, root_real):
                             on_match(item)

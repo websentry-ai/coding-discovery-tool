@@ -56,18 +56,23 @@ def is_link_back_into_drive(entry) -> bool:
     Never raises; an unreadable entry is not descended.
     """
     try:
-        return entry.is_symlink() or _is_junction_into_drive(entry)
+        if isinstance(entry, os.DirEntry):
+            return entry.is_symlink() or is_junction_into_drive(entry)
+        st = os.lstat(entry)
+        return stat.S_ISLNK(st.st_mode) or is_junction_into_drive(entry, st)
     except OSError:
         return True
 
 
-def _is_junction_into_drive(entry) -> bool:
-    """The Windows half of :func:`is_link_back_into_drive`. Never raises; an
-    unreadable entry counts as one."""
+def is_junction_into_drive(entry, st=None) -> bool:
+    """The Windows junction half of :func:`is_link_back_into_drive`; ``st`` is
+    the entry's ``lstat`` if already taken. Never raises; an unreadable entry
+    counts as one."""
     if os.name != "nt":
         return False
     try:
-        st = entry.stat(follow_symlinks=False) if isinstance(entry, os.DirEntry) else os.lstat(entry)
+        if st is None:
+            st = entry.stat(follow_symlinks=False) if isinstance(entry, os.DirEntry) else os.lstat(entry)
         if getattr(st, "st_reparse_tag", 0) != _IO_REPARSE_TAG_MOUNT_POINT:
             return False
         # Compare with the parent, not the drive letter: under a folder that
@@ -211,10 +216,13 @@ def scan_dir_entries(directory):
 
     On Windows a junction back into the drive is left out, so no walk re-walks
     a folder through one; the folder itself is still reached by its real path.
+    A dot-named one (a tool folder like ``.claude`` linked to a dotfiles folder)
+    is kept: its target is usually not named for the tool, and the profile
+    junctions that loop are never dot-named.
     """
     with os.scandir(directory) as it:
         for entry in it:
-            if not _is_junction_into_drive(entry):
+            if entry.name.startswith(".") or not is_junction_into_drive(entry):
                 yield entry
 
 

@@ -160,6 +160,13 @@ class TestSharedListing(_Tree):
         self.assertIn("data_volume", {e.name for e in scan_dir_entries(self.root)})
 
     @windows_only
+    def test_dot_named_junction_is_listed(self):
+        dotfiles = self.root / "dotfiles" / "claude"
+        dotfiles.mkdir(parents=True)
+        self._link(self.project / ".claude-shared", str(dotfiles))
+        self.assertIn(".claude-shared", {e.name for e in scan_dir_entries(self.project)})
+
+    @windows_only
     def test_top_level_junction_is_skipped_as_a_walk_start(self):
         from scripts.coding_discovery_tools.windows_extraction_helpers import should_skip_path
         drive = os.path.splitdrive(str(self.root))[0] + "\\"
@@ -171,6 +178,18 @@ class TestSharedListing(_Tree):
         self.assertTrue(should_skip_path(top, set()))
         self.assertFalse(should_skip_path(Path(drive) / "Users", set()))
         self.assertFalse(should_skip_path(self.loop.parent / "code", set()))
+
+    @windows_only
+    def test_top_level_symlink_is_still_a_walk_start(self):
+        from scripts.coding_discovery_tools.windows_extraction_helpers import should_skip_path
+        drive = os.path.splitdrive(str(self.root))[0] + "\\"
+        top = Path(drive) / f"symlink_walk_test_{os.getpid()}"
+        try:
+            os.symlink(str(self.home), str(top), target_is_directory=True)
+        except OSError:
+            self.skipTest("cannot create a directory symlink at the drive root here")
+        self.addCleanup(os.rmdir, top)
+        self.assertFalse(should_skip_path(top, set()))
 
 
 @windows_only

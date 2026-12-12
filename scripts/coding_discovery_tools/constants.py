@@ -57,7 +57,7 @@ def is_link_back_into_drive(entry) -> bool:
             return entry.is_symlink() or is_junction_into_drive(entry)
         st = os.lstat(entry)
         return stat.S_ISLNK(st.st_mode) or is_junction_into_drive(entry, st)
-    except OSError:
+    except (OSError, TypeError):
         return True
 
 
@@ -77,6 +77,8 @@ def is_junction_into_drive(entry, st=None) -> bool:
             return False
         path = os.fspath(entry)
         target = os.stat(path)
+        if not target.st_ino:  # identity unknown (stat fell back after access denied)
+            return False
         folder = os.path.dirname(path)
         here = os.stat(folder)
         if (st.st_file_attributes & _HIDDEN_SYSTEM == _HIDDEN_SYSTEM
@@ -92,7 +94,7 @@ def is_junction_into_drive(entry, st=None) -> bool:
                 return False
             folder = parent
             here = os.stat(folder)
-    except (OSError, ValueError):
+    except (OSError, ValueError, TypeError):
         return True
 
 

@@ -154,6 +154,25 @@ class TestIsLinkBackIntoDrive(_Tree):
         self.assertFalse(is_link_back_into_drive(self.home / "source"))
 
     @windows_only
+    def test_junction_whose_identity_is_unknown_is_walked(self):
+        # After access is denied, os.stat reports st_dev == st_ino == 0, so an
+        # unreadable target would otherwise match any unreadable folder above.
+        elsewhere = self.root / "dev"
+        elsewhere.mkdir()
+        self._link(self.home / "source", str(elsewhere))
+        real_stat = os.stat
+        unknown = {str(self.home / "source"), str(self.home)}
+
+        def fake_stat(p, *a, **kw):
+            st = real_stat(p, *a, **kw)
+            if os.fspath(p) in unknown:
+                return os.stat_result((st.st_mode, 0, 0) + tuple(st)[3:])
+            return st
+
+        with patch("scripts.coding_discovery_tools.constants.os.stat", fake_stat):
+            self.assertFalse(is_link_back_into_drive(self.home / "source"))
+
+    @windows_only
     def test_hidden_junction_to_another_drive_is_walked(self):
         folder = self._folder_on_other_volume()
         self._link(self.home / "Work", str(folder))

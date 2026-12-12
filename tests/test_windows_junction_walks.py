@@ -154,6 +154,13 @@ class TestIsLinkBackIntoDrive(_Tree):
         self.assertFalse(is_link_back_into_drive(self.home / "source"))
 
     @windows_only
+    def test_hidden_junction_to_another_drive_is_walked(self):
+        folder = self._folder_on_other_volume()
+        self._link(self.home / "Work", str(folder))
+        _mark_compatibility(self.home / "Work")
+        self.assertFalse(is_link_back_into_drive(self.home / "Work"))
+
+    @windows_only
     def test_mounted_volume_mounting_itself_again_is_not_walked(self):
         folder = self._folder_on_other_volume()
         _, vol = _other_volume()

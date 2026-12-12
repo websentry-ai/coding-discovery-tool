@@ -63,9 +63,9 @@ def is_link_back_into_drive(entry) -> bool:
 
 def is_junction_into_drive(entry, st=None) -> bool:
     """True for a Windows junction that would re-walk folders: one Windows made
-    for compatibility (hidden + system, like a profile's ``Application Data``),
-    whose target is walked by its real path, or one to the folder holding it or
-    a folder above, which loops. Other junctions, such as repos linked in from
+    for compatibility (hidden + system and on the same volume, like a profile's
+    ``Application Data``), whose target is walked by its real path, or one to the
+    folder holding it or a folder above, which loops. Other junctions, such as repos linked in from
     elsewhere, are walked. ``st`` is the entry's ``lstat`` if already taken.
     Never raises; an unreadable entry counts as one."""
     if os.name != "nt":
@@ -75,21 +75,23 @@ def is_junction_into_drive(entry, st=None) -> bool:
             st = entry.stat(follow_symlinks=False) if isinstance(entry, os.DirEntry) else os.lstat(entry)
         if getattr(st, "st_reparse_tag", 0) != _IO_REPARSE_TAG_MOUNT_POINT:
             return False
-        if st.st_file_attributes & _HIDDEN_SYSTEM == _HIDDEN_SYSTEM:
-            return True
-        # Compare folder identity, not path text: the target or an ancestor may
-        # be named through another junction or a mounted volume.
         path = os.fspath(entry)
         target = os.stat(path)
         folder = os.path.dirname(path)
+        here = os.stat(folder)
+        if (st.st_file_attributes & _HIDDEN_SYSTEM == _HIDDEN_SYSTEM
+                and here.st_dev == target.st_dev):
+            return True
+        # Compare folder identity, not path text: the target or an ancestor may
+        # be named through another junction or a mounted volume.
         while True:
-            here = os.stat(folder)
             if (here.st_dev, here.st_ino) == (target.st_dev, target.st_ino):
                 return True
             parent = os.path.dirname(folder)
             if parent == folder:
                 return False
             folder = parent
+            here = os.stat(folder)
     except (OSError, ValueError):
         return True
 

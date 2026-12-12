@@ -205,6 +205,16 @@ class TestIsLinkBackIntoDrive(_Tree):
         self.assertFalse(is_link_back_into_drive(Path("home") / "source"))
 
     @windows_only
+    def test_compatibility_junction_through_a_relocated_parent_is_not_walked(self):
+        # AppData moved to another drive: Local Settings still names a C: path.
+        moved = self._folder_on_other_volume()
+        (moved / "Local").mkdir()
+        self._link(self.home / "AppData", str(moved))
+        self._link(self.home / "Old Settings", str(self.home / "AppData" / "Local"))
+        _mark_compatibility(self.home / "Old Settings")
+        self.assertTrue(is_link_back_into_drive(self.home / "Old Settings"))
+
+    @windows_only
     def test_hidden_junction_to_another_drive_is_walked(self):
         folder = self._folder_on_other_volume()
         self._link(self.home / "Work", str(folder))

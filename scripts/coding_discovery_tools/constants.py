@@ -63,7 +63,7 @@ def is_link_back_into_drive(entry) -> bool:
 
 def is_junction_into_drive(entry, st=None) -> bool:
     """True for a Windows junction that would re-walk folders: one Windows made
-    for compatibility (hidden + system and on the same volume, like a profile's
+    for compatibility (hidden + system, to the same drive, like a profile's
     ``Application Data``), whose target is walked by its real path, or one to the
     folder holding it or a folder above, which loops. Other junctions, such as repos linked in from
     elsewhere, are walked. ``st`` is the entry's ``lstat`` if already taken.
@@ -76,13 +76,15 @@ def is_junction_into_drive(entry, st=None) -> bool:
         if getattr(st, "st_reparse_tag", 0) != _IO_REPARSE_TAG_MOUNT_POINT:
             return False
         path = os.path.abspath(os.fspath(entry))
+        # Compare the link's text, not where it resolves: C:\Documents and
+        # Settings names C:\Users even when C:\Users is a junction to D:.
+        if st.st_file_attributes & _HIDDEN_SYSTEM == _HIDDEN_SYSTEM:
+            link = os.readlink(path)
+            link = link[4:] if link.startswith("\\\\?\\") else link
+            if os.path.splitdrive(link)[0].lower() == os.path.splitdrive(path)[0].lower():
+                return True
         folder = os.path.dirname(path)
         here = os.stat(folder)
-        # The link's own target, not the final one: C:\Documents and Settings
-        # stays on C: even when C:\Users is itself a junction to D:\Users.
-        if (st.st_file_attributes & _HIDDEN_SYSTEM == _HIDDEN_SYSTEM
-                and here.st_dev == os.lstat(os.readlink(path)).st_dev):
-            return True
         target = os.stat(path)
         if not target.st_ino:  # identity unknown (stat fell back after access denied)
             return False

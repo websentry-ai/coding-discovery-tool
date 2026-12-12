@@ -140,7 +140,10 @@ class TestIsLinkBackIntoDrive(_Tree):
         drive, _ = _other_volume()
         if not drive:
             self.skipTest("no second fixed volume here")
-        folder = Path(tempfile.mkdtemp(dir=drive))
+        try:
+            folder = Path(tempfile.mkdtemp(dir=drive))
+        except OSError:
+            self.skipTest(f"cannot write to {drive}")
         self.addCleanup(shutil.rmtree, folder, True)
         return folder
 
@@ -232,6 +235,12 @@ class TestWalksDoNotLoop(_Tree):
         index = get_subtree_index(self.home, self.home, lambda p: False, "junction-test")
         self.assertEqual(index.get(".claude"), [self.project / ".claude"])
 
+    def test_shared_index_leaves_out_a_tool_folder_that_loops(self):
+        self._link(self.home / "code" / ".cursor", str(self.home))
+        _INDEX_CACHE.clear()
+        index = get_subtree_index(self.home, self.home, lambda p: False, "junction-test-loop")
+        self.assertEqual(index.get(".cursor"), [self.project / ".cursor"])
+
     def test_claude_project_mcp_walk_finds_each_config_once(self):
         projects = []
         walk_for_claude_project_mcp_configs(self.home, self.home, projects, lambda p: False)
@@ -286,7 +295,8 @@ class TestWalksDoNotLoop(_Tree):
                 patch("scripts.coding_discovery_tools.windows.openclaw.detect_openclaw.Path.exists",
                       lambda p: str(p).startswith(str(self.home))):
             self.assertIsNone(WindowsOpenClawDetector()._search_for_executable())
-        self.assertFalse([d for d in visited if self.loop.name in d or self.compat.name in d], visited)
+        links = {self.loop.name, self.compat.name}
+        self.assertFalse([d for d in visited if links & set(Path(d).parts)], visited)
 
 
 if __name__ == "__main__":

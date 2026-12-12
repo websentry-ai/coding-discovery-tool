@@ -10,9 +10,9 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
 try:
-    from .constants import MAX_SEARCH_DEPTH, is_link_back_into_drive
+    from .constants import MAX_SEARCH_DEPTH, is_junction_into_drive, is_link_back_into_drive
 except ImportError:  # pragma: no cover - direct-script execution fallback
-    from constants import MAX_SEARCH_DEPTH, is_link_back_into_drive
+    from constants import MAX_SEARCH_DEPTH, is_junction_into_drive, is_link_back_into_drive
 
 logger = logging.getLogger(__name__)
 
@@ -132,7 +132,8 @@ def _collect(root_path: Path, current_dir: Path,
                             index.setdefault(
                                 _FILE_KEY_PREFIX + _marker_key(entry.name), []).append(item)
                         continue
-                    if entry.name.startswith("."):
+                    # A symlinked tool folder is still indexed; a looping junction is not.
+                    if entry.name.startswith(".") and not is_junction_into_drive(entry):
                         index.setdefault(entry.name, []).append(item)
                     if not is_link_back_into_drive(entry):
                         if _collect(root_path, item, should_skip, index) is False:
@@ -197,7 +198,7 @@ def _walk_direct(root_path: Path, current_dir: Path,
                         continue
                     if not entry.is_dir():
                         continue
-                    if is_match(entry.name):
+                    if is_match(entry.name) and not is_junction_into_drive(entry):
                         root_real = os.path.realpath(str(root_path))
                         if _is_dispatchable(item) and _within_scan_root(item, root_real):
                             on_match(item)

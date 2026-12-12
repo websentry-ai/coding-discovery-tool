@@ -255,6 +255,29 @@ class TestWalksDoNotLoop(_Tree):
             self.home, self.home / ".cursor", set(), found)
         self.assertEqual(found, [self.project / ".cursor" / "permissions.json"])
 
+    def test_cursor_walks_skip_a_cursor_folder_that_loops(self):
+        from scripts.coding_discovery_tools.windows.cursor.settings_extractor import (
+            WindowsCursorSettingsExtractor,
+        )
+        from scripts.coding_discovery_tools.windows.cursor_cli.settings_extractor import (
+            WindowsCursorCliSettingsExtractor,
+        )
+        nested = self.home / "nested"
+        nested.mkdir()
+        (nested / "permissions.json").write_text("{}")
+        (nested / "cli.json").write_text("{}")
+        self._link(nested / ".cursor", str(nested))
+        found = []
+        WindowsCursorSettingsExtractor()._walk_for_permissions(
+            self.home, self.home / ".cursor", set(), found)
+        self.assertEqual(found, [self.project / ".cursor" / "permissions.json"])
+        ext = WindowsCursorCliSettingsExtractor()
+        dirs = []
+        with patch.object(ext, "_extract_settings_from_cursor_directory",
+                          lambda d, out: dirs.append(d)):
+            ext._walk_for_cursor_cli_settings(self.home, [], set(), set())
+        self.assertEqual(dirs, [self.project / ".cursor"])
+
     def test_cursor_cli_walk_finds_each_settings_file_once(self):
         from scripts.coding_discovery_tools.windows.cursor_cli.settings_extractor import (
             WindowsCursorCliSettingsExtractor,

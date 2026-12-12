@@ -186,7 +186,7 @@ class WindowsCursorCliSettingsExtractor:
                     continue
 
                 if entry.name == self.CURSOR_DIR_NAME:
-                    if entry not in global_cursor_dirs:
+                    if entry not in global_cursor_dirs and not is_junction_into_drive(entry):
                         self._extract_settings_from_cursor_directory(entry, settings_list)
                 elif not is_junction_into_drive(entry):
                     self._walk_for_cursor_cli_settings(

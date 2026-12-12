@@ -183,6 +183,28 @@ class TestIsLinkBackIntoDrive(_Tree):
         self.assertTrue(is_link_back_into_drive(self.root / "Documents and Settings"))
 
     @windows_only
+    def test_compatibility_junction_with_unreadable_target_is_not_walked(self):
+        real_stat = os.stat
+
+        def fake_stat(p, *a, **kw):
+            st = real_stat(p, *a, **kw)
+            if os.fspath(p) == str(self.compat):
+                return os.stat_result((st.st_mode, 0, 0) + tuple(st)[3:])
+            return st
+
+        with patch("scripts.coding_discovery_tools.constants.os.stat", fake_stat):
+            self.assertTrue(is_link_back_into_drive(self.compat))
+
+    @windows_only
+    def test_relative_path_to_a_junction_elsewhere_is_walked(self):
+        elsewhere = self.root / "dev"
+        elsewhere.mkdir()
+        self._link(self.home / "source", str(elsewhere))
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.root)
+        self.assertFalse(is_link_back_into_drive(Path("home") / "source"))
+
+    @windows_only
     def test_hidden_junction_to_another_drive_is_walked(self):
         folder = self._folder_on_other_volume()
         self._link(self.home / "Work", str(folder))

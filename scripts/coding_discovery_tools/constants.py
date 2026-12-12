@@ -75,10 +75,7 @@ def is_junction_into_drive(entry, st=None) -> bool:
             st = entry.stat(follow_symlinks=False) if isinstance(entry, os.DirEntry) else os.lstat(entry)
         if getattr(st, "st_reparse_tag", 0) != _IO_REPARSE_TAG_MOUNT_POINT:
             return False
-        path = os.fspath(entry)
-        target = os.stat(path)
-        if not target.st_ino:  # identity unknown (stat fell back after access denied)
-            return False
+        path = os.path.abspath(os.fspath(entry))
         folder = os.path.dirname(path)
         here = os.stat(folder)
         # The link's own target, not the final one: C:\Documents and Settings
@@ -86,6 +83,9 @@ def is_junction_into_drive(entry, st=None) -> bool:
         if (st.st_file_attributes & _HIDDEN_SYSTEM == _HIDDEN_SYSTEM
                 and here.st_dev == os.lstat(os.readlink(path)).st_dev):
             return True
+        target = os.stat(path)
+        if not target.st_ino:  # identity unknown (stat fell back after access denied)
+            return False
         # Compare folder identity, not path text: the target or an ancestor may
         # be named through another junction or a mounted volume.
         while True:

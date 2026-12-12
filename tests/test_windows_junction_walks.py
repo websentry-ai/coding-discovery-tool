@@ -1,5 +1,5 @@
-"""Windows walks must not re-walk a folder through a junction that points back
-into the drive, and must still walk a folder that holds another volume.
+"""Windows walks must not re-walk folders through a junction Windows made for
+compatibility or one that loops, and must still walk every other junction.
 
 These build real NTFS junctions with ``mklink /J`` (no admin needed), so the
 Windows cases only run on Windows.
@@ -25,6 +25,11 @@ windows_only = unittest.skipUnless(IS_WINDOWS, "NTFS junctions exist only on Win
 def _junction(link: Path, target: str) -> None:
     subprocess.run(["cmd", "/c", "mklink", "/J", str(link), target],
                    check=True, capture_output=True)
+
+
+def _mark_compatibility(link: Path) -> None:
+    """Hidden + system on the link itself, as Windows sets on its own junctions."""
+    subprocess.run(["attrib", "+h", "+s", "/L", str(link)], check=True, capture_output=True)
 
 
 def _volume_of(drive: str) -> str:
@@ -61,8 +66,11 @@ class _Tree(unittest.TestCase):
         (self.project / "AGENTS.md").write_text("# agents")
         self.links = []
         if IS_WINDOWS:
-            self.loop = self.home / "Application Data"
+            self.loop = self.home / "loop"
             self._link(self.loop, str(self.home))
+            self.compat = self.home / "Local Settings"
+            self._link(self.compat, str(self.home / "code"))
+            _mark_compatibility(self.compat)
 
     def _link(self, link: Path, target: str) -> None:
         _junction(link, target)
@@ -95,6 +103,22 @@ class TestIsLinkBackIntoDrive(_Tree):
         with os.scandir(self.home) as it:
             entry = next(e for e in it if e.name == self.loop.name)
         self.assertTrue(is_link_back_into_drive(entry))
+
+    @windows_only
+    def test_compatibility_junction_is_not_walked(self):
+        self.assertTrue(is_link_back_into_drive(self.compat))
+
+    @windows_only
+    def test_junction_to_a_folder_elsewhere_on_the_drive_is_walked(self):
+        elsewhere = self.root / "dev" / "source"
+        elsewhere.mkdir(parents=True)
+        self._link(self.home / "source", str(elsewhere))
+        self.assertFalse(is_link_back_into_drive(self.home / "source"))
+
+    @windows_only
+    def test_junction_to_a_folder_further_up_is_not_walked(self):
+        self._link(self.project / ".loop", str(self.home))
+        self.assertTrue(is_link_back_into_drive(self.project / ".loop"))
 
     @windows_only
     def test_folder_holding_the_walked_volume_is_not_walked(self):
@@ -145,7 +169,14 @@ class TestSharedListing(_Tree):
 
     @windows_only
     def test_junction_back_into_the_drive_is_left_out(self):
-        self.assertNotIn(self.loop.name, {e.name for e in scan_dir_entries(self.home)})
+        names = {e.name for e in scan_dir_entries(self.home)}
+        self.assertNotIn(self.loop.name, names)
+        self.assertNotIn(self.compat.name, names)
+
+    @windows_only
+    def test_dot_named_loop_is_left_out(self):
+        self._link(self.project / ".loop", str(self.project))
+        self.assertNotIn(".loop", {e.name for e in scan_dir_entries(self.project)})
 
     @windows_only
     def test_a_walk_rooted_at_a_junction_still_lists_it(self):
@@ -167,7 +198,7 @@ class TestSharedListing(_Tree):
         self.assertIn(".claude-shared", {e.name for e in scan_dir_entries(self.project)})
 
     @windows_only
-    def test_top_level_junction_is_skipped_as_a_walk_start(self):
+    def test_top_level_compatibility_junction_is_skipped_as_a_walk_start(self):
         from scripts.coding_discovery_tools.windows_extraction_helpers import should_skip_path
         drive = os.path.splitdrive(str(self.root))[0] + "\\"
         top = Path(drive) / f"junction_walk_test_{os.getpid()}"
@@ -175,6 +206,8 @@ class TestSharedListing(_Tree):
             self._link(top, str(self.home))
         except subprocess.CalledProcessError:
             self.skipTest("cannot create a junction at the drive root here")
+        self.assertFalse(should_skip_path(top, set()))
+        _mark_compatibility(top)
         self.assertTrue(should_skip_path(top, set()))
         self.assertFalse(should_skip_path(Path(drive) / "Users", set()))
         self.assertFalse(should_skip_path(self.loop.parent / "code", set()))
@@ -253,7 +286,7 @@ class TestWalksDoNotLoop(_Tree):
                 patch("scripts.coding_discovery_tools.windows.openclaw.detect_openclaw.Path.exists",
                       lambda p: str(p).startswith(str(self.home))):
             self.assertIsNone(WindowsOpenClawDetector()._search_for_executable())
-        self.assertFalse([d for d in visited if self.loop.name in d], visited)
+        self.assertFalse([d for d in visited if self.loop.name in d or self.compat.name in d], visited)
 
 
 if __name__ == "__main__":

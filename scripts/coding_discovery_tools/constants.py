@@ -13,6 +13,7 @@ import stat
 _IO_REPARSE_TAG_MOUNT_POINT = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
 _IO_REPARSE_TAG_SYMLINK = getattr(stat, "IO_REPARSE_TAG_SYMLINK", 0xA000000C)
 _REDIRECTING_REPARSE_TAGS = frozenset({_IO_REPARSE_TAG_MOUNT_POINT, _IO_REPARSE_TAG_SYMLINK})
+_HIDDEN_SYSTEM = getattr(stat, "FILE_ATTRIBUTE_HIDDEN", 0x2) | getattr(stat, "FILE_ATTRIBUTE_SYSTEM", 0x4)
 
 
 def is_symlink_or_junction(path) -> bool:
@@ -47,13 +48,9 @@ def is_symlink_or_junction(path) -> bool:
 
 def is_link_back_into_drive(entry) -> bool:
     """True if a walk should not descend into this directory: a symlink, or a
-    Windows junction back into the volume being walked.
-
-    A junction whose target is on the volume the walk is already on (a
-    profile's ``Application Data`` points at its own parent) re-walks the same
-    folders down to the depth limit. One to another volume, such as repos kept
-    on D:, is walked. Takes an ``os.DirEntry`` (no extra syscall) or a ``Path``.
-    Never raises; an unreadable entry is not descended.
+    Windows junction that would re-walk folders (see :func:`is_junction_into_drive`).
+    Takes an ``os.DirEntry`` (no extra syscall) or a ``Path``. Never raises; an
+    unreadable entry is not descended.
     """
     try:
         if isinstance(entry, os.DirEntry):
@@ -65,9 +62,12 @@ def is_link_back_into_drive(entry) -> bool:
 
 
 def is_junction_into_drive(entry, st=None) -> bool:
-    """The Windows junction half of :func:`is_link_back_into_drive`; ``st`` is
-    the entry's ``lstat`` if already taken. Never raises; an unreadable entry
-    counts as one."""
+    """True for a Windows junction that would re-walk folders: one Windows made
+    for compatibility (hidden + system, like a profile's ``Application Data``),
+    whose target is walked by its real path, or one to the folder holding it or
+    a folder above, which loops. Other junctions, such as repos linked in from
+    elsewhere, are walked. ``st`` is the entry's ``lstat`` if already taken.
+    Never raises; an unreadable entry counts as one."""
     if os.name != "nt":
         return False
     try:
@@ -75,10 +75,21 @@ def is_junction_into_drive(entry, st=None) -> bool:
             st = entry.stat(follow_symlinks=False) if isinstance(entry, os.DirEntry) else os.lstat(entry)
         if getattr(st, "st_reparse_tag", 0) != _IO_REPARSE_TAG_MOUNT_POINT:
             return False
-        # Compare with the parent, not the drive letter: under a folder that
-        # holds another volume, the parent is on that volume.
+        if st.st_file_attributes & _HIDDEN_SYSTEM == _HIDDEN_SYSTEM:
+            return True
+        # Compare folder identity, not path text: the target or an ancestor may
+        # be named through another junction or a mounted volume.
         path = os.fspath(entry)
-        return os.stat(path).st_dev == os.stat(os.path.dirname(path)).st_dev
+        target = os.stat(path)
+        folder = os.path.dirname(path)
+        while True:
+            here = os.stat(folder)
+            if (here.st_dev, here.st_ino) == (target.st_dev, target.st_ino):
+                return True
+            parent = os.path.dirname(folder)
+            if parent == folder:
+                return False
+            folder = parent
     except (OSError, ValueError):
         return True
 
@@ -214,15 +225,12 @@ def scan_dir_entries(directory):
     syscall each, and Windows ``stat`` is ~63us. Raises exactly where
     ``iterdir()`` did, so callers keep their existing error handling.
 
-    On Windows a junction back into the drive is left out, so no walk re-walks
-    a folder through one; the folder itself is still reached by its real path.
-    A dot-named one (a tool folder like ``.claude`` linked to a dotfiles folder)
-    is kept: its target is usually not named for the tool, and the profile
-    junctions that loop are never dot-named.
+    On Windows a junction that would re-walk folders is left out (see
+    :func:`is_junction_into_drive`), so no walk loops through one.
     """
     with os.scandir(directory) as it:
         for entry in it:
-            if entry.name.startswith(".") or not is_junction_into_drive(entry):
+            if not is_junction_into_drive(entry):
                 yield entry
 
 

@@ -161,8 +161,11 @@ class TheModuleFormIsTheOneInstallShRuns(_RunsAFrontDoor):
             "QUEUED-OLD", [b.get("device_id") for b in self.server.bodies],
             f"the backlog was never drained through this door: {out.stderr[-600:]}",
         )
-        self.assertFalse(
-            self.queue_file.exists() and json.loads(self.queue_file.read_text()),
+        # This run's own reports may be queued when the scan budget cuts a send
+        # off; only the backlog it delivered must be gone.
+        left = json.loads(self.queue_file.read_text()) if self.queue_file.exists() else []
+        self.assertNotIn(
+            "QUEUED-OLD", [e.get("report", {}).get("device_id") for e in left],
             "the delivered report was left on the queue, so the next run sends"
             " it again over whatever this one uploaded",
         )

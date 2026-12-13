@@ -165,7 +165,7 @@ class TheModuleFormIsTheOneInstallShRuns(_RunsAFrontDoor):
         # off; only the backlog it delivered must be gone.
         left = json.loads(self.queue_file.read_text()) if self.queue_file.exists() else []
         self.assertNotIn(
-            "QUEUED-OLD", [e.get("report", {}).get("device_id") for e in left],
+            "QUEUED-OLD", [e.get("report", e).get("device_id") for e in left],
             "the delivered report was left on the queue, so the next run sends"
             " it again over whatever this one uploaded",
         )

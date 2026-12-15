@@ -79,6 +79,21 @@ class PosixDepthTest(_OracleMixin, unittest.TestCase):
         self.assertSameAsRelativeTo("/home/dev/a\\b", "/home/dev", windows=False)
         self.assertEqual(relative_depth("/home/dev/a\\b", "/home/dev", windows=False), 1)
 
+    def test_double_slash_anchor(self):
+        # POSIX keeps a leading "//" as its own anchor, so "//x" is not under "/".
+        for item, root in [
+            ("//server/file", "/"),
+            ("//", "/"),
+            ("/a", "//"),
+            ("//server/file", "//server"),
+            ("//server/file", "//"),
+            ("///a/b", "/"),
+        ]:
+            self.assertSameAsRelativeTo(item, root, windows=False)
+        with self.assertRaises(ValueError):
+            relative_depth("//server/file", "/", windows=False)
+        self.assertEqual(relative_depth("//server/file", "//server", windows=False), 1)
+
     def test_relative_paths(self):
         for item, root in [("a/b/c", "a"), ("a/b", "."), (".", "."), ("a", "."), ("a", "b")]:
             self.assertSameAsRelativeTo(item, root, windows=False)
@@ -187,7 +202,7 @@ class RandomizedDepthTest(_OracleMixin, unittest.TestCase):
     NAMES = ["a", "A", "b", "dev", "Dev", "ab", ".", "..", "x y", "ß", "İ"]
 
     def _path(self, rng, windows):
-        anchors = (["C:\\", "c:/", "D:\\", "\\\\srv\\share\\", ""] if windows else ["/", ""])
+        anchors = (["C:\\", "c:/", "D:\\", "\\\\srv\\share\\", ""] if windows else ["/", "//", "///", ""])
         seps = ["\\", "/", "\\\\"] if windows else ["/", "//"]
         parts = [rng.choice(self.NAMES) for _ in range(rng.randint(0, 4))]
         path = rng.choice(anchors)

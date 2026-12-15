@@ -8,7 +8,8 @@ same number by comparing the two paths as strings.
 
 It matches ``relative_to`` exactly: it raises ValueError in the same cases, and
 on Windows it compares case-insensitively and accepts either slash. Inputs it
-cannot settle as strings (a ``.`` root, a bare drive such as ``C:``) go through
+cannot settle as strings (a ``.`` root, a bare drive such as ``C:``, a POSIX
+``//`` anchor) go through
 ``relative_to`` itself.
 
 Stdlib only: this module runs on customer machines.
@@ -45,9 +46,14 @@ def relative_depth(item: PathLike, root: PathLike, *, windows: bool = _IS_WINDOW
 
     if s == r:
         return 0
-    if r == "." or (windows and r.endswith(":")):
-        # Relative-to-cwd and drive-relative roots have rules that a prefix
-        # check does not capture; these are rare, so use the real thing.
+    if (
+        r == "."
+        or (windows and r.endswith(":"))
+        or (not windows and (s.startswith("//") or r.startswith("//")))
+    ):
+        # Relative-to-cwd roots, drive-relative roots and POSIX's separate
+        # "//" anchor have rules that a prefix check does not capture; these
+        # are rare, so use the real thing.
         return len(flavour(item).relative_to(root).parts)
 
     prefix = r if r.endswith(sep) else r + sep

@@ -11,8 +11,10 @@ from typing import Callable, Dict, List, Optional
 
 try:
     from .constants import MAX_SEARCH_DEPTH, is_junction_into_drive, is_link_back_into_drive
+    from .path_depth import relative_depth
 except ImportError:  # pragma: no cover - direct-script execution fallback
     from constants import MAX_SEARCH_DEPTH, is_junction_into_drive, is_link_back_into_drive
+    from path_depth import relative_depth
 
 logger = logging.getLogger(__name__)
 
@@ -124,7 +126,7 @@ def _collect(root_path: Path, current_dir: Path,
                     # was vetted before the walk descended into it.
                     if is_dir and should_skip(item):
                         continue
-                    if len(item.relative_to(root_path).parts) > MAX_SEARCH_DEPTH:
+                    if relative_depth(item, root_path) > MAX_SEARCH_DEPTH:
                         continue
                     if not is_dir:
                         if (_marker_key(entry.name) in _MARKER_KEYS
@@ -194,7 +196,7 @@ def _walk_direct(root_path: Path, current_dir: Path,
                     item = Path(entry.path)
                     if should_skip(item):
                         continue
-                    if len(item.relative_to(root_path).parts) > MAX_SEARCH_DEPTH:
+                    if relative_depth(item, root_path) > MAX_SEARCH_DEPTH:
                         continue
                     if not entry.is_dir():
                         continue
@@ -279,13 +281,13 @@ def _walk_direct_files(root_path: Path, current_dir: Path, file_names,
                     if entry.is_dir():
                         if should_skip(item):
                             continue
-                        if len(item.relative_to(root_path).parts) > MAX_SEARCH_DEPTH:
+                        if relative_depth(item, root_path) > MAX_SEARCH_DEPTH:
                             continue
                         if not is_link_back_into_drive(entry):
                             _walk_direct_files(root_path, item, file_names, on_match, should_skip)
                         continue
                     # The prune answers for directories only; see _collect.
-                    if len(item.relative_to(root_path).parts) > MAX_SEARCH_DEPTH:
+                    if relative_depth(item, root_path) > MAX_SEARCH_DEPTH:
                         continue
                     if _marker_key(entry.name) in file_names and _is_plain_file(item) \
                             and _within_scan_root(item, root_real):

@@ -14,6 +14,7 @@ from ...linux_extraction_helpers import (
 from ...macos.codex.mcp_config_extractor import (
     read_codex_toml_mcp_config,
 )
+from ...path_depth import relative_depth
 
 logger = logging.getLogger(__name__)
 
@@ -75,7 +76,7 @@ class LinuxCodexMCPConfigExtractor(BaseMCPConfigExtractor):
                         continue
 
                     try:
-                        depth = len(item.relative_to(root_path).parts)
+                        depth = relative_depth(item, root_path)
                         if depth > MAX_SEARCH_DEPTH:
                             continue
                     except ValueError:

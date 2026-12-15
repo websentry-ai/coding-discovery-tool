@@ -36,6 +36,7 @@ from ...claude_code_skills_helpers import (
     is_user_level_claude_subdir,
 )
 from ...mcp_extraction_helpers import is_home_dotdir_descendant
+from ...path_depth import relative_depth
 
 logger = logging.getLogger(__name__)
 
@@ -148,7 +149,7 @@ class MacOSCursorSkillsExtractor(BaseCursorSkillsExtractor):
 
                     # Check depth for this item
                     try:
-                        depth = len(item.relative_to(root_path).parts)
+                        depth = relative_depth(item, root_path)
                         if depth > MAX_SEARCH_DEPTH:
                             continue
                     except ValueError:

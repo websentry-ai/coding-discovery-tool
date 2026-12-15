@@ -22,6 +22,7 @@ from ...windows_extraction_helpers import (
     should_skip_path,
     get_windows_system_directories,
 )
+from ...path_depth import relative_depth
 
 logger = logging.getLogger(__name__)
 
@@ -147,7 +148,7 @@ class WindowsCodexMCPConfigExtractor(BaseMCPConfigExtractor):
                         continue
 
                     try:
-                        depth = len(item.relative_to(root_path).parts)
+                        depth = relative_depth(item, root_path)
                         if depth > MAX_SEARCH_DEPTH:
                             continue
                     except ValueError:

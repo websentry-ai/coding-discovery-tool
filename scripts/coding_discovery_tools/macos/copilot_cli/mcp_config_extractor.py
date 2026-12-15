@@ -31,6 +31,7 @@ from ...mcp_extraction_helpers import (
     _strip_trailing_commas,
 )
 from .copilot_cli import _resolve_copilot_dir
+from ...path_depth import relative_depth
 
 logger = logging.getLogger(__name__)
 
@@ -119,7 +120,7 @@ class MacOSCopilotCliMCPConfigExtractor(BaseMCPConfigExtractor):
         projects: List[Dict] = []
         for root_path, start_dir in self._workspace_search_roots():
             try:
-                start_depth = len(start_dir.relative_to(root_path).parts)
+                start_depth = relative_depth(start_dir, root_path)
             except ValueError:
                 start_depth = 0
             try:

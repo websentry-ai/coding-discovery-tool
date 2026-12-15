@@ -27,6 +27,7 @@ from ...windows_extraction_helpers import (
     get_windows_system_directories,
     is_running_as_admin,
 )
+from ...path_depth import relative_depth
 
 logger = logging.getLogger(__name__)
 
@@ -208,7 +209,7 @@ class WindowsClaudeSettingsExtractor(BaseClaudeSettingsExtractor):
                     
                     # Check depth for this item
                     try:
-                        depth = len(item.relative_to(root_path).parts)
+                        depth = relative_depth(item, root_path)
                         if depth > MAX_SEARCH_DEPTH:
                             continue
                     except ValueError:

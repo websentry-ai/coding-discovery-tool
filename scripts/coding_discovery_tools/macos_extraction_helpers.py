@@ -18,6 +18,7 @@ from .mcp_extraction_helpers import is_home_dotdir_descendant
 from .project_dir_index import (
     dispatch_matches, dispatch_file_matches, marker_glob_pattern,
 )
+from .path_depth import relative_depth
 
 logger = logging.getLogger(__name__)
 
@@ -521,7 +522,7 @@ def should_process_directory(directory: Path, root_path: Path) -> bool:
         return False
 
     try:
-        depth = len(directory.relative_to(root_path).parts)
+        depth = relative_depth(directory, root_path)
         return depth <= MAX_SEARCH_DEPTH
     except ValueError:
         return False
@@ -542,7 +543,7 @@ def should_process_file(file_path: Path, root_path: Path) -> bool:
         return False
 
     try:
-        depth = len(file_path.relative_to(root_path).parts)
+        depth = relative_depth(file_path, root_path)
         return depth <= MAX_SEARCH_DEPTH
     except ValueError:
         return False

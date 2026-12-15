@@ -32,6 +32,7 @@ from ...claude_code_skills_helpers import (
     add_skill_to_project,
     is_user_level_claude_subdir,
 )
+from ...path_depth import relative_depth
 
 logger = logging.getLogger(__name__)
 
@@ -101,7 +102,7 @@ class MacOSRooSkillsExtractor(BaseRooSkillsExtractor):
                         continue
 
                     try:
-                        depth = len(item.relative_to(root_path).parts)
+                        depth = relative_depth(item, root_path)
                         if depth > MAX_SEARCH_DEPTH:
                             continue
                     except ValueError:

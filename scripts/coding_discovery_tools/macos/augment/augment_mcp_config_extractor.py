@@ -27,6 +27,7 @@ from ...mcp_extraction_helpers import (
 )
 from .augment import _resolve_augment_dir
 from ...constants import scan_dir_entries
+from ...path_depth import relative_depth
 
 logger = logging.getLogger(__name__)
 
@@ -131,7 +132,7 @@ class MacOSAugmentMCPConfigExtractor(BaseMCPConfigExtractor):
         projects: List[Dict] = []
         for root_path, start_dir in self._workspace_search_roots():
             try:
-                start_depth = len(start_dir.relative_to(root_path).parts)
+                start_depth = relative_depth(start_dir, root_path)
             except ValueError:
                 start_depth = 0
             try:

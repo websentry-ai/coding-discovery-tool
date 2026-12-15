@@ -32,6 +32,7 @@ from .vscode_extension_helpers import (
     extensions_dir_for_editor,
     find_extension_in_editor,
 )
+from .path_depth import relative_depth
 
 logger = logging.getLogger(__name__)
 
@@ -2591,7 +2592,7 @@ def walk_for_claude_project_mcp_configs(
                         )
                     elif de.is_file() and entry.name in MCP_CLAUDE_PROJECT_FILENAMES:
                         try:
-                            depth = len(entry.relative_to(root_path).parts)
+                            depth = relative_depth(entry, root_path)
                             if depth > MAX_SEARCH_DEPTH:
                                 continue
                         except ValueError:

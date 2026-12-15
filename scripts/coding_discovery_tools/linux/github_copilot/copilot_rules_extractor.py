@@ -15,6 +15,7 @@ from ...linux_extraction_helpers import (
     should_skip_system_path,
 )
 from ...rule_read_helpers import read_rule_file_contained
+from ...path_depth import relative_depth
 
 logger = logging.getLogger(__name__)
 
@@ -149,7 +150,7 @@ class LinuxGitHubCopilotRulesExtractor(BaseGitHubCopilotRulesExtractor):
                         continue
 
                     try:
-                        depth = len(item.relative_to(root_path).parts)
+                        depth = relative_depth(item, root_path)
                         if depth > MAX_SEARCH_DEPTH:
                             continue
                     except ValueError:

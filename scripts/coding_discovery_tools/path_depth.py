@@ -8,9 +8,9 @@ same number by comparing the two paths as strings.
 
 It matches ``relative_to`` exactly: it raises ValueError in the same cases, and
 on Windows it compares case-insensitively and accepts either slash. Inputs it
-cannot settle as strings (a ``.`` root, a bare drive such as ``C:``, a POSIX
-``//`` anchor) go through
-``relative_to`` itself.
+cannot settle with a prefix check (a relative root, a Windows root with no
+drive letter such as a UNC share, a POSIX ``//`` anchor) go through
+``relative_to`` itself, so they keep its exact behaviour, only not its cost.
 
 Stdlib only: this module runs on customer machines.
 """
@@ -41,21 +41,24 @@ def relative_depth(item: PathLike, root: PathLike, *, windows: bool = _IS_WINDOW
         # slash; Windows paths are already backslashed by _normalized.
         sep = "\\"
         s, r = s.lower(), r.lower()
+        # Fast path only for a drive root ("c:\\...") and an item with no
+        # other colon. Colons elsewhere (an extended "\\\\?\\" prefix, or a
+        # name pathlib would re-read as a drive) and roots with no drive
+        # letter (UNC shares, "\\", "c:") follow pathlib's anchor rules.
+        fast = (
+            len(r) >= 3 and r[1] == ":" and r[2] == sep
+            and r.find(":", 2) == -1 and s.find(":", 2) == -1
+        )
     else:
+        # Fast path only for an absolute root. POSIX keeps a leading "//" as
+        # its own anchor, and relative roots are rare.
         sep = "/"
+        fast = r[:1] == sep and r[1:2] != sep and s[:2] != "//"
+    if not fast:
+        return len(flavour(item).relative_to(root).parts)
 
     if s == r:
         return 0
-    if (
-        r == "."
-        or (windows and r.endswith(":"))
-        or (not windows and (s.startswith("//") or r.startswith("//")))
-    ):
-        # Relative-to-cwd roots, drive-relative roots and POSIX's separate
-        # "//" anchor have rules that a prefix check does not capture; these
-        # are rare, so use the real thing.
-        return len(flavour(item).relative_to(root).parts)
-
     prefix = r if r.endswith(sep) else r + sep
     if not s.startswith(prefix):
         raise ValueError(f"{os.fspath(item)!r} is not in the subpath of {os.fspath(root)!r}")

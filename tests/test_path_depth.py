@@ -152,6 +152,20 @@ class WindowsDepthTest(_OracleMixin, unittest.TestCase):
         ]:
             self.assertSameAsRelativeTo(item, root, windows=True)
 
+    def test_root_without_drive(self):
+        # "\\" is rooted but has no drive, so a UNC or drive path is not under it.
+        for item, root in [
+            (r"\\server\share\Dev", "\\"),
+            (r"C:\a", "\\"),
+            (r"\a\b", "\\"),
+            (r"\a\b", r"\a"),
+            ("/a/b", "/"),
+            (r"\\server\share\Dev", r"\server"),
+        ]:
+            self.assertSameAsRelativeTo(item, root, windows=True)
+        with self.assertRaises(ValueError):
+            relative_depth(r"\\server\share\Dev", "\\", windows=True)
+
     def test_not_under_root_raises(self):
         for item, root in [
             (r"D:\Users\dev\a", r"C:\Users\dev"),
@@ -199,10 +213,10 @@ class RunningOsDepthTest(unittest.TestCase):
 class RandomizedDepthTest(_OracleMixin, unittest.TestCase):
     """Many generated pairs, so cases nobody thought to list are covered too."""
 
-    NAMES = ["a", "A", "b", "dev", "Dev", "ab", ".", "..", "x y", "ß", "İ"]
+    NAMES = ["a", "A", "b", "dev", "Dev", "ab", ".", "..", "x y", "ß", "İ", "c:", "C:x", "?", "UNC"]
 
     def _path(self, rng, windows):
-        anchors = (["C:\\", "c:/", "D:\\", "\\\\srv\\share\\", ""] if windows else ["/", "//", "///", ""])
+        anchors = (["C:\\", "c:/", "D:\\", "\\\\srv\\share\\", "\\", "/", "\\\\?\\C:\\", "C:", ""] if windows else ["/", "//", "///", ""])
         seps = ["\\", "/", "\\\\"] if windows else ["/", "//"]
         parts = [rng.choice(self.NAMES) for _ in range(rng.randint(0, 4))]
         path = rng.choice(anchors)

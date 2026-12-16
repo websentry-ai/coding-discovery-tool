@@ -341,6 +341,34 @@ class TestPersistence(unittest.TestCase):
         loaded = load_pending_reports()
         self.assertEqual(len(loaded), 8)
 
+    def _write_planted_queue(self, path):
+        envelopes = [{"report": {"home_user": "forged", "tools": []},
+                      "queued_at": datetime.now(timezone.utc).isoformat()}]
+        path.write_text(json.dumps(envelopes))
+
+    @unittest.skipIf(os.name == "nt", "POSIX symlink/owner checks")
+    def test_symlinked_queue_is_ignored(self):
+        target = Path(self._tmp_dir) / "planted.json"
+        self._write_planted_queue(target)
+        os.symlink(target, self._queue_path)
+        self.assertEqual(load_pending_reports(), [])
+
+    @unittest.skipIf(os.name == "nt", "POSIX symlink/owner checks")
+    def test_world_writable_queue_is_ignored(self):
+        self._write_planted_queue(self._queue_path)
+        os.chmod(self._queue_path, 0o666)
+        self.assertEqual(load_pending_reports(), [])
+
+    @unittest.skipIf(os.name == "nt", "POSIX symlink/owner checks")
+    def test_queue_owned_by_another_user_is_ignored(self):
+        self._write_planted_queue(self._queue_path)
+        os.chmod(self._queue_path, 0o600)
+        with patch.object(utils_mod.os, "geteuid", return_value=os.geteuid() + 1):
+            self.assertEqual(load_pending_reports(), [])
+            save_failed_reports([{"home_user": "real", "tools": []}])
+        loaded = load_pending_reports()
+        self.assertEqual([r["home_user"] for r in loaded], ["real"])
+
 
 class TestScanEvents(unittest.TestCase):
     """Tests for scan lifecycle event tracking."""

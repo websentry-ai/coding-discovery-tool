@@ -6,6 +6,7 @@ unittest, not pytest: CI runs ``python -m unittest discover -s tests -t .``.
 
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -52,6 +53,36 @@ class TestWindowsClineRulesContainedReads(unittest.TestCase):
         os.symlink(self.other / "Rules" / "secret.md", clinerules / "secret.md")
         self.assertIsNone(self.extractor._extract_single_rule_file_with_root(clinerules / "secret.md"))
 
+
+
+@unittest.skipUnless(os.name == "nt", "NTFS junctions exist only on Windows")
+class TestWindowsClineRulesJunctions(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp(prefix="cline-home-"))
+        self.other = Path(tempfile.mkdtemp(prefix="cline-other-"))
+        (self.other / "Rules").mkdir()
+        (self.other / "Rules" / "secret.md").write_text("OTHER-USER-SECRET", encoding="utf-8")
+        self.extractor = WindowsClineRulesExtractor()
+
+    def tearDown(self):
+        shutil.rmtree(self.home, ignore_errors=True)
+        shutil.rmtree(self.other, ignore_errors=True)
+
+    def _junction(self, link: Path, target: Path) -> None:
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)
+
+    def test_global_rules_dir_junctioned_outside_home_is_refused(self):
+        cline = self.home / "Documents" / "Cline"
+        cline.parent.mkdir(parents=True)
+        self._junction(cline, self.other)
+        info = self.extractor._extract_single_rule_file_with_root(cline / "Rules" / "secret.md", self.home)
+        self.assertIsNone(info)
+
+    def test_clinerules_dir_junctioned_outside_project_is_refused(self):
+        proj = self.home / "proj"
+        proj.mkdir()
+        self._junction(proj / ".clinerules", self.other / "Rules")
+        self.assertIsNone(self.extractor._extract_single_rule_file_with_root(proj / ".clinerules" / "secret.md"))
 
 if __name__ == "__main__":
     unittest.main()

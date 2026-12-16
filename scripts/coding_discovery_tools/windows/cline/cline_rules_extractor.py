@@ -127,6 +127,7 @@ class WindowsClineRulesExtractor(BaseClineRulesExtractor):
             if user_home is not None:
                 contained = read_rule_file_contained(rule_file, user_home, allow_symlink=True)
             else:
+                # The SYSTEM drive walk already reads every user's projects, so a junctioned project root exposes nothing new.
                 contained = read_rule_file_contained(rule_file, project_root, allow_symlink=False)
             if contained is None:
                 return None

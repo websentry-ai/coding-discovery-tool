@@ -360,6 +360,14 @@ class TestPersistence(unittest.TestCase):
         self.assertEqual(load_pending_reports(), [])
 
     @unittest.skipIf(os.name == "nt", "POSIX symlink/owner checks")
+    def test_hard_linked_queue_is_ignored(self):
+        target = Path(self._tmp_dir) / "planted.json"
+        self._write_planted_queue(target)
+        os.chmod(target, 0o600)
+        os.link(target, self._queue_path)
+        self.assertEqual(load_pending_reports(), [])
+
+    @unittest.skipIf(os.name == "nt", "POSIX symlink/owner checks")
     def test_queue_owned_by_another_user_is_ignored(self):
         self._write_planted_queue(self._queue_path)
         os.chmod(self._queue_path, 0o600)

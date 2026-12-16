@@ -2088,8 +2088,9 @@ def _read_queue_file(path: Path) -> str:
         st = os.fstat(f.fileno())
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"Queue file is not a regular file: {path}")
-        if hasattr(os, "geteuid") and (st.st_uid != os.geteuid() or st.st_mode & 0o022):
-            raise ValueError(f"Queue file has untrusted owner or mode: {path}")
+        # st_nlink: a hard link to another root-owned file passes the owner check (macOS has no protected_hardlinks).
+        if hasattr(os, "geteuid") and (st.st_uid != os.geteuid() or st.st_mode & 0o022 or st.st_nlink != 1):
+            raise ValueError(f"Queue file has untrusted owner, mode or link count: {path}")
         return f.read().decode("utf-8")
 
 

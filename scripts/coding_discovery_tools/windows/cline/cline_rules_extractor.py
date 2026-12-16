@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import List, Dict
 
 from ...coding_tool_base import BaseClineRulesExtractor
+from ...rule_read_helpers import read_rule_file_contained
 from ...windows_extraction_helpers import (
     add_rule_to_project,
     build_project_list,
@@ -99,7 +100,7 @@ class WindowsClineRulesExtractor(BaseClineRulesExtractor):
                 for rule_file in global_rules_path.glob("*.md"):
                     if rule_file.is_file():
                         # Use custom find_project_root function for Cline
-                        rule_info = self._extract_single_rule_file_with_root(rule_file)
+                        rule_info = self._extract_single_rule_file_with_root(rule_file, user_home)
                         if rule_info:
                             project_root = rule_info.get('project_root')
                             if project_root:
@@ -107,13 +108,14 @@ class WindowsClineRulesExtractor(BaseClineRulesExtractor):
             except Exception as e:
                 logger.debug(f"Error extracting global Cline rules: {e}")
 
-    def _extract_single_rule_file_with_root(self, rule_file: Path) -> Dict:
+    def _extract_single_rule_file_with_root(self, rule_file: Path, user_home: Path = None) -> Dict:
         """
         Extract a single rule file with metadata using Cline-specific project root finder.
         
         Args:
             rule_file: Path to the rule file
-            
+            user_home: Containment root for global rules; project rules use their project root
+
         Returns:
             Dict with file info or None if extraction fails
         """
@@ -121,18 +123,22 @@ class WindowsClineRulesExtractor(BaseClineRulesExtractor):
             if not rule_file.exists() or not rule_file.is_file():
                 return None
 
-            from ...windows_extraction_helpers import get_file_metadata, read_file_content
-            file_metadata = get_file_metadata(rule_file)
             project_root = find_cline_project_root(rule_file)
-            content, truncated = read_file_content(rule_file, file_metadata['size'])
+            if user_home is not None:
+                contained = read_rule_file_contained(rule_file, user_home, allow_symlink=True)
+            else:
+                contained = read_rule_file_contained(rule_file, project_root, allow_symlink=False)
+            if contained is None:
+                return None
+            content, truncated, size, last_modified = contained
 
             return {
                 "file_path": str(rule_file),
                 "file_name": rule_file.name,
                 "project_root": str(project_root) if project_root else None,
                 "content": content,
-                "size": file_metadata['size'],
-                "last_modified": file_metadata['last_modified'],
+                "size": size,
+                "last_modified": last_modified,
                 "truncated": truncated
             }
 

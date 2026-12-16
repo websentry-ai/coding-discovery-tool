@@ -53,6 +53,13 @@ class TestWindowsClineRulesContainedReads(unittest.TestCase):
         os.symlink(self.other / "Rules" / "secret.md", clinerules / "secret.md")
         self.assertIsNone(self.extractor._extract_single_rule_file_with_root(clinerules / "secret.md"))
 
+    def test_project_dir_redirected_to_another_project_is_refused(self):
+        (self.other / "theirs" / ".clinerules").mkdir(parents=True)
+        (self.other / "theirs" / ".clinerules" / "secret.md").write_text("OTHER-USER-SECRET", encoding="utf-8")
+        os.symlink(self.other / "theirs", self.home / "proj")
+        rule = self.home / "proj" / ".clinerules" / "secret.md"
+        self.assertIsNone(self.extractor._extract_single_rule_file_with_root(rule))
+
 
 
 @unittest.skipUnless(os.name == "nt", "NTFS junctions exist only on Windows")
@@ -83,6 +90,13 @@ class TestWindowsClineRulesJunctions(unittest.TestCase):
         proj.mkdir()
         self._junction(proj / ".clinerules", self.other / "Rules")
         self.assertIsNone(self.extractor._extract_single_rule_file_with_root(proj / ".clinerules" / "secret.md"))
+
+    def test_project_dir_junctioned_to_another_project_is_refused(self):
+        (self.other / "theirs" / ".clinerules").mkdir(parents=True)
+        (self.other / "theirs" / ".clinerules" / "secret.md").write_text("OTHER-USER-SECRET", encoding="utf-8")
+        self._junction(self.home / "proj", self.other / "theirs")
+        rule = self.home / "proj" / ".clinerules" / "secret.md"
+        self.assertIsNone(self.extractor._extract_single_rule_file_with_root(rule))
 
 if __name__ == "__main__":
     unittest.main()

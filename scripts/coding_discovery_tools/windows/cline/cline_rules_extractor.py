@@ -6,7 +6,6 @@ on the user's machine, grouping them by project root.
 """
 
 import logging
-import os
 from pathlib import Path
 from typing import List, Dict
 
@@ -128,11 +127,8 @@ class WindowsClineRulesExtractor(BaseClineRulesExtractor):
             if user_home is not None:
                 contained = read_rule_file_contained(rule_file, user_home, allow_symlink=True)
             else:
-                # The helper trusts its root as given, so a project reached through a junction or symlink is refused here.
-                root = str(project_root)
-                if os.path.normcase(os.path.realpath(root)) != os.path.normcase(os.path.abspath(root)):
-                    return None
-                contained = read_rule_file_contained(rule_file, project_root, allow_symlink=False)
+                # within= checks the opened handle against the walked path, so a project dir swapped for a junction is refused.
+                contained = read_rule_file_contained(rule_file, project_root, allow_symlink=False, within=project_root)
             if contained is None:
                 return None
             content, truncated, size, last_modified = contained

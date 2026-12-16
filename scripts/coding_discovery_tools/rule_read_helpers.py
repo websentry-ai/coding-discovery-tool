@@ -445,7 +445,7 @@ def sha256_file_contained(rule_file: Path, containment_root, *, allow_symlink: b
 
 def read_rule_file_contained(
     rule_file: Path, containment_root, *, allow_symlink: bool = False,
-    check_owner: bool = True, max_size: int = MAX_CONFIG_FILE_SIZE
+    check_owner: bool = True, max_size: int = MAX_CONFIG_FILE_SIZE, within=None
 ) -> Optional[Tuple[str, bool, int, str]]:
     """Read a rule file's text through the safe boundary, or None if refused.
 
@@ -454,7 +454,8 @@ def read_rule_file_contained(
     component from the root with ``O_NOFOLLOW`` and refuses a multiply-linked file;
     ``allow_symlink=True`` (the user's own global rules) follows the link so a dotfile
     manager works, then contains the resolved descriptor to the home. The file must be
-    a regular file, and the root's owner unless ``check_owner=False``. Never raises.
+    a regular file, and the root's owner unless ``check_owner=False``. ``within`` also
+    requires the opened file to sit under that path as written, never re-resolved. Never raises.
     """
     fd = None
     try:
@@ -462,6 +463,12 @@ def read_rule_file_contained(
         if opened is None:
             return None
         fd, st = opened
+        if within is not None:
+            real = _fd_real_path(fd)
+            base = os.path.normcase(os.path.abspath(str(within))).rstrip(os.sep) + os.sep
+            if real is None or not os.path.normcase(os.path.normpath(real)).startswith(base):
+                logger.info(f"Refusing rule file {rule_file}: opened outside {within}")
+                return None
         size = st.st_size
         truncated = size > max_size
         last_modified = datetime.utcfromtimestamp(st.st_mtime).isoformat() + "Z"

@@ -78,6 +78,13 @@ class TestWindowsClineRulesJunctions(unittest.TestCase):
     def _junction(self, link: Path, target: Path) -> None:
         subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)
 
+    def test_plain_project_rule_is_read(self):
+        home = self.home.resolve()
+        (home / "proj" / ".clinerules").mkdir(parents=True)
+        (home / "proj" / ".clinerules" / "mine.md").write_text("my rule", encoding="utf-8")
+        info = self.extractor._extract_single_rule_file_with_root(home / "proj" / ".clinerules" / "mine.md")
+        self.assertEqual(info["content"], "my rule")
+
     def test_global_rules_dir_junctioned_outside_home_is_refused(self):
         cline = self.home / "Documents" / "Cline"
         cline.parent.mkdir(parents=True)

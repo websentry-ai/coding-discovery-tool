@@ -4421,7 +4421,7 @@ def main():
     _metrics_sent = [False]
     completed_outcome: Dict = {}
     # The real-human-or-None audit identity, captured once below via
-    # resolve_system_user(). Initialized here so the failure closures can pass it
+    # get_audit_user(). Initialized here so the failure closures can pass it
     # safely even if they fire before capture (in which case it is still None).
     system_user = None
     system_user_kind = None
@@ -4784,8 +4784,8 @@ def main():
         # attribution. This must be a real human OR None — never root /
         # _service / SYSTEM / a Windows machine account / "unknown" — so the
         # backend never attributes an empty machine to a service identity. The
-        # data-report path (generate_single_tool_report) omits system_user
-        # when this is None.
+        # data-report path (generate_single_tool_report) falls back to
+        # home_user when this is None.
         with time_step("get_system_user", "detect"):
             system_user, system_user_kind = resolve_system_user()
         if system_user is None:

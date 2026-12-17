@@ -1516,7 +1516,6 @@ def send_scan_event(
         response: Optional dict, as send_report_to_backend describes it.
         reason: Optional text saying why a "skipped" run did not scan.
         capabilities: Optional agent capabilities, e.g. ["memory_fix"]; sent only when non-empty.
-        system_user_kind: "console" when system_user is the logged-in console user; sent only then.
 
     Returns:
         Tuple of (success, retryable): success=True if sent, retryable=True if caller should queue

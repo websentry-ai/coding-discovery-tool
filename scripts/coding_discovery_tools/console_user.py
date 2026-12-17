@@ -1,5 +1,6 @@
 import logging
 import platform
+import time
 from typing import Optional, Tuple
 
 from .constants import COMMAND_TIMEOUT
@@ -19,6 +20,7 @@ _WINDOWS_CONSOLE_USER_CMD = [
     "(Get-CimInstance Win32_ComputerSystem).UserName",
 ]
 _LOGINCTL_SESSIONS = ["loginctl", "list-sessions", "--no-legend"]
+_LINUX_LOOKUP_BUDGET_SECONDS = 10
 _GRAPHICAL_OR_TTY = frozenset({"x11", "wayland", "mir", "tty"})
 
 
@@ -31,25 +33,32 @@ def _macos_console_user() -> Optional[str]:
     return None if name == "loginwindow" else name
 
 
-def _session_property(session_id: str, key: str) -> Optional[str]:
-    return run_command(
-        ["loginctl", "show-session", session_id, "-p", key, "--value"], COMMAND_TIMEOUT
-    )
-
-
 def _linux_console_user() -> Optional[str]:
     if in_container():
         return None
-    listing = run_command(_LOGINCTL_SESSIONS, COMMAND_TIMEOUT)
-    for line in (listing or "").splitlines():
+    start = time.monotonic()
+
+    def remaining() -> float:
+        return _LINUX_LOOKUP_BUDGET_SECONDS - (time.monotonic() - start)
+
+    def run(command: list) -> Optional[str]:
+        left = remaining()
+        return run_command(command, min(COMMAND_TIMEOUT, left)) if left > 0 else None
+
+    def session_property(session_id: str, key: str) -> Optional[str]:
+        return run(["loginctl", "show-session", session_id, "-p", key, "--value"])
+
+    for line in (run(_LOGINCTL_SESSIONS) or "").splitlines():
+        if remaining() <= 0:
+            return None
         parts = line.split()
         if len(parts) < 3:
             continue
         session_id, name = parts[0], _real_user_or_none(parts[2])
         if name and (
-            _session_property(session_id, "Active") == "yes"
-            and _session_property(session_id, "Remote") == "no"
-            and _session_property(session_id, "Type") in _GRAPHICAL_OR_TTY
+            session_property(session_id, "Active") == "yes"
+            and session_property(session_id, "Remote") == "no"
+            and session_property(session_id, "Type") in _GRAPHICAL_OR_TTY
         ):
             return name
     return None

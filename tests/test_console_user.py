@@ -4,6 +4,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import Mock, patch
@@ -137,6 +138,28 @@ class TestResolveSystemUser(unittest.TestCase):
             "show-session 5 -p Type": "x11",
         }
         self.assertEqual((None, None), _resolve("Linux", None, True, outputs))
+
+    def test_linux_lookup_stops_when_loginctl_is_slow(self):
+        clock = [0.0]
+        commands = []
+        sessions = "".join(f"s{i} {1000 + i} user{i} seat0 -\n" for i in range(5))
+
+        def slow_run(command, timeout=None):
+            commands.append(command)
+            clock[0] += 6.0
+            if "list-sessions" in command:
+                return sessions
+            return {"Active": "yes", "Remote": "no", "Type": "x11"}[command[4]]
+
+        with patch.object(cu.platform, "system", return_value="Linux"), \
+             patch.object(cu, "get_audit_user", return_value=None), \
+             patch.object(cu, "_running_as_root", return_value=True), \
+             patch.object(cu, "in_container", return_value=False), \
+             patch.object(cu, "run_command", side_effect=slow_run), \
+             patch.object(time, "monotonic", side_effect=lambda: clock[0]):
+            result = cu.resolve_system_user()
+        self.assertEqual((None, None), result)
+        self.assertLessEqual(len(commands), 3)
 
     def test_linux_without_loginctl_has_no_user(self):
         self.assertEqual((None, None), _resolve("Linux", None, True, {}))

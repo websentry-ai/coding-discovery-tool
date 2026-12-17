@@ -1,4 +1,5 @@
 import json
+import ntpath
 import os
 import shutil
 import sys
@@ -67,6 +68,7 @@ def _resolve(system, runner, elevated, outputs):
          patch.object(cu, "get_audit_user", return_value=runner), \
          patch.object(cu, "_running_as_root", return_value=elevated), \
          patch.object(cu, "in_container", return_value=False), \
+         patch.object(shutil, "which", return_value="/usr/bin/loginctl"), \
          patch.object(cu, "run_command", side_effect=fake_run):
         return cu.resolve_system_user()
 
@@ -155,6 +157,7 @@ class TestResolveSystemUser(unittest.TestCase):
              patch.object(cu, "get_audit_user", return_value=None), \
              patch.object(cu, "_running_as_root", return_value=True), \
              patch.object(cu, "in_container", return_value=False), \
+             patch.object(shutil, "which", return_value="/usr/bin/loginctl"), \
              patch.object(cu, "run_command", side_effect=slow_run), \
              patch.object(time, "monotonic", side_effect=lambda: clock[0]):
             result = cu.resolve_system_user()
@@ -171,6 +174,34 @@ class TestResolveSystemUser(unittest.TestCase):
                 result = cu.resolve_system_user(deadline=time.monotonic() - 1)
             self.assertEqual((None, None), result)
             run.assert_not_called()
+
+    def test_every_lookup_runs_an_absolute_binary(self):
+        def fake_run(command, timeout=None):
+            if "list-sessions" in command:
+                return "c1 1000 alice seat0 -"
+            return {"Active": "yes", "Remote": "no", "Type": "x11"}.get(command[4] if len(command) > 4 else "", "alice")
+
+        for system, isabs in (("Darwin", os.path.isabs), ("Windows", ntpath.isabs), ("Linux", os.path.isabs)):
+            with patch.object(cu.platform, "system", return_value=system), \
+                 patch.object(cu, "get_audit_user", return_value=None), \
+                 patch.object(cu, "_running_as_root", return_value=True), \
+                 patch.object(cu, "in_container", return_value=False), \
+                 patch.object(shutil, "which", return_value="/usr/bin/loginctl"), \
+                 patch.object(cu, "run_command", side_effect=fake_run) as run:
+                self.assertEqual(("alice", "console"), cu.resolve_system_user())
+            self.assertTrue(run.call_args_list)
+            for call in run.call_args_list:
+                self.assertTrue(isabs(call.args[0][0]), (system, call.args[0]))
+
+        with patch.object(cu.platform, "system", return_value="Linux"), \
+             patch.object(cu, "get_audit_user", return_value=None), \
+             patch.object(cu, "_running_as_root", return_value=True), \
+             patch.object(cu, "in_container", return_value=False), \
+             patch.object(shutil, "which", return_value=None) as which, \
+             patch.object(cu, "run_command", return_value="alice") as run:
+            self.assertEqual((None, None), cu.resolve_system_user())
+        run.assert_not_called()
+        self.assertEqual("/usr/bin:/bin", which.call_args.kwargs["path"])
 
     def test_linux_without_loginctl_has_no_user(self):
         self.assertEqual((None, None), _resolve("Linux", None, True, {}))

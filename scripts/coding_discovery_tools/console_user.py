@@ -1,5 +1,8 @@
 import logging
+import ntpath
+import os
 import platform
+import shutil
 import time
 from typing import Optional, Tuple
 
@@ -7,6 +10,7 @@ from .constants import COMMAND_TIMEOUT
 from .utils import (
     _real_user_or_none,
     _running_as_root,
+    _windows_system_dir,
     get_audit_user,
     in_container,
     run_command,
@@ -15,11 +19,12 @@ from .utils import (
 logger = logging.getLogger(__name__)
 
 CONSOLE_KIND = "console"
-_WINDOWS_CONSOLE_USER_CMD = [
-    "powershell", "-NoProfile", "-NonInteractive", "-Command",
+_WINDOWS_CONSOLE_USER_ARGS = [
+    "-NoProfile", "-NonInteractive", "-Command",
     "(Get-CimInstance Win32_ComputerSystem).UserName",
 ]
-_LOGINCTL_SESSIONS = ["loginctl", "list-sessions", "--no-legend"]
+_MACOS_STAT = "/usr/bin/stat"
+_LINUX_TRUSTED_PATH = "/usr/bin:/bin"
 _LINUX_LOOKUP_BUDGET_SECONDS = 10
 _GRAPHICAL_OR_TTY = frozenset({"x11", "wayland", "mir", "tty"})
 
@@ -32,25 +37,30 @@ def _run_until(command: list, end: Optional[float]) -> Optional[str]:
 
 
 def _windows_console_user(deadline: Optional[float] = None) -> Optional[str]:
-    return _run_until(_WINDOWS_CONSOLE_USER_CMD, deadline)
+    system_dir = _windows_system_dir() or ntpath.join(
+        os.environ.get("SystemRoot", "C:\\Windows"), "System32"
+    )
+    powershell = ntpath.join(system_dir, "WindowsPowerShell", "v1.0", "powershell.exe")
+    return _run_until([powershell, *_WINDOWS_CONSOLE_USER_ARGS], deadline)
 
 
 def _macos_console_user(deadline: Optional[float] = None) -> Optional[str]:
-    name = _run_until(["stat", "-f", "%Su", "/dev/console"], deadline)
+    name = _run_until([_MACOS_STAT, "-f", "%Su", "/dev/console"], deadline)
     return None if name == "loginwindow" else name
 
 
 def _linux_console_user(deadline: Optional[float] = None) -> Optional[str]:
-    if in_container():
+    loginctl = None if in_container() else shutil.which("loginctl", path=_LINUX_TRUSTED_PATH)
+    if not loginctl:
         return None
     end = time.monotonic() + _LINUX_LOOKUP_BUDGET_SECONDS
     if deadline is not None:
         end = min(end, deadline)
 
     def session_property(session_id: str, key: str) -> Optional[str]:
-        return _run_until(["loginctl", "show-session", session_id, "-p", key, "--value"], end)
+        return _run_until([loginctl, "show-session", session_id, "-p", key, "--value"], end)
 
-    for line in (_run_until(_LOGINCTL_SESSIONS, end) or "").splitlines():
+    for line in (_run_until([loginctl, "list-sessions", "--no-legend"], end) or "").splitlines():
         if end - time.monotonic() <= 0:
             return None
         parts = line.split()

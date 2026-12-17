@@ -45,8 +45,8 @@ def _linux_console_user() -> Optional[str]:
         parts = line.split()
         if len(parts) < 3:
             continue
-        session_id, name = parts[0], parts[2]
-        if (
+        session_id, name = parts[0], _real_user_or_none(parts[2])
+        if name and (
             _session_property(session_id, "Active") == "yes"
             and _session_property(session_id, "Remote") == "no"
             and _session_property(session_id, "Type") in _GRAPHICAL_OR_TTY

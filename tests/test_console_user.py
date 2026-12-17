@@ -114,6 +114,18 @@ class TestResolveSystemUser(unittest.TestCase):
         }
         self.assertEqual(("alice", "console"), _resolve("Linux", None, True, outputs))
 
+    def test_linux_skips_non_human_session_for_a_later_human_one(self):
+        outputs = {
+            "list-sessions": "1 0 root seat0 tty1\nc2 1000 alice seat0 -\n",
+            "show-session 1 -p Active": "yes",
+            "show-session 1 -p Remote": "no",
+            "show-session 1 -p Type": "tty",
+            "show-session c2 -p Active": "yes",
+            "show-session c2 -p Remote": "no",
+            "show-session c2 -p Type": "x11",
+        }
+        self.assertEqual(("alice", "console"), _resolve("Linux", None, True, outputs))
+
     def test_linux_skips_remote_and_inactive_sessions(self):
         outputs = {
             "list-sessions": "4 1001 bob - pts/0\n5 1002 carol seat0 -\n",

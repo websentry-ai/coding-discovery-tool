@@ -4421,7 +4421,7 @@ def main():
     _metrics_sent = [False]
     completed_outcome: Dict = {}
     # The real-human-or-None audit identity, captured once below via
-    # get_audit_user(). Initialized here so the failure closures can pass it
+    # resolve_system_user(). Initialized here so the failure closures can pass it
     # safely even if they fire before capture (in which case it is still None).
     system_user = None
     system_user_kind = None

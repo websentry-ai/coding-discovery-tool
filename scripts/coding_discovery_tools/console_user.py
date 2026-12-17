@@ -1,6 +1,5 @@
 import logging
 import ntpath
-import os
 import platform
 import shutil
 import time
@@ -37,9 +36,9 @@ def _run_until(command: list, end: Optional[float]) -> Optional[str]:
 
 
 def _windows_console_user(deadline: Optional[float] = None) -> Optional[str]:
-    system_dir = _windows_system_dir() or ntpath.join(
-        os.environ.get("SystemRoot", "C:\\Windows"), "System32"
-    )
+    system_dir = _windows_system_dir()
+    if not system_dir:
+        return None
     powershell = ntpath.join(system_dir, "WindowsPowerShell", "v1.0", "powershell.exe")
     return _run_until([powershell, *_WINDOWS_CONSOLE_USER_ARGS], deadline)
 

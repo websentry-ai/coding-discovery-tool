@@ -68,12 +68,19 @@ def _resolve(system, runner, elevated, outputs):
          patch.object(cu, "get_audit_user", return_value=runner), \
          patch.object(cu, "_running_as_root", return_value=elevated), \
          patch.object(cu, "in_container", return_value=False), \
+         patch.object(cu, "_windows_system_dir", return_value="C:\\Windows\\System32"), \
          patch.object(shutil, "which", return_value="/usr/bin/loginctl"), \
          patch.object(cu, "run_command", side_effect=fake_run):
         return cu.resolve_system_user()
 
 
 class TestResolveSystemUser(unittest.TestCase):
+    def test_windows_without_system_dir_runs_nothing(self):
+        with patch.object(cu, "_windows_system_dir", return_value=None), \
+             patch.object(cu, "run_command") as run:
+            self.assertIsNone(cu._windows_console_user())
+        run.assert_not_called()
+
     def test_root_runner_gets_macos_console_user(self):
         self.assertEqual(("alice", "console"), _resolve("Darwin", None, True, {"/dev/console": "alice"}))
 
@@ -186,6 +193,7 @@ class TestResolveSystemUser(unittest.TestCase):
                  patch.object(cu, "get_audit_user", return_value=None), \
                  patch.object(cu, "_running_as_root", return_value=True), \
                  patch.object(cu, "in_container", return_value=False), \
+                 patch.object(cu, "_windows_system_dir", return_value="C:\\Windows\\System32"), \
                  patch.object(shutil, "which", return_value="/usr/bin/loginctl"), \
                  patch.object(cu, "run_command", side_effect=fake_run) as run:
                 self.assertEqual(("alice", "console"), cu.resolve_system_user())

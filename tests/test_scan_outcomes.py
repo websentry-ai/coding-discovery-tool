@@ -175,7 +175,7 @@ class TestScanHeartbeats(unittest.TestCase):
             patch.object(adm, "save_failed_reports", Mock()),
             patch.object(adm, "get_all_users_linux", return_value=["alice"]),
             patch.object(adm, "home_is_readable", return_value=True),
-            patch.object(adm, "get_audit_user", return_value="alice"),
+            patch.object(adm, "resolve_system_user", return_value=("alice", None)),
             patch.object(adm, "report_to_sentry", Mock()),
             patch.object(utils_mod, "_SENTRY_DSN", sentry_dsn),
             patch.object(sys, "argv", argv),

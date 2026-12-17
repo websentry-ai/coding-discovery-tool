@@ -179,7 +179,7 @@ class TestDetector(unittest.TestCase):
             )
             # Assert required top-level keys
             self.assertIn("home_user", report)
-            self.assertIn("system_user", report)
+            self.assertNotIn("system_user", report)
             self.assertIn("device_discovery_id", report)
             self.assertIn("tools", report)
             self.assertEqual(len(report["tools"]), 1)
@@ -1822,7 +1822,7 @@ class TestResumeSkipsReprocessingInMain(unittest.TestCase):
              patch.object(adm, "save_failed_reports", Mock()), \
              patch.object(adm, "get_all_users_linux", return_value=["alice"]), \
              patch.object(adm, "get_user_info", return_value="alice"), \
-             patch.object(adm, "get_audit_user", return_value="alice"), \
+             patch.object(adm, "resolve_system_user", return_value=("alice", None)), \
              patch.object(sys, "argv", argv):
             try:
                 adm.main()

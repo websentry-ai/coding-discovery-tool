@@ -112,7 +112,8 @@ class TestResolveSystemUser(unittest.TestCase):
         self.assertEqual((None, None), _resolve("Darwin", None, True, {"/dev/console": TimeoutError()}))
 
     def test_runner_lookup_exception_gives_none(self):
-        with patch.object(cu, "get_audit_user", side_effect=RuntimeError("x")):
+        with patch.object(cu, "get_audit_user", side_effect=RuntimeError("x")), \
+             patch.object(cu, "_running_as_root", return_value=False):
             self.assertEqual((None, None), cu.resolve_system_user())
 
     def test_linux_picks_active_local_graphical_session(self):

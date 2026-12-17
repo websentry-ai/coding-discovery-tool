@@ -4785,7 +4785,7 @@ def main():
         # _service / SYSTEM / a Windows machine account / "unknown" — so the
         # backend never attributes an empty machine to a service identity.
         with time_step("get_system_user", "detect"):
-            system_user, system_user_kind = resolve_system_user()
+            system_user, system_user_kind = resolve_system_user(deadline=send_deadline)
         if system_user is None:
             logger.debug(
                 "Audit system_user resolved to None (non-human or undetectable "

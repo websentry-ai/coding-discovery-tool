@@ -161,6 +161,17 @@ class TestResolveSystemUser(unittest.TestCase):
         self.assertEqual((None, None), result)
         self.assertLessEqual(len(commands), 3)
 
+    def test_expired_deadline_runs_no_commands(self):
+        for system in ("Darwin", "Windows", "Linux"):
+            with patch.object(cu.platform, "system", return_value=system), \
+                 patch.object(cu, "get_audit_user", return_value=None), \
+                 patch.object(cu, "_running_as_root", return_value=True), \
+                 patch.object(cu, "in_container", return_value=False), \
+                 patch.object(cu, "run_command", return_value="alice") as run:
+                result = cu.resolve_system_user(deadline=time.monotonic() - 1)
+            self.assertEqual((None, None), result)
+            run.assert_not_called()
+
     def test_linux_without_loginctl_has_no_user(self):
         self.assertEqual((None, None), _resolve("Linux", None, True, {}))
 

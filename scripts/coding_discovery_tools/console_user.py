@@ -24,32 +24,34 @@ _LINUX_LOOKUP_BUDGET_SECONDS = 10
 _GRAPHICAL_OR_TTY = frozenset({"x11", "wayland", "mir", "tty"})
 
 
-def _windows_console_user() -> Optional[str]:
-    return run_command(_WINDOWS_CONSOLE_USER_CMD, COMMAND_TIMEOUT)
+def _run_until(command: list, end: Optional[float]) -> Optional[str]:
+    if end is None:
+        return run_command(command, COMMAND_TIMEOUT)
+    left = end - time.monotonic()
+    return run_command(command, min(COMMAND_TIMEOUT, left)) if left > 0 else None
 
 
-def _macos_console_user() -> Optional[str]:
-    name = run_command(["stat", "-f", "%Su", "/dev/console"], COMMAND_TIMEOUT)
+def _windows_console_user(deadline: Optional[float] = None) -> Optional[str]:
+    return _run_until(_WINDOWS_CONSOLE_USER_CMD, deadline)
+
+
+def _macos_console_user(deadline: Optional[float] = None) -> Optional[str]:
+    name = _run_until(["stat", "-f", "%Su", "/dev/console"], deadline)
     return None if name == "loginwindow" else name
 
 
-def _linux_console_user() -> Optional[str]:
+def _linux_console_user(deadline: Optional[float] = None) -> Optional[str]:
     if in_container():
         return None
-    start = time.monotonic()
-
-    def remaining() -> float:
-        return _LINUX_LOOKUP_BUDGET_SECONDS - (time.monotonic() - start)
-
-    def run(command: list) -> Optional[str]:
-        left = remaining()
-        return run_command(command, min(COMMAND_TIMEOUT, left)) if left > 0 else None
+    end = time.monotonic() + _LINUX_LOOKUP_BUDGET_SECONDS
+    if deadline is not None:
+        end = min(end, deadline)
 
     def session_property(session_id: str, key: str) -> Optional[str]:
-        return run(["loginctl", "show-session", session_id, "-p", key, "--value"])
+        return _run_until(["loginctl", "show-session", session_id, "-p", key, "--value"], end)
 
-    for line in (run(_LOGINCTL_SESSIONS) or "").splitlines():
-        if remaining() <= 0:
+    for line in (_run_until(_LOGINCTL_SESSIONS, end) or "").splitlines():
+        if end - time.monotonic() <= 0:
             return None
         parts = line.split()
         if len(parts) < 3:
@@ -71,22 +73,22 @@ _LOOKUPS = {
 }
 
 
-def get_console_user() -> Optional[str]:
+def get_console_user(deadline: Optional[float] = None) -> Optional[str]:
     try:
         lookup = _LOOKUPS.get(platform.system())
-        raw = lookup() if lookup else None
+        raw = lookup(deadline) if lookup else None
         return _real_user_or_none(raw) if raw else None
     except Exception as e:
         logger.debug(f"Console user lookup failed: {e}")
         return None
 
 
-def resolve_system_user() -> Tuple[Optional[str], Optional[str]]:
+def resolve_system_user(deadline: Optional[float] = None) -> Tuple[Optional[str], Optional[str]]:
     runner = None
     try:
         runner = get_audit_user()
         if _running_as_root():
-            console = get_console_user()
+            console = get_console_user(deadline)
             return (console, CONSOLE_KIND) if console else (None, None)
     except Exception as e:
         logger.debug(f"System user resolution failed: {e}")

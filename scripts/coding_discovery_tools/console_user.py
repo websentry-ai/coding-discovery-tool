@@ -93,12 +93,11 @@ def get_console_user(deadline: Optional[float] = None) -> Optional[str]:
 
 
 def resolve_system_user(deadline: Optional[float] = None) -> Tuple[Optional[str], Optional[str]]:
-    runner = None
     try:
-        runner = get_audit_user()
         if _running_as_root():
             console = get_console_user(deadline)
             return (console, CONSOLE_KIND) if console else (None, None)
+        return get_audit_user(), None
     except Exception as e:
         logger.debug(f"System user resolution failed: {e}")
-    return runner, None
+    return None, None

@@ -211,6 +211,20 @@ class TestResolveSystemUser(unittest.TestCase):
         run.assert_not_called()
         self.assertEqual("/usr/bin:/bin", which.call_args.kwargs["path"])
 
+    def test_audit_user_only_looked_up_for_non_root(self):
+        for console, expected in (("alice", ("alice", "console")), (None, (None, None))):
+            with patch.object(cu, "get_audit_user", side_effect=AssertionError("called")) as audit, \
+                 patch.object(cu, "_running_as_root", return_value=True), \
+                 patch.object(cu, "get_console_user", return_value=console):
+                self.assertEqual(expected, cu.resolve_system_user())
+            audit.assert_not_called()
+
+        with patch.object(cu, "get_audit_user", return_value="bob") as audit, \
+             patch.object(cu, "_running_as_root", return_value=False), \
+             patch.object(cu, "get_console_user", return_value="alice"):
+            self.assertEqual(("bob", None), cu.resolve_system_user())
+        audit.assert_called_once()
+
     def test_linux_without_loginctl_has_no_user(self):
         self.assertEqual((None, None), _resolve("Linux", None, True, {}))
 

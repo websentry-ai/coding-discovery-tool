@@ -4783,16 +4783,13 @@ def main():
         # Get the real human running the script (or None) once, for audit
         # attribution. This must be a real human OR None — never root /
         # _service / SYSTEM / a Windows machine account / "unknown" — so the
-        # backend never attributes an empty machine to a service identity. The
-        # data-report path (generate_single_tool_report) falls back to
-        # home_user when this is None.
+        # backend never attributes an empty machine to a service identity.
         with time_step("get_system_user", "detect"):
             system_user, system_user_kind = resolve_system_user()
         if system_user is None:
             logger.debug(
                 "Audit system_user resolved to None (non-human or undetectable "
-                "context); tool reports and lifecycle "
-                "events omit system_user"
+                "context); tool reports and lifecycle events omit system_user"
             )
         sentry_ctx["system_user"] = system_user
 

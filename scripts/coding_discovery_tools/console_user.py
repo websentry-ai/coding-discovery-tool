@@ -70,6 +70,7 @@ def _linux_console_user(deadline: Optional[float] = None) -> Optional[str]:
             session_property(session_id, "Active") == "yes"
             and session_property(session_id, "Remote") == "no"
             and session_property(session_id, "Type") in _GRAPHICAL_OR_TTY
+            and session_property(session_id, "Class") == "user"
         ):
             return name
     return None

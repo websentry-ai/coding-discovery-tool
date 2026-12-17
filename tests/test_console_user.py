@@ -122,6 +122,7 @@ class TestResolveSystemUser(unittest.TestCase):
             "show-session c1 -p Active": "yes",
             "show-session c1 -p Remote": "no",
             "show-session c1 -p Type": "wayland",
+            "show-session c1 -p Class": "user",
         }
         self.assertEqual(("alice", "console"), _resolve("Linux", None, True, outputs))
 
@@ -134,6 +135,7 @@ class TestResolveSystemUser(unittest.TestCase):
             "show-session c2 -p Active": "yes",
             "show-session c2 -p Remote": "no",
             "show-session c2 -p Type": "x11",
+            "show-session c2 -p Class": "user",
         }
         self.assertEqual(("alice", "console"), _resolve("Linux", None, True, outputs))
 
@@ -159,7 +161,7 @@ class TestResolveSystemUser(unittest.TestCase):
             clock[0] += 6.0
             if "list-sessions" in command:
                 return sessions
-            return {"Active": "yes", "Remote": "no", "Type": "x11"}[command[4]]
+            return {"Active": "yes", "Remote": "no", "Type": "x11", "Class": "user"}[command[4]]
 
         with patch.object(cu.platform, "system", return_value="Linux"), \
              patch.object(cu, "get_audit_user", return_value=None), \
@@ -187,7 +189,7 @@ class TestResolveSystemUser(unittest.TestCase):
         def fake_run(command, timeout=None):
             if "list-sessions" in command:
                 return "c1 1000 alice seat0 -"
-            return {"Active": "yes", "Remote": "no", "Type": "x11"}.get(command[4] if len(command) > 4 else "", "alice")
+            return {"Active": "yes", "Remote": "no", "Type": "x11", "Class": "user"}.get(command[4] if len(command) > 4 else "", "alice")
 
         for system, isabs in (("Darwin", os.path.isabs), ("Windows", ntpath.isabs), ("Linux", os.path.isabs)):
             with patch.object(cu.platform, "system", return_value=system), \
@@ -225,6 +227,24 @@ class TestResolveSystemUser(unittest.TestCase):
              patch.object(cu, "get_console_user", return_value="alice"):
             self.assertEqual(("bob", None), cu.resolve_system_user())
         audit.assert_called_once()
+
+    def test_linux_skips_greeter_session_for_a_later_user_session(self):
+        greeter = {
+            "show-session c1 -p Active": "yes",
+            "show-session c1 -p Remote": "no",
+            "show-session c1 -p Type": "wayland",
+            "show-session c1 -p Class": "greeter",
+        }
+        user = {
+            "show-session c2 -p Active": "yes",
+            "show-session c2 -p Remote": "no",
+            "show-session c2 -p Type": "x11",
+            "show-session c2 -p Class": "user",
+        }
+        both = {"list-sessions": "c1 120 gdm seat0 -\nc2 1000 alice seat0 -\n", **greeter, **user}
+        only_greeter = {"list-sessions": "c1 120 gdm seat0 -\n", **greeter}
+        self.assertEqual(("alice", "console"), _resolve("Linux", None, True, both))
+        self.assertEqual((None, None), _resolve("Linux", None, True, only_greeter))
 
     def test_linux_without_loginctl_has_no_user(self):
         self.assertEqual((None, None), _resolve("Linux", None, True, {}))

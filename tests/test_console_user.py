@@ -84,8 +84,8 @@ class TestResolveSystemUser(unittest.TestCase):
     def test_elevated_technician_prefers_console_user(self):
         self.assertEqual(("alice", "console"), _resolve("Windows", "aregan", True, {"Win32_ComputerSystem": "CORP\\alice"}))
 
-    def test_elevated_technician_without_console_user_keeps_runner(self):
-        self.assertEqual(("aregan", None), _resolve("Windows", "aregan", True, {"Win32_ComputerSystem": None}))
+    def test_elevated_technician_without_console_user_sends_no_name(self):
+        self.assertEqual((None, None), _resolve("Windows", "aregan", True, {"Win32_ComputerSystem": None}))
 
     def test_windows_domain_prefix_stripped(self):
         self.assertEqual(("alice", "console"), _resolve("Windows", None, True, {"Win32_ComputerSystem": "CORP\\alice"}))
@@ -98,7 +98,7 @@ class TestResolveSystemUser(unittest.TestCase):
         self.assertEqual(("zoë", "console"), _resolve("Windows", None, True, {"Win32_ComputerSystem": "CORP\\zoë"}))
 
     def test_lookup_exception_falls_back_without_crash(self):
-        self.assertEqual(("aregan", None), _resolve("Windows", "aregan", True, {"Win32_ComputerSystem": OSError("boom")}))
+        self.assertEqual((None, None), _resolve("Windows", "aregan", True, {"Win32_ComputerSystem": OSError("boom")}))
         self.assertEqual((None, None), _resolve("Darwin", None, True, {"/dev/console": TimeoutError()}))
 
     def test_runner_lookup_exception_gives_none(self):
@@ -229,7 +229,7 @@ class TestMainEndToEnd(_ServerCase):
     def test_elevated_technician_without_console_user(self):
         events, _ = self._run_main("aregan", True, None)
         start = next(e for e in events if e["scan_event"] == "in_progress")
-        self.assertEqual("aregan", start["system_user"])
+        self.assertNotIn("system_user", start)
         self.assertNotIn("system_user_kind", start)
 
 

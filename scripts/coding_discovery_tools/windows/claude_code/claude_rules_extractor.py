@@ -38,6 +38,7 @@ from ...windows_extraction_helpers import (
     scan_windows_user_directories,
     should_skip_path,
 )
+from ...path_depth import relative_depth
 
 logger = logging.getLogger(__name__)
 
@@ -193,7 +194,7 @@ class WindowsClaudeRulesExtractor(BaseClaudeRulesExtractor):
 
                     # Check depth for this item
                     try:
-                        depth = len(item.relative_to(root_path).parts)
+                        depth = relative_depth(item, root_path)
                         if depth > MAX_SEARCH_DEPTH:
                             continue
                     except ValueError:

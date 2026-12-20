@@ -37,6 +37,7 @@ from ...macos_extraction_helpers import (
     should_skip_system_path,
 )
 from .augment import _resolve_augment_dir
+from ...path_depth import relative_depth
 
 logger = logging.getLogger(__name__)
 
@@ -189,7 +190,7 @@ class MacOSAugmentRulesExtractor(BaseAugmentRulesExtractor):
                         continue
 
                     try:
-                        depth = len(item.relative_to(root_path).parts)
+                        depth = relative_depth(item, root_path)
                         if depth > MAX_SEARCH_DEPTH:
                             continue
                     except ValueError:

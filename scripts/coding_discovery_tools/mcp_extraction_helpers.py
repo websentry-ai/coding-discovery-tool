@@ -25,13 +25,14 @@ from pathlib import Path
 from typing import Any, List, Dict, Optional, Callable, Tuple, Union
 from urllib.parse import unquote, urlsplit, urlunsplit
 
-from .constants import MAX_SEARCH_DEPTH, is_symlink_or_junction
+from .constants import MAX_SEARCH_DEPTH, is_link_back_into_drive, is_symlink_or_junction
 from .mcp_script_hash import augment_script_fields
 from .project_dir_index import dispatch_matches
 from .vscode_extension_helpers import (
     extensions_dir_for_editor,
     find_extension_in_editor,
 )
+from .path_depth import relative_depth
 
 logger = logging.getLogger(__name__)
 
@@ -1697,7 +1698,12 @@ def _sanitize_mcp_args(args: Any) -> Optional[List[str]]:
         elif "=" in raw and raw.split("=", 1)[0].lower() in _MCP_SECRET_FLAGS:
             result.append(raw.split("=", 1)[0] + "=<redacted>")
         elif "://" in raw:
-            result.append(_sanitize_mcp_url(raw) or "<redacted>")
+            # Keep the flag or name in "--registry=https://..." so the package stays identifiable.
+            key, sep, value = raw.partition("=")
+            if sep and "://" not in key:
+                result.append(f"{key}={_sanitize_mcp_url(value) or '<redacted>'}")
+            else:
+                result.append(_sanitize_mcp_url(raw) or "<redacted>")
         else:
             result.append(raw)
     return result
@@ -2578,7 +2584,7 @@ def walk_for_claude_project_mcp_configs(
                     if de.is_dir():
                         if should_skip_func(entry) or is_home_dotdir_descendant(entry):
                             continue
-                        if de.is_symlink():
+                        if is_link_back_into_drive(de):
                             continue
                         walk_for_claude_project_mcp_configs(
                             root_path, entry, projects,
@@ -2586,7 +2592,7 @@ def walk_for_claude_project_mcp_configs(
                         )
                     elif de.is_file() and entry.name in MCP_CLAUDE_PROJECT_FILENAMES:
                         try:
-                            depth = len(entry.relative_to(root_path).parts)
+                            depth = relative_depth(entry, root_path)
                             if depth > MAX_SEARCH_DEPTH:
                                 continue
                         except ValueError:

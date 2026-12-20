@@ -607,6 +607,12 @@ class TestReviewHardening(unittest.TestCase):
             def is_symlink(self):
                 return False
 
+            def stat(self, follow_symlinks=True):
+                return os.stat(self.path, follow_symlinks=follow_symlinks)
+
+            def __fspath__(self):
+                return self.path
+
         class FaultyScan:
             def __enter__(self):
                 return self

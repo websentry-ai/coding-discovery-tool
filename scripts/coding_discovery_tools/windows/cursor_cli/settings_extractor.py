@@ -26,7 +26,7 @@ import logging
 from pathlib import Path
 from typing import Optional, List, Dict
 
-from ...constants import MAX_SEARCH_DEPTH, SKIP_DIRS, WINDOWS_SKIP_USER_DIRS
+from ...constants import MAX_SEARCH_DEPTH, SKIP_DIRS, WINDOWS_SKIP_USER_DIRS, is_junction_into_drive
 from ...windows_extraction_helpers import (
     is_running_as_admin,
     read_file_content,
@@ -186,9 +186,9 @@ class WindowsCursorCliSettingsExtractor:
                     continue
 
                 if entry.name == self.CURSOR_DIR_NAME:
-                    if entry not in global_cursor_dirs:
+                    if entry not in global_cursor_dirs and not is_junction_into_drive(entry, unreadable=False):
                         self._extract_settings_from_cursor_directory(entry, settings_list)
-                else:
+                elif not is_junction_into_drive(entry):
                     self._walk_for_cursor_cli_settings(
                         entry, settings_list, global_cursor_dirs,
                         system_dirs, current_depth + 1

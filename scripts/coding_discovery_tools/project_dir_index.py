@@ -10,9 +10,11 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
 try:
-    from .constants import MAX_SEARCH_DEPTH
+    from .constants import MAX_SEARCH_DEPTH, is_junction_into_drive, is_link_back_into_drive
+    from .path_depth import relative_depth
 except ImportError:  # pragma: no cover - direct-script execution fallback
-    from constants import MAX_SEARCH_DEPTH
+    from constants import MAX_SEARCH_DEPTH, is_junction_into_drive, is_link_back_into_drive
+    from path_depth import relative_depth
 
 logger = logging.getLogger(__name__)
 
@@ -124,7 +126,7 @@ def _collect(root_path: Path, current_dir: Path,
                     # was vetted before the walk descended into it.
                     if is_dir and should_skip(item):
                         continue
-                    if len(item.relative_to(root_path).parts) > MAX_SEARCH_DEPTH:
+                    if relative_depth(item, root_path) > MAX_SEARCH_DEPTH:
                         continue
                     if not is_dir:
                         if (_marker_key(entry.name) in _MARKER_KEYS
@@ -132,9 +134,10 @@ def _collect(root_path: Path, current_dir: Path,
                             index.setdefault(
                                 _FILE_KEY_PREFIX + _marker_key(entry.name), []).append(item)
                         continue
-                    if entry.name.startswith("."):
+                    # A symlinked tool folder is still indexed; a looping junction is not.
+                    if entry.name.startswith(".") and not is_junction_into_drive(entry, unreadable=False):
                         index.setdefault(entry.name, []).append(item)
-                    if not entry.is_symlink():  # never descend a link/junction
+                    if not is_link_back_into_drive(entry):
                         if _collect(root_path, item, should_skip, index) is False:
                             truncated = True  # only a mid-list break stops caching
                 except (PermissionError, OSError, ValueError):
@@ -193,16 +196,16 @@ def _walk_direct(root_path: Path, current_dir: Path,
                     item = Path(entry.path)
                     if should_skip(item):
                         continue
-                    if len(item.relative_to(root_path).parts) > MAX_SEARCH_DEPTH:
+                    if relative_depth(item, root_path) > MAX_SEARCH_DEPTH:
                         continue
                     if not entry.is_dir():
                         continue
-                    if is_match(entry.name):
+                    if is_match(entry.name) and not is_junction_into_drive(entry, unreadable=False):
                         root_real = os.path.realpath(str(root_path))
                         if _is_dispatchable(item) and _within_scan_root(item, root_real):
                             on_match(item)
                         continue
-                    if not entry.is_symlink():  # never descend a link/junction
+                    if not is_link_back_into_drive(entry):
                         _walk_direct(root_path, item, is_match, on_match, should_skip)
                 except (PermissionError, OSError, ValueError):
                     continue
@@ -278,13 +281,13 @@ def _walk_direct_files(root_path: Path, current_dir: Path, file_names,
                     if entry.is_dir():
                         if should_skip(item):
                             continue
-                        if len(item.relative_to(root_path).parts) > MAX_SEARCH_DEPTH:
+                        if relative_depth(item, root_path) > MAX_SEARCH_DEPTH:
                             continue
-                        if not entry.is_symlink():
+                        if not is_link_back_into_drive(entry):
                             _walk_direct_files(root_path, item, file_names, on_match, should_skip)
                         continue
                     # The prune answers for directories only; see _collect.
-                    if len(item.relative_to(root_path).parts) > MAX_SEARCH_DEPTH:
+                    if relative_depth(item, root_path) > MAX_SEARCH_DEPTH:
                         continue
                     if _marker_key(entry.name) in file_names and _is_plain_file(item) \
                             and _within_scan_root(item, root_real):

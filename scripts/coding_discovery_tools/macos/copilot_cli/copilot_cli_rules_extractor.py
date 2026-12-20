@@ -39,7 +39,7 @@ from pathlib import Path
 from typing import Dict, List
 
 from ...coding_tool_base import BaseCopilotCliRulesExtractor
-from ...constants import MAX_SEARCH_DEPTH, traverses_other_tool_config_dir, scan_dir_entries
+from ...constants import MAX_SEARCH_DEPTH, is_junction_into_drive, is_link_back_into_drive, traverses_other_tool_config_dir, scan_dir_entries
 from ...macos_extraction_helpers import (
     add_rule_to_project,
     build_project_list,
@@ -51,6 +51,7 @@ from ...macos_extraction_helpers import (
     should_skip_system_path,
 )
 from .copilot_cli import _resolve_copilot_dir
+from ...path_depth import relative_depth
 
 logger = logging.getLogger(__name__)
 
@@ -248,7 +249,7 @@ class MacOSCopilotCliRulesExtractor(BaseCopilotCliRulesExtractor):
                             continue
 
                         try:
-                            depth = len(item.relative_to(root_path).parts)
+                            depth = relative_depth(item, root_path)
                             if depth > MAX_SEARCH_DEPTH:
                                 continue
                         except ValueError:
@@ -259,10 +260,11 @@ class MacOSCopilotCliRulesExtractor(BaseCopilotCliRulesExtractor):
 
                         if item.name == GITHUB_DIR_NAME:
                             # P1 + P2 live under .github; handle here, don't recurse in.
-                            self._extract_github_dir_rules(item, projects_by_root)
+                            if not is_junction_into_drive(de, unreadable=False):
+                                self._extract_github_dir_rules(item, projects_by_root)
                             continue
 
-                        if de.is_symlink():
+                        if is_link_back_into_drive(de):
                             continue
 
                         # P3: repo-root agent files in this directory.

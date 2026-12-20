@@ -23,6 +23,7 @@ from ...claude_code_skills_helpers import (
     build_skills_project_list,
     add_skill_to_project,
 )
+from ...path_depth import relative_depth
 
 logger = logging.getLogger(__name__)
 
@@ -86,7 +87,7 @@ class LinuxCursorSkillsExtractor(BaseCursorSkillsExtractor):
                     if should_skip_path(item) or should_skip_system_path(item):
                         continue
                     try:
-                        depth = len(item.relative_to(root_path).parts)
+                        depth = relative_depth(item, root_path)
                         if depth > MAX_SEARCH_DEPTH:
                             continue
                     except ValueError:

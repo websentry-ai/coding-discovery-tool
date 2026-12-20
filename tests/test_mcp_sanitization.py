@@ -24,6 +24,12 @@ class TestMcpSanitization(unittest.TestCase):
         args = ["-y", "-p", "@upstash/context7-mcp", "context7-mcp"]
         self.assertEqual(args, _sanitize_mcp_args(args))
 
+    def test_flag_with_url_value_keeps_flag_name(self):
+        self.assertEqual(
+            ["--registry=https://npm.corp/", "unscoped-mcp"],
+            _sanitize_mcp_args(["--registry=https://u:p@npm.corp/?t=1", "unscoped-mcp"]),
+        )
+
     def test_empty_url_and_args_stay_empty_in_the_report(self):
         configs = {
             "claude-in-chrome": {"args": []},

@@ -13,6 +13,7 @@ import stat
 _IO_REPARSE_TAG_MOUNT_POINT = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
 _IO_REPARSE_TAG_SYMLINK = getattr(stat, "IO_REPARSE_TAG_SYMLINK", 0xA000000C)
 _REDIRECTING_REPARSE_TAGS = frozenset({_IO_REPARSE_TAG_MOUNT_POINT, _IO_REPARSE_TAG_SYMLINK})
+_HIDDEN_SYSTEM = getattr(stat, "FILE_ATTRIBUTE_HIDDEN", 0x2) | getattr(stat, "FILE_ATTRIBUTE_SYSTEM", 0x4)
 
 
 def is_symlink_or_junction(path) -> bool:
@@ -43,6 +44,68 @@ def is_symlink_or_junction(path) -> bool:
     # Junctions come back as S_IFDIR with a MOUNT_POINT tag, so S_ISLNK misses them.
     tag = getattr(st, "st_reparse_tag", 0)
     return bool(tag) and tag in _REDIRECTING_REPARSE_TAGS
+
+
+def is_link_back_into_drive(entry) -> bool:
+    """True if a walk should not descend into this directory: a symlink, or a
+    Windows junction that would re-walk folders (see :func:`is_junction_into_drive`).
+    Takes an ``os.DirEntry`` (no extra syscall) or a ``Path``. Never raises; an
+    unreadable entry is not descended.
+    """
+    try:
+        if isinstance(entry, os.DirEntry):
+            return entry.is_symlink() or is_junction_into_drive(entry)
+        st = os.lstat(entry)
+        return stat.S_ISLNK(st.st_mode) or is_junction_into_drive(entry, st)
+    except (OSError, TypeError):
+        return True
+
+
+def is_junction_into_drive(entry, st=None, unreadable: bool = True) -> bool:
+    """True for a Windows junction that would re-walk folders: one Windows made
+    for compatibility (hidden + system, to the same drive, like a profile's
+    ``Application Data``), whose target is walked by its real path, or one to the
+    folder holding it or a folder above, which loops. Other junctions, such as repos linked in from
+    elsewhere, are walked. ``st`` is the entry's ``lstat`` if already taken.
+    Never raises; an unreadable entry (a dangling or offline target) returns
+    ``unreadable``."""
+    if os.name != "nt":
+        return False
+    try:
+        if st is None:
+            st = entry.stat(follow_symlinks=False) if isinstance(entry, os.DirEntry) else os.lstat(entry)
+        if getattr(st, "st_reparse_tag", 0) != _IO_REPARSE_TAG_MOUNT_POINT:
+            return False
+        path = os.path.abspath(os.fspath(entry))
+        folder = os.path.dirname(path)
+        here = os.stat(folder)
+        # A compatibility junction names a folder on its own drive. Check the
+        # link's drive letter (C:\Users may itself be a junction to D:) or its
+        # volume (the walk may reach a D: profile through C:\Users).
+        if st.st_file_attributes & _HIDDEN_SYSTEM == _HIDDEN_SYSTEM:
+            link = os.readlink(path)
+            if link.startswith("\\\\?\\") and link[5:6] == ":":  # not \\?\Volume{...}
+                link = link[4:]
+            if (os.path.splitdrive(link)[0].lower() == os.path.splitdrive(path)[0].lower()
+                    or os.lstat(link).st_dev == here.st_dev):
+                return True
+        target = os.stat(path)
+        if not target.st_ino:  # the volume reports no file id: identity unknown
+            return False
+        # Compare folder identity, not path text, up both the walked path and
+        # the real one: either may pass through another junction or a mount.
+        for folder in {folder, os.path.realpath(folder)}:
+            while True:
+                here = os.stat(folder)
+                if (here.st_dev, here.st_ino) == (target.st_dev, target.st_ino):
+                    return True
+                parent = os.path.dirname(folder)
+                if parent == folder:
+                    break
+                folder = parent
+        return False
+    except (OSError, ValueError, TypeError):
+        return unreadable
 
 
 # Invalid serial number values that should be ignored
@@ -175,10 +238,15 @@ def scan_dir_entries(directory):
     the dirent instead of re-stat-ing -- the same predicates on a ``Path`` cost a
     syscall each, and Windows ``stat`` is ~63us. Raises exactly where
     ``iterdir()`` did, so callers keep their existing error handling.
+
+    On Windows a junction that would re-walk folders is left out (see
+    :func:`is_junction_into_drive`), so no walk loops through one. One that
+    can't be judged (a dangling target) stays listed, as before.
     """
     with os.scandir(directory) as it:
         for entry in it:
-            yield entry
+            if not is_junction_into_drive(entry, unreadable=False):
+                yield entry
 
 
 GITHUB_COPILOT_GROUP_ID = "github-copilot"

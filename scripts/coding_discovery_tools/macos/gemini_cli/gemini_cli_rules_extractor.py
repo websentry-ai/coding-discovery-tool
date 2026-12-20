@@ -22,6 +22,7 @@ from ...macos_extraction_helpers import (
     is_running_as_root,
     scan_user_directories,
 )
+from ...path_depth import relative_depth
 
 logger = logging.getLogger(__name__)
 
@@ -122,7 +123,7 @@ class MacOSGeminiCliRulesExtractor(BaseGeminiCliRulesExtractor):
                     try:
                         # Check depth
                         try:
-                            depth = len(gemini_md_file.relative_to(base_path).parts)
+                            depth = relative_depth(gemini_md_file, base_path)
                             if depth > MAX_SEARCH_DEPTH:
                                 continue
                         except ValueError:

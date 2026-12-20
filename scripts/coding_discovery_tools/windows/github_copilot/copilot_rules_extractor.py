@@ -15,6 +15,7 @@ from ...windows_extraction_helpers import (
     is_running_as_admin,
     get_windows_system_directories,
 )
+from ...path_depth import relative_depth
 
 logger = logging.getLogger(__name__)
 
@@ -128,7 +129,7 @@ class WindowsGitHubCopilotRulesExtractor(BaseGitHubCopilotRulesExtractor):
                     if not rule_file.is_file():
                         continue
                     try:
-                        if len(rule_file.relative_to(directory).parts) > MAX_SEARCH_DEPTH:
+                        if relative_depth(rule_file, directory) > MAX_SEARCH_DEPTH:
                             continue
                     except ValueError:
                         continue
@@ -305,7 +306,7 @@ class WindowsGitHubCopilotRulesExtractor(BaseGitHubCopilotRulesExtractor):
                             continue
 
                         try:
-                            depth = len(item.relative_to(root_path).parts)
+                            depth = relative_depth(item, root_path)
                             if depth > MAX_SEARCH_DEPTH:
                                 continue
                         except ValueError:
@@ -391,7 +392,7 @@ class WindowsGitHubCopilotRulesExtractor(BaseGitHubCopilotRulesExtractor):
         try:
             for rule_file in instructions_dir.rglob("*.instructions.md"):
                 try:
-                    if len(rule_file.relative_to(github_dir).parts) > MAX_SEARCH_DEPTH:
+                    if relative_depth(rule_file, github_dir) > MAX_SEARCH_DEPTH:
                         continue
                 except ValueError:
                     continue
@@ -473,7 +474,7 @@ class WindowsGitHubCopilotRulesExtractor(BaseGitHubCopilotRulesExtractor):
         try:
             for rule_file in rules_dir.rglob("*.md"):
                 try:
-                    if len(rule_file.relative_to(claude_dir).parts) > MAX_SEARCH_DEPTH:
+                    if relative_depth(rule_file, claude_dir) > MAX_SEARCH_DEPTH:
                         continue
                 except ValueError:
                     continue

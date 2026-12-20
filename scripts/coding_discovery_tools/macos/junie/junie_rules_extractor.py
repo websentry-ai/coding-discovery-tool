@@ -20,6 +20,7 @@ from ...macos_extraction_helpers import (
     is_running_as_root,
     scan_user_directories,
 )
+from ...path_depth import relative_depth
 
 logger = logging.getLogger(__name__)
 
@@ -126,7 +127,7 @@ class MacOSJunieRulesExtractor(BaseJunieRulesExtractor):
 
                     # Check depth for this item
                     try:
-                        depth = len(item.relative_to(root_path).parts)
+                        depth = relative_depth(item, root_path)
                         if depth > MAX_SEARCH_DEPTH:
                             continue
                     except ValueError:

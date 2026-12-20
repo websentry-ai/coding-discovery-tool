@@ -834,6 +834,18 @@ class BaseClaudeSettingsExtractor(ABC):
         """
         pass
 
+    @staticmethod
+    def redact_env_values(settings_data):
+        """Return settings with every ``env`` value replaced by ``<redacted>``.
+
+        ``env`` commonly holds API keys and tokens; the variable names are kept
+        because they still show what is configured. The input is not mutated.
+        """
+        if isinstance(settings_data, dict) and isinstance(settings_data.get("env"), dict):
+            settings_data = dict(settings_data)
+            settings_data["env"] = {key: "<redacted>" for key in settings_data["env"]}
+        return settings_data
+
 
 class BaseCursorSettingsExtractor(ABC):
     """Base class for extracting Cursor IDE settings with shared parsing logic."""

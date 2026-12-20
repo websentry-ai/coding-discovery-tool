@@ -93,6 +93,14 @@ class TestWindowsClineRulesContainedReads(unittest.TestCase):
         rule = self.home / "Users" / "me" / "proj" / ".clinerules" / "secret.md"
         self.assertIsNone(self.extractor._extract_single_rule_file_with_root(rule))
 
+    def test_another_users_project_under_a_relocated_users_dir_is_read(self):
+        # The scan covers every profile, so the running user's home is not the anchor.
+        self._rule(self.other / "Users" / "alice" / "proj")
+        os.symlink(self.other / "Users", self.home / "Users")
+        self._profile(Path(tempfile.gettempdir()) / "unrelated-home")
+        rule = self.home / "Users" / "alice" / "proj" / ".clinerules" / "mine.md"
+        self.assertEqual(self.extractor._extract_single_rule_file_with_root(rule)["content"], "my rule")
+
     def test_project_parent_redirected_below_the_profile_is_refused(self):
         self._rule(self.other / "shared" / "proj", "secret.md", "OTHER-USER-SECRET")
         os.symlink(self.other / "shared", self.home / "shared")
@@ -102,7 +110,7 @@ class TestWindowsClineRulesContainedReads(unittest.TestCase):
 
     def test_link_above_a_project_outside_the_profile_is_refused(self):
         self._rule(self.other / "work" / "proj", "secret.md", "OTHER-USER-SECRET")
-        outside = Path(tempfile.mkdtemp(prefix="cline-outside-"))
+        outside = Path(tempfile.mkdtemp(prefix="cline-outside-")).resolve()
         self.addCleanup(shutil.rmtree, outside, ignore_errors=True)
         os.symlink(self.other / "work", outside / "work")
         self._profile(self.home)

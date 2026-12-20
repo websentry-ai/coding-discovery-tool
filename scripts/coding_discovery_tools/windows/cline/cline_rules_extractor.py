@@ -57,15 +57,14 @@ _registry_cache: Optional[Tuple[Path, ...]] = None
 
 def _registry_profiles() -> Tuple[Path, ...]:
     """Local profile directories in the OS profile list (admin-writable only). Cached for
-    the scan, but only when the read was complete."""
+    the process; an incomplete read is cached too (fails closed) and warned about once."""
     global _registry_cache
     if _registry_cache is not None:
         return _registry_cache
     paths, complete = registry_profile_paths()
     profiles = tuple(p for p in paths if not str(p).startswith("\\\\"))
-    if complete:
-        _registry_cache = profiles
-    else:
+    _registry_cache = profiles
+    if not complete:
         logger.warning("Profile list read was incomplete; relocated profiles may be skipped")
     return profiles
 

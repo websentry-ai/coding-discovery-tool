@@ -111,13 +111,12 @@ class TestWindowsClineRulesContainedReads(unittest.TestCase):
         rule = self.home / "Users" / "alice" / "proj" / ".clinerules" / "mine.md"
         self.assertEqual(self.extractor._extract_single_rule_file_with_root(rule)["content"], "my rule")
 
-    def test_an_incomplete_profile_read_is_not_cached(self):
+    def test_an_incomplete_profile_read_is_cached_and_read_once(self):
         self._reset_profile_cache()
-        alice = self.home / "alice"
-        with mock.patch.object(cline_rules_extractor, "registry_profile_paths", return_value=([], False)):
-            self.assertEqual(cline_rules_extractor._registry_profiles(), ())
-        with mock.patch.object(cline_rules_extractor, "registry_profile_paths", return_value=([alice], True)):
-            self.assertEqual(cline_rules_extractor._registry_profiles(), (alice,))
+        with mock.patch.object(cline_rules_extractor, "registry_profile_paths", return_value=([], False)) as read:
+            cline_rules_extractor._registry_profiles()
+            cline_rules_extractor._registry_profiles()
+        self.assertEqual(read.call_count, 1)
 
     def test_a_profile_missing_from_the_list_is_not_trusted(self):
         self._rule(self.other / "Users" / "mallory" / "proj", "secret.md", "OTHER-USER-SECRET")

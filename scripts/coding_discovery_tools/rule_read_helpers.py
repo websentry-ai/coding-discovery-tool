@@ -455,7 +455,7 @@ def _within_base(within, anchor=None) -> Optional[str]:
         anchor_path = os.path.normcase(os.path.abspath(str(anchor))).rstrip(os.sep)
         prefix = anchor_path + os.sep
         parent, name = os.path.split(anchor_path)
-        if name and (path + os.sep).startswith(prefix):
+        if name and parent and (path + os.sep).startswith(prefix):
             real_parent = _dir_real_path(parent)
             if real_parent is None:
                 return None

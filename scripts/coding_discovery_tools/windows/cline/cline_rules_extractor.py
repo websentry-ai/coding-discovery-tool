@@ -7,7 +7,7 @@ on the user's machine, grouping them by project root.
 
 import logging
 from pathlib import Path
-from typing import List, Dict
+from typing import List, Dict, Optional
 
 from ...coding_tool_base import BaseClineRulesExtractor
 from ...rule_read_helpers import read_rule_file_contained
@@ -51,7 +51,7 @@ def find_cline_project_root(rule_file: Path) -> Path:
     return parent
 
 
-def _profile_root(project_root) -> Path:
+def _profile_root(project_root) -> Optional[Path]:
     """The profile directory holding ``project_root``: the running user's home, else
     ``...\\Users\\<name>`` for another user's project (the scan covers every profile)."""
     path = Path(str(project_root))

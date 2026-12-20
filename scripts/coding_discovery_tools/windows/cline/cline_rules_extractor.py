@@ -161,9 +161,10 @@ class WindowsClineRulesExtractor(BaseClineRulesExtractor):
             if user_home is not None:
                 contained = read_rule_file_contained(rule_file, user_home, allow_symlink=True)
             else:
-                # within= checks the opened handle against the walked path as written; only the listed profile root may be a link.
-                contained = read_rule_file_contained(rule_file, project_root, allow_symlink=False,
-                                                   within=project_root, within_anchor=_profile_root(project_root))
+                # The opened file must sit under the walked path as written; only the listed profile root may be a link.
+                contained = read_rule_file_contained(
+                    rule_file, project_root, allow_symlink=False,
+                    within=project_root, within_anchor=_profile_root(project_root))
             if contained is None:
                 return None
             content, truncated, size, last_modified = contained

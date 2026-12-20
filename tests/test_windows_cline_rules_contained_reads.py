@@ -16,6 +16,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
 from coding_discovery_tools.windows.cline import cline_rules_extractor  # noqa: E402
+from coding_discovery_tools.windows_extraction_helpers import registry_profile_paths  # noqa: E402
 from coding_discovery_tools.windows.cline.cline_rules_extractor import (  # noqa: E402
     WindowsClineRulesExtractor,
 )
@@ -113,9 +114,14 @@ class TestWindowsClineRulesContainedReads(unittest.TestCase):
         rule = self.home / "Users" / "mallory" / "proj" / ".clinerules" / "secret.md"
         self.assertIsNone(self.extractor._extract_single_rule_file_with_root(rule))
 
-    def test_trusted_profiles_includes_the_running_users_home(self):
+    def test_trusted_profiles_are_home_plus_local_registry_profiles(self):
         self._profile(self.home)
-        self.assertIn(self.home, cline_rules_extractor._trusted_profiles())
+        alice = self.home / "Users" / "alice"
+        unc = Path("\\\\fileserver\\profiles\\bob")
+        cline_rules_extractor._registry_profiles.cache_clear()
+        self.addCleanup(cline_rules_extractor._registry_profiles.cache_clear)
+        with mock.patch.object(cline_rules_extractor, "registry_profile_paths", return_value=([alice, unc], True)):
+            self.assertEqual(cline_rules_extractor._trusted_profiles(), [self.home, alice])
 
     def test_a_users_dir_that_is_not_the_running_users_home_is_not_trusted(self):
         self._rule(self.other / "Users" / "alice" / "proj", "secret.md", "OTHER-USER-SECRET")
@@ -199,9 +205,10 @@ class TestWindowsClineRulesJunctions(unittest.TestCase):
         self.assertEqual(self.extractor._extract_single_rule_file_with_root(rule)["content"], "my rule")
 
     def test_registry_profile_list_is_read(self):
-        profiles = cline_rules_extractor._trusted_profiles()
-        self.assertGreater(len(profiles), 1)
-        self.assertTrue(all(isinstance(p, Path) and p.is_absolute() for p in profiles))
+        recorded, _ = registry_profile_paths()
+        self.assertTrue(recorded)
+        local = [p for p in recorded if not str(p).startswith("\\\\")]
+        self.assertTrue(set(local) <= set(cline_rules_extractor._trusted_profiles()))
 
     def test_project_parent_junctioned_below_the_profile_is_refused(self):
         other = self.other.resolve()

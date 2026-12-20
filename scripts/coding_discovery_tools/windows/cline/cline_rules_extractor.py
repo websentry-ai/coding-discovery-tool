@@ -5,16 +5,17 @@ Extracts Cline configuration files from .clinerules directories and global rules
 on the user's machine, grouping them by project root.
 """
 
+import functools
 import logging
-import os
 from pathlib import Path
-from typing import List, Dict, Optional
+from typing import List, Dict, Optional, Tuple
 
 from ...coding_tool_base import BaseClineRulesExtractor
 from ...rule_read_helpers import read_rule_file_contained
 from ...windows_extraction_helpers import (
     add_rule_to_project,
     build_project_list,
+    registry_profile_paths,
     walk_for_tool_directories,
 )
 
@@ -52,25 +53,19 @@ def find_cline_project_root(rule_file: Path) -> Path:
     return parent
 
 
+@functools.lru_cache(maxsize=1)
+def _registry_profiles() -> Tuple[Path, ...]:
+    """Local profile directories recorded in the OS profile list (admin-writable only)."""
+    paths, _ = registry_profile_paths()
+    return tuple(p for p in paths if not str(p).startswith("\\\\"))
+
+
 def _trusted_profiles() -> List[Path]:
-    """Profile directories the OS lists (registry ProfileList, admin-writable only) plus
-    the running user's home. Only these may be reached through a link."""
-    profiles: List[Path] = []
+    """The running user's home plus the OS-recorded profiles: the only roots that may be links."""
     try:
-        profiles.append(Path.home())
+        return [Path.home(), *_registry_profiles()]
     except RuntimeError:
-        pass
-    try:
-        import winreg
-        key_path = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList"
-        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key_path) as key:
-            for i in range(winreg.QueryInfoKey(key)[0]):
-                with winreg.OpenKey(key, winreg.EnumKey(key, i)) as sub:
-                    value, _ = winreg.QueryValueEx(sub, "ProfileImagePath")
-                    profiles.append(Path(os.path.expandvars(value)))
-    except (ImportError, OSError):
-        pass
-    return profiles
+        return list(_registry_profiles())
 
 
 def _profile_root(project_root) -> Optional[Path]:

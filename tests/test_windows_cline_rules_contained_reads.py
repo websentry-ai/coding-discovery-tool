@@ -134,6 +134,13 @@ class TestWindowsClineRulesContainedReads(unittest.TestCase):
         with mock.patch.object(cline_rules_extractor, "registry_profile_paths", return_value=([alice, unc], True)):
             self.assertEqual(cline_rules_extractor._trusted_profiles(), [self.home, alice])
 
+    def test_profile_dir_linked_to_another_profile_is_refused(self):
+        self._rule(self.home / "Users" / "alice" / "proj", "secret.md", "OTHER-USER-SECRET")
+        os.symlink(self.home / "Users" / "alice", self.home / "Users" / "bob")
+        self._listed(self.home / "Users" / "bob")
+        rule = self.home / "Users" / "bob" / "proj" / ".clinerules" / "secret.md"
+        self.assertIsNone(self.extractor._extract_single_rule_file_with_root(rule))
+
     def test_a_users_dir_that_is_not_the_running_users_home_is_not_trusted(self):
         self._rule(self.other / "Users" / "alice" / "proj", "secret.md", "OTHER-USER-SECRET")
         os.symlink(self.other / "Users", self.home / "Users")

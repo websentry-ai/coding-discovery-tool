@@ -445,19 +445,22 @@ def sha256_file_contained(rule_file: Path, containment_root, *, allow_symlink: b
 
 def _within_base(within, anchor=None) -> Optional[str]:
     """Where an opened file must sit for ``within=``, as a normalised prefix ending in a
-    separator, or None. Only ``anchor`` (the user's profile root, which may be relocated
-    by a link) is resolved; everything below it stays as written, so a link anywhere
-    under the profile opens a file that resolves elsewhere and fails the prefix test.
-    A ``within`` outside ``anchor`` is compared as written."""
+    separator, or None. Only the parent of ``anchor`` (a profile directory, whose parent
+    such as ``C:\\Users`` may be relocated by a link) is resolved; the profile's own name
+    and everything below stay as written, so a link at or under the profile opens a file
+    that resolves elsewhere and fails the prefix test. A ``within`` outside ``anchor`` is
+    compared as written."""
     path = os.path.normcase(os.path.abspath(str(within)))
     if anchor is not None:
-        anchor_path = os.path.normcase(os.path.abspath(str(anchor)))
-        prefix = anchor_path.rstrip(os.sep) + os.sep
-        if (path + os.sep).startswith(prefix):
-            real = _dir_real_path(anchor_path)
-            if real is None:
+        anchor_path = os.path.normcase(os.path.abspath(str(anchor))).rstrip(os.sep)
+        prefix = anchor_path + os.sep
+        parent, name = os.path.split(anchor_path)
+        if name and (path + os.sep).startswith(prefix):
+            real_parent = _dir_real_path(parent)
+            if real_parent is None:
                 return None
-            path = os.path.join(os.path.normcase(os.path.normpath(real)), path[len(prefix):])
+            real = os.path.join(os.path.normcase(os.path.normpath(real_parent)), name)
+            path = os.path.join(real, path[len(prefix):])
     return os.path.normpath(path).rstrip(os.sep) + os.sep
 
 

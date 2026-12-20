@@ -127,6 +127,28 @@ class TestWindowsClineRelocatedProfiles(unittest.TestCase):
         found = self._scan(self.base / "Users" / "me", [("me", self.base / "Users" / "me")])
         self.assertEqual(len(found[str(real / "proj")]), 1)
 
+    def test_a_network_profile_is_not_scanned(self):
+        with mock.patch("os.path.realpath", side_effect=lambda p: "\\\\server\\share\\me"), \
+                mock.patch.object(self.extractor, "_extract_project_level_rules") as scan:
+            self._scan(self.base / "home", [("me", Path("//server/share/me"))])
+        scan.assert_not_called()
+
+    def test_one_failing_profile_does_not_stop_the_next(self):
+        a, b = self.base / "a" / "Users" / "x", self.base / "b" / "Users" / "y"
+        self._rule(b / "proj")
+        os.symlink(self.base / "a" / "Users", self.base / "UsersA")
+        os.symlink(self.base / "b" / "Users", self.base / "UsersB")
+        (a).mkdir(parents=True)
+        real_scan = self.extractor._extract_project_level_rules
+
+        def scan(root, found):
+            if Path(root) == a:
+                raise OSError("denied")
+            real_scan(root, found)
+        with mock.patch.object(self.extractor, "_extract_project_level_rules", side_effect=scan):
+            found = self._scan(self.base / "plain", [("x", self.base / "UsersA" / "x"), ("y", self.base / "UsersB" / "y")])
+        self.assertEqual(list(found), [str(b / "proj")])
+
     def test_project_the_drive_scan_already_found_is_not_added_again(self):
         real = self.base / "other" / "Users" / "me"
         self._rule(real / "proj")

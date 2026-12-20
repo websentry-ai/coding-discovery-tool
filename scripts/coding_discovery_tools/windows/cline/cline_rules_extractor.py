@@ -110,6 +110,8 @@ class WindowsClineRulesExtractor(BaseClineRulesExtractor):
         for home in homes:
             try:
                 real = os.path.realpath(str(home))
+                if real.startswith("\\\\"):  # a network share is never scanned
+                    continue
                 if os.path.normcase(real) != os.path.normcase(os.path.abspath(str(home))):
                     if _redirect_is_trusted(home):
                         reals.add(real)
@@ -119,19 +121,17 @@ class WindowsClineRulesExtractor(BaseClineRulesExtractor):
                     reals.add(real)
             except (OSError, ValueError):
                 continue
-        scanned = []
-        for real in sorted(reals, key=len):  # shortest first, so a nested profile is skipped
-            key = os.path.normcase(real)
-            if any(key == s or key.startswith(s.rstrip(os.sep) + os.sep) for s in scanned):
-                continue
-            scanned.append(key)
-            logger.info(f"Searching for Cline rules in relocated profile: {real}")
-            found: Dict[str, List[Dict]] = {}
-            self._extract_project_level_rules(Path(real), found)
-            seen = {os.path.normcase(k) for k in projects_by_root}
-            for root, rules in found.items():  # the drive scan may already have reached it
-                if os.path.normcase(root) not in seen:
-                    projects_by_root[root] = rules
+        for real in sorted(reals):
+            try:
+                logger.info(f"Searching for Cline rules in relocated profile: {real}")
+                found: Dict[str, List[Dict]] = {}
+                self._extract_project_level_rules(Path(real), found)
+                seen = {os.path.normcase(k) for k in projects_by_root}
+                for root, rules in found.items():  # an earlier scan may already have reached it
+                    if os.path.normcase(root) not in seen:
+                        projects_by_root[root] = rules
+            except Exception as e:  # noqa: BLE001 - one bad profile must not hide the others
+                logger.warning(f"Relocated profile scan failed for {real}: {e}")
 
     def _extract_global_rules(self, projects_by_root: Dict[str, List[Dict]]) -> None:
         """

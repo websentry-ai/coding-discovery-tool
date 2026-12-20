@@ -52,20 +52,13 @@ def find_cline_project_root(rule_file: Path) -> Path:
 
 
 def _profile_root(project_root) -> Optional[Path]:
-    """The profile directory holding ``project_root``: the running user's home, else
-    ``...\\Users\\<name>`` for another user's project (the scan covers every profile)."""
-    path = Path(str(project_root))
+    """The running user's home when ``project_root`` is under it, else None. Home comes
+    from the environment, not the disk walk, so it is the only root trusted to be a link."""
     try:
         home = Path.home()
-        if path.is_relative_to(home):
-            return home
+        return home if Path(str(project_root)).is_relative_to(home) else None
     except RuntimeError:
-        pass
-    parts = path.parts
-    for i, part in enumerate(parts[:-1]):
-        if part.lower() == "users":
-            return Path(*parts[:i + 2])
-    return None
+        return None
 
 
 class WindowsClineRulesExtractor(BaseClineRulesExtractor):

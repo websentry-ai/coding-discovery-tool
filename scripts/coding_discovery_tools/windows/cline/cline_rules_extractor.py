@@ -5,7 +5,6 @@ Extracts Cline configuration files from .clinerules directories and global rules
 on the user's machine, grouping them by project root.
 """
 
-import functools
 import logging
 from pathlib import Path
 from typing import List, Dict, Optional, Tuple
@@ -53,11 +52,22 @@ def find_cline_project_root(rule_file: Path) -> Path:
     return parent
 
 
-@functools.lru_cache(maxsize=1)
+_registry_cache: Optional[Tuple[Path, ...]] = None
+
+
 def _registry_profiles() -> Tuple[Path, ...]:
-    """Local profile directories recorded in the OS profile list (admin-writable only)."""
-    paths, _ = registry_profile_paths()
-    return tuple(p for p in paths if not str(p).startswith("\\\\"))
+    """Local profile directories in the OS profile list (admin-writable only). Cached for
+    the scan, but only when the read was complete."""
+    global _registry_cache
+    if _registry_cache is not None:
+        return _registry_cache
+    paths, complete = registry_profile_paths()
+    profiles = tuple(p for p in paths if not str(p).startswith("\\\\"))
+    if complete:
+        _registry_cache = profiles
+    else:
+        logger.warning("Profile list read was incomplete; relocated profiles may be skipped")
+    return profiles
 
 
 def _trusted_profiles() -> List[Path]:
@@ -151,7 +161,7 @@ class WindowsClineRulesExtractor(BaseClineRulesExtractor):
             if user_home is not None:
                 contained = read_rule_file_contained(rule_file, user_home, allow_symlink=True)
             else:
-                # within= checks the opened handle against the walked path, so a project dir swapped for a junction is refused.
+                # within= checks the opened handle against the walked path as written; only the listed profile root may be a link.
                 contained = read_rule_file_contained(rule_file, project_root, allow_symlink=False,
                                                    within=project_root, within_anchor=_profile_root(project_root))
             if contained is None:

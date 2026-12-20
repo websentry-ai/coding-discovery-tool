@@ -95,6 +95,10 @@ class TestWindowsClineRulesContainedReads(unittest.TestCase):
         rule = self.home / "Users" / "me" / "proj" / ".clinerules" / "secret.md"
         self.assertIsNone(self.extractor._extract_single_rule_file_with_root(rule))
 
+    def _reset_profile_cache(self) -> None:
+        cline_rules_extractor._registry_cache = None
+        self.addCleanup(setattr, cline_rules_extractor, "_registry_cache", None)
+
     def _listed(self, *paths: Path) -> None:
         patcher = mock.patch.object(cline_rules_extractor, "_trusted_profiles", return_value=list(paths))
         patcher.start()
@@ -107,6 +111,14 @@ class TestWindowsClineRulesContainedReads(unittest.TestCase):
         rule = self.home / "Users" / "alice" / "proj" / ".clinerules" / "mine.md"
         self.assertEqual(self.extractor._extract_single_rule_file_with_root(rule)["content"], "my rule")
 
+    def test_an_incomplete_profile_read_is_not_cached(self):
+        self._reset_profile_cache()
+        alice = self.home / "alice"
+        with mock.patch.object(cline_rules_extractor, "registry_profile_paths", return_value=([], False)):
+            self.assertEqual(cline_rules_extractor._registry_profiles(), ())
+        with mock.patch.object(cline_rules_extractor, "registry_profile_paths", return_value=([alice], True)):
+            self.assertEqual(cline_rules_extractor._registry_profiles(), (alice,))
+
     def test_a_profile_missing_from_the_list_is_not_trusted(self):
         self._rule(self.other / "Users" / "mallory" / "proj", "secret.md", "OTHER-USER-SECRET")
         os.symlink(self.other / "Users", self.home / "Users")
@@ -118,8 +130,7 @@ class TestWindowsClineRulesContainedReads(unittest.TestCase):
         self._profile(self.home)
         alice = self.home / "Users" / "alice"
         unc = Path("\\\\fileserver\\profiles\\bob")
-        cline_rules_extractor._registry_profiles.cache_clear()
-        self.addCleanup(cline_rules_extractor._registry_profiles.cache_clear)
+        self._reset_profile_cache()
         with mock.patch.object(cline_rules_extractor, "registry_profile_paths", return_value=([alice, unc], True)):
             self.assertEqual(cline_rules_extractor._trusted_profiles(), [self.home, alice])
 
@@ -205,8 +216,11 @@ class TestWindowsClineRulesJunctions(unittest.TestCase):
         self.assertEqual(self.extractor._extract_single_rule_file_with_root(rule)["content"], "my rule")
 
     def test_registry_profile_list_is_read(self):
+        cline_rules_extractor._registry_cache = None
+        self.addCleanup(setattr, cline_rules_extractor, "_registry_cache", None)
         recorded, _ = registry_profile_paths()
-        self.assertTrue(recorded)
+        if not recorded:
+            self.skipTest("no user profiles recorded on this host")
         local = [p for p in recorded if not str(p).startswith("\\\\")]
         self.assertTrue(set(local) <= set(cline_rules_extractor._trusted_profiles()))
 

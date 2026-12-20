@@ -10,8 +10,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest import mock
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
@@ -78,8 +78,8 @@ class TestWindowsClineRelocatedProfiles(unittest.TestCase):
         (project / ".clinerules").mkdir(parents=True, exist_ok=True)
         (project / ".clinerules" / "mine.md").write_text(text, encoding="utf-8")
 
-    def _scan(self, home: Path, others=()):
-        found = {}
+    def _scan(self, home: Path, others=(), found=None):
+        found = {} if found is None else found
         with mock.patch.object(Path, "home", return_value=home), \
                 mock.patch(f"{self.MODULE}.windows_user_homes", return_value={n: h for n, h in others}):
             self.extractor._extract_relocated_profiles(found)
@@ -113,6 +113,24 @@ class TestWindowsClineRelocatedProfiles(unittest.TestCase):
         os.symlink(self.base / "other" / "Users", self.base / "Users")
         found = self._scan(self.base / "Users" / "me", [("me", self.base / "Users" / "me")])
         self.assertEqual(len(found[str(real / "proj")]), 1)
+
+    def test_project_the_drive_scan_already_found_is_not_added_again(self):
+        real = self.base / "other" / "Users" / "me"
+        self._rule(real / "proj")
+        os.symlink(self.base / "other" / "Users", self.base / "Users")
+        found = {str(real / "proj"): ["from-drive-scan"]}
+        self._scan(self.base / "Users" / "me", found=found)
+        self.assertEqual(found, {str(real / "proj"): ["from-drive-scan"]})
+
+    def test_a_profile_that_cannot_be_resolved_does_not_stop_the_others(self):
+        real = self.base / "other" / "Users" / "me"
+        self._rule(real / "proj")
+        os.symlink(self.base / "other" / "Users", self.base / "Users")
+        plain = self.base / "plain"
+        plain.mkdir()
+        bad = ("bad", "bad\0path")
+        found = self._scan(plain, [bad, ("me", self.base / "Users" / "me")])
+        self.assertEqual(list(found), [str(real / "proj")])
 
     def test_rule_dir_linked_outside_the_project_in_a_relocated_profile_is_refused(self):
         real = self.base / "other" / "Users" / "me"

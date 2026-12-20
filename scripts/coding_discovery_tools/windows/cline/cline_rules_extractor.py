@@ -89,16 +89,27 @@ class WindowsClineRulesExtractor(BaseClineRulesExtractor):
             homes = [Path.home(), *windows_user_homes().values()]
         except (RuntimeError, OSError):
             return
-        scanned = []
+        reals = set()
         for home in homes:
-            real = os.path.realpath(str(home))
+            try:
+                real = os.path.realpath(str(home))
+                if os.path.normcase(real) != os.path.normcase(os.path.abspath(str(home))):
+                    reals.add(real)
+            except (OSError, ValueError):
+                continue
+        scanned = []
+        for real in sorted(reals, key=len):  # shortest first, so a nested profile is skipped
             key = os.path.normcase(real)
-            if key == os.path.normcase(os.path.abspath(str(home))) or any(
-                    key == s or key.startswith(s.rstrip(os.sep) + os.sep) for s in scanned):
+            if any(key == s or key.startswith(s.rstrip(os.sep) + os.sep) for s in scanned):
                 continue
             scanned.append(key)
             logger.info(f"Searching for Cline rules in relocated profile: {real}")
-            self._extract_project_level_rules(Path(real), projects_by_root)
+            found: Dict[str, List[Dict]] = {}
+            self._extract_project_level_rules(Path(real), found)
+            seen = {os.path.normcase(k) for k in projects_by_root}
+            for root, rules in found.items():  # the drive scan may already have reached it
+                if os.path.normcase(root) not in seen:
+                    projects_by_root[root] = rules
 
     def _extract_global_rules(self, projects_by_root: Dict[str, List[Dict]]) -> None:
         """

@@ -53,6 +53,10 @@ def find_cline_project_root(rule_file: Path) -> Path:
     return parent
 
 
+def _drive(path: str) -> str:
+    return os.path.normcase(os.path.splitdrive(path)[0])
+
+
 class WindowsClineRulesExtractor(BaseClineRulesExtractor):
     """Extractor for Cline rules on Windows systems."""
 
@@ -85,10 +89,13 @@ class WindowsClineRulesExtractor(BaseClineRulesExtractor):
         return build_project_list(projects_by_root)
 
     def _extract_relocated_profiles(self, projects_by_root: Dict[str, List[Dict]]) -> None:
-        """Scan each profile that a link or junction relocates (``C:\\Users`` -> ``D:\\Users``)
-        at its real location. Its projects then carry real paths, which the containment
-        check compares as written, so no redirected parent is ever trusted at read time."""
+        """Scan, at its real location, each profile that is listed on another drive or that a
+        link or junction relocates (``C:\\Users`` -> ``D:\\Users``). Its projects carry real
+        paths, which the containment check compares as written, so no redirected parent is
+        trusted at read time. A profile's location is the one Windows records (admin-written
+        ``ProfileList``) or its link target, so redirecting it takes administrator rights."""
         try:
+            drive = _drive(Path.home().anchor)
             homes = [Path.home(), *windows_user_homes().values()]
         except (RuntimeError, OSError):
             return
@@ -96,7 +103,8 @@ class WindowsClineRulesExtractor(BaseClineRulesExtractor):
         for home in homes:
             try:
                 real = os.path.realpath(str(home))
-                if os.path.normcase(real) != os.path.normcase(os.path.abspath(str(home))):
+                if (os.path.normcase(real) != os.path.normcase(os.path.abspath(str(home)))
+                        or _drive(real) != drive):
                     reals.add(real)
             except (OSError, ValueError):
                 continue

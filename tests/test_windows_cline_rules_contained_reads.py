@@ -103,6 +103,15 @@ class TestWindowsClineRelocatedProfiles(unittest.TestCase):
         found = self._scan(plain, [("alice", self.base / "Users" / "alice")])
         self.assertEqual(list(found), [str(real / "proj")])
 
+    def test_profile_listed_on_another_drive_without_a_link_is_scanned(self):
+        other_drive = self.base / "d-drive" / "alice"
+        self._rule(other_drive / "proj")
+        plain = self.base / "plain"
+        plain.mkdir()
+        with mock.patch(f"{self.MODULE}._drive", side_effect=lambda p: "d:" if "d-drive" in p else "c:"):
+            found = self._scan(plain, [("alice", other_drive)])
+        self.assertEqual(list(found), [str(other_drive / "proj")])
+
     def test_profile_without_a_link_is_not_scanned_again(self):
         self._rule(self.base / "home" / "proj")
         self.assertEqual(self._scan(self.base / "home", [("me", self.base / "home")]), {})

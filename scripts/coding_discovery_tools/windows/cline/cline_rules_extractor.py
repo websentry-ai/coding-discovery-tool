@@ -76,7 +76,10 @@ class WindowsClineRulesExtractor(BaseClineRulesExtractor):
         
         logger.info(f"Searching for Cline rules from root: {root_path}")
         self._extract_project_level_rules(root_path, projects_by_root)
-        self._extract_relocated_profiles(projects_by_root)
+        try:
+            self._extract_relocated_profiles(projects_by_root)
+        except Exception as e:  # noqa: BLE001 - an optional extra scan must not discard the drive scan
+            logger.debug(f"Relocated profile scan failed: {e}")
 
         # Convert dictionary to list of project objects
         return build_project_list(projects_by_root)

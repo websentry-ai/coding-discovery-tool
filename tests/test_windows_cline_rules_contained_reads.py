@@ -132,6 +132,22 @@ class TestWindowsClineRelocatedProfiles(unittest.TestCase):
         found = self._scan(plain, [bad, ("me", self.base / "Users" / "me")])
         self.assertEqual(list(found), [str(real / "proj")])
 
+    def test_extract_all_adds_relocated_profiles_to_the_drive_scan(self):
+        with mock.patch.object(self.extractor, "_extract_global_rules"), \
+                mock.patch.object(self.extractor, "_extract_project_level_rules"), \
+                mock.patch.object(self.extractor, "_extract_relocated_profiles",
+                                  side_effect=lambda found: found.update({"P": [{"file_path": "x"}]})):
+            projects = self.extractor.extract_all_cline_rules()
+        self.assertEqual([p["project_root"] for p in projects], ["P"])
+
+    def test_a_failing_relocated_scan_keeps_the_drive_scan_results(self):
+        with mock.patch.object(self.extractor, "_extract_global_rules"), \
+                mock.patch.object(self.extractor, "_extract_project_level_rules",
+                                  side_effect=lambda root, found: found.update({"P": [{"file_path": "x"}]})), \
+                mock.patch.object(self.extractor, "_extract_relocated_profiles", side_effect=ValueError("boom")):
+            projects = self.extractor.extract_all_cline_rules()
+        self.assertEqual([p["project_root"] for p in projects], ["P"])
+
     def test_rule_dir_linked_outside_the_project_in_a_relocated_profile_is_refused(self):
         real = self.base / "other" / "Users" / "me"
         (self.base / "secret").mkdir()
@@ -195,7 +211,7 @@ class TestWindowsClineRulesJunctions(unittest.TestCase):
         with mock.patch.object(Path, "home", return_value=self.home / "Users" / "me"), \
                 mock.patch(f"{module}.windows_user_homes", return_value={}):
             self.extractor._extract_relocated_profiles(found)
-        self.assertEqual(found[str(other / "Users" / "me" / "proj")][0]["content"], "my rule")
+        self.assertEqual([r[0]["content"] for k, r in found.items() if os.path.normcase(k) == os.path.normcase(str(other / "Users" / "me" / "proj"))], ["my rule"])
 
 
 if __name__ == "__main__":

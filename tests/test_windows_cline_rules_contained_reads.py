@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
@@ -60,32 +61,53 @@ class TestWindowsClineRulesContainedReads(unittest.TestCase):
         rule = self.home / "proj" / ".clinerules" / "secret.md"
         self.assertIsNone(self.extractor._extract_single_rule_file_with_root(rule))
 
+    def _profile(self, path: Path) -> None:
+        patcher = mock.patch.object(Path, "home", return_value=path)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _rule(self, project: Path, name: str = "mine.md", text: str = "my rule") -> Path:
+        (project / ".clinerules").mkdir(parents=True, exist_ok=True)
+        (project / ".clinerules" / name).write_text(text, encoding="utf-8")
+        return project / ".clinerules" / name
+
     def test_project_rule_in_plain_project_is_read(self):
-        (self.home / "proj" / ".clinerules").mkdir(parents=True)
-        (self.home / "proj" / ".clinerules" / "mine.md").write_text("my rule", encoding="utf-8")
-        info = self.extractor._extract_single_rule_file_with_root(self.home / "proj" / ".clinerules" / "mine.md")
-        self.assertIsNotNone(info)
+        self._profile(self.home)
+        info = self.extractor._extract_single_rule_file_with_root(self._rule(self.home / "proj"))
         self.assertEqual(info["content"], "my rule")
 
-    def test_project_reached_through_a_redirected_ancestor_is_read(self):
-        # Like C:\Users redirected to D:\Users: the project's own directory is real, an ancestor is a link.
-        (self.other / "Users" / "me" / "proj" / ".clinerules").mkdir(parents=True)
-        (self.other / "Users" / "me" / "proj" / ".clinerules" / "mine.md").write_text("my rule", encoding="utf-8")
+    def test_project_under_a_relocated_profile_is_read(self):
+        # Like C:\Users redirected to D:\Users: the profile root is reached through a link.
+        self._rule(self.other / "Users" / "me" / "proj")
         os.symlink(self.other / "Users", self.home / "Users")
-        rule = self.home / "Users" / "me" / "proj" / ".clinerules" / "mine.md"
-        info = self.extractor._extract_single_rule_file_with_root(rule)
-        self.assertIsNotNone(info)
+        self._profile(self.home / "Users" / "me")
+        info = self.extractor._extract_single_rule_file_with_root(self.home / "Users" / "me" / "proj" / ".clinerules" / "mine.md")
         self.assertEqual(info["content"], "my rule")
 
-    def test_project_dir_redirected_below_a_redirected_ancestor_is_still_refused(self):
+    def test_project_dir_redirected_below_a_relocated_profile_is_refused(self):
         (self.other / "Users" / "me").mkdir(parents=True)
-        (self.other / "theirs" / ".clinerules").mkdir(parents=True)
-        (self.other / "theirs" / ".clinerules" / "secret.md").write_text("OTHER-USER-SECRET", encoding="utf-8")
+        self._rule(self.other / "theirs", "secret.md", "OTHER-USER-SECRET")
         os.symlink(self.other / "theirs", self.other / "Users" / "me" / "proj")
         os.symlink(self.other / "Users", self.home / "Users")
+        self._profile(self.home / "Users" / "me")
         rule = self.home / "Users" / "me" / "proj" / ".clinerules" / "secret.md"
         self.assertIsNone(self.extractor._extract_single_rule_file_with_root(rule))
 
+    def test_project_parent_redirected_below_the_profile_is_refused(self):
+        self._rule(self.other / "shared" / "proj", "secret.md", "OTHER-USER-SECRET")
+        os.symlink(self.other / "shared", self.home / "shared")
+        self._profile(self.home)
+        rule = self.home / "shared" / "proj" / ".clinerules" / "secret.md"
+        self.assertIsNone(self.extractor._extract_single_rule_file_with_root(rule))
+
+    def test_link_above_a_project_outside_the_profile_is_refused(self):
+        self._rule(self.other / "work" / "proj", "secret.md", "OTHER-USER-SECRET")
+        outside = Path(tempfile.mkdtemp(prefix="cline-outside-"))
+        self.addCleanup(shutil.rmtree, outside, ignore_errors=True)
+        os.symlink(self.other / "work", outside / "work")
+        self._profile(self.home)
+        rule = outside / "work" / "proj" / ".clinerules" / "secret.md"
+        self.assertIsNone(self.extractor._extract_single_rule_file_with_root(rule))
 
 
 @unittest.skipUnless(os.name == "nt", "NTFS junctions exist only on Windows")
@@ -100,6 +122,11 @@ class TestWindowsClineRulesJunctions(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.home, ignore_errors=True)
         shutil.rmtree(self.other, ignore_errors=True)
+
+    def _profile(self, path: Path) -> None:
+        patcher = mock.patch.object(Path, "home", return_value=path)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def _junction(self, link: Path, target: Path) -> None:
         subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)
@@ -131,16 +158,24 @@ class TestWindowsClineRulesJunctions(unittest.TestCase):
         rule = self.home / "proj" / ".clinerules" / "secret.md"
         self.assertIsNone(self.extractor._extract_single_rule_file_with_root(rule))
 
-    def test_project_reached_through_a_junctioned_ancestor_is_read(self):
-        # C:\Users redirected to D:\Users: the project's own directory is real, an ancestor is a junction.
+    def test_project_under_a_junctioned_profile_is_read(self):
         other = self.other.resolve()
         (other / "Users" / "me" / "proj" / ".clinerules").mkdir(parents=True)
         (other / "Users" / "me" / "proj" / ".clinerules" / "mine.md").write_text("my rule", encoding="utf-8")
         self._junction(self.home / "Users", other / "Users")
+        self._profile(self.home / "Users" / "me")
         rule = self.home / "Users" / "me" / "proj" / ".clinerules" / "mine.md"
-        info = self.extractor._extract_single_rule_file_with_root(rule)
-        self.assertIsNotNone(info)
-        self.assertEqual(info["content"], "my rule")
+        self.assertEqual(self.extractor._extract_single_rule_file_with_root(rule)["content"], "my rule")
+
+    def test_project_parent_junctioned_below_the_profile_is_refused(self):
+        other = self.other.resolve()
+        (other / "shared" / "proj" / ".clinerules").mkdir(parents=True)
+        (other / "shared" / "proj" / ".clinerules" / "secret.md").write_text("OTHER-USER-SECRET", encoding="utf-8")
+        self._junction(self.home / "shared", other / "shared")
+        self._profile(self.home)
+        rule = self.home / "shared" / "proj" / ".clinerules" / "secret.md"
+        self.assertIsNone(self.extractor._extract_single_rule_file_with_root(rule))
+
 
 if __name__ == "__main__":
     unittest.main()

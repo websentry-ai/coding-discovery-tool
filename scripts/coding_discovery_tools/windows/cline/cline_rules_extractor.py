@@ -128,7 +128,8 @@ class WindowsClineRulesExtractor(BaseClineRulesExtractor):
                 contained = read_rule_file_contained(rule_file, user_home, allow_symlink=True)
             else:
                 # within= checks the opened handle against the walked path, so a project dir swapped for a junction is refused.
-                contained = read_rule_file_contained(rule_file, project_root, allow_symlink=False, within=project_root)
+                contained = read_rule_file_contained(rule_file, project_root, allow_symlink=False,
+                                                   within=project_root, within_anchor=Path.home())
             if contained is None:
                 return None
             content, truncated, size, last_modified = contained

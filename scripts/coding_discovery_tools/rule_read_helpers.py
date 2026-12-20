@@ -443,27 +443,27 @@ def sha256_file_contained(rule_file: Path, containment_root, *, allow_symlink: b
         return None
 
 
-def _within_base(within) -> Optional[str]:
+def _within_base(within, anchor=None) -> Optional[str]:
     """Where an opened file must sit for ``within=``, as a normalised prefix ending in a
-    separator, or None. The ancestors of ``within`` are resolved, because a profile
-    relocated by a link or junction above the project is legitimate; the final component
-    stays as written, so the project directory itself swapped for a link opens a file that
-    resolves elsewhere and fails the prefix test."""
-    path = os.path.abspath(str(within))
-    parent, name = os.path.split(path.rstrip(os.sep) or path)
-    if not name:  # a drive or filesystem root has no final component to keep
-        real = _dir_real_path(path)
-    else:
-        real_parent = _dir_real_path(parent)
-        real = os.path.join(real_parent, name) if real_parent else None
-    if real is None:
-        return None
-    return os.path.normcase(os.path.normpath(real)).rstrip(os.sep) + os.sep
+    separator, or None. Only ``anchor`` (the user's profile root, which may be relocated
+    by a link) is resolved; everything below it stays as written, so a link anywhere
+    under the profile opens a file that resolves elsewhere and fails the prefix test.
+    A ``within`` outside ``anchor`` is compared as written."""
+    path = os.path.normcase(os.path.abspath(str(within)))
+    if anchor is not None:
+        anchor_path = os.path.normcase(os.path.abspath(str(anchor)))
+        prefix = anchor_path.rstrip(os.sep) + os.sep
+        if (path + os.sep).startswith(prefix):
+            real = _dir_real_path(anchor_path)
+            if real is None:
+                return None
+            path = os.path.join(os.path.normcase(os.path.normpath(real)), path[len(prefix):])
+    return os.path.normpath(path).rstrip(os.sep) + os.sep
 
 
 def read_rule_file_contained(
     rule_file: Path, containment_root, *, allow_symlink: bool = False,
-    check_owner: bool = True, max_size: int = MAX_CONFIG_FILE_SIZE, within=None
+    check_owner: bool = True, max_size: int = MAX_CONFIG_FILE_SIZE, within=None, within_anchor=None
 ) -> Optional[Tuple[str, bool, int, str]]:
     """Read a rule file's text through the safe boundary, or None if refused.
 
@@ -473,10 +473,9 @@ def read_rule_file_contained(
     ``allow_symlink=True`` (the user's own global rules) follows the link so a dotfile
     manager works, then contains the resolved descriptor to the home. The file must be
     a regular file, and the root's owner unless ``check_owner=False``. ``within`` also
-    requires the opened file to sit under that directory. Its ancestors are resolved, so a
-    project reached through a relocated profile (``C:\\Users`` -> ``D:\\Users``) still reads, but its
-    own final component is kept as written: that directory swapped for a link resolves
-    elsewhere and is refused. Never raises.
+    requires the opened file to sit under that directory as written. ``within_anchor``
+    names the user's profile root, which alone is resolved, so a profile relocated by a link
+    (``C:\\Users`` -> ``D:\\Users``) still reads. Never raises.
     """
     fd = None
     try:
@@ -486,7 +485,7 @@ def read_rule_file_contained(
         fd, st = opened
         if within is not None:
             real = _fd_real_path(fd)
-            base = _within_base(within)
+            base = _within_base(within, within_anchor)
             if real is None or base is None or not os.path.normcase(os.path.normpath(real)).startswith(base):
                 logger.info(f"Refusing rule file {rule_file}: opened outside {within}")
                 return None

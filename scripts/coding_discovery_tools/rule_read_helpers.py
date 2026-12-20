@@ -443,30 +443,9 @@ def sha256_file_contained(rule_file: Path, containment_root, *, allow_symlink: b
         return None
 
 
-def _within_base(within, anchor=None) -> Optional[str]:
-    """Where an opened file must sit for ``within=``, as a normalised prefix ending in a
-    separator, or None. Only the parent of ``anchor`` (a profile directory, whose parent
-    such as ``C:\\Users`` may be relocated by a link) is resolved; the profile's own name
-    and everything below stay as written, so a link at or under the profile opens a file
-    that resolves elsewhere and fails the prefix test. A ``within`` outside ``anchor`` is
-    compared as written."""
-    path = os.path.normcase(os.path.abspath(str(within)))
-    if anchor is not None:
-        anchor_path = os.path.normcase(os.path.abspath(str(anchor))).rstrip(os.sep)
-        prefix = anchor_path + os.sep
-        parent, name = os.path.split(anchor_path)
-        if name and parent and (path + os.sep).startswith(prefix):
-            real_parent = _dir_real_path(parent)
-            if real_parent is None:
-                return None
-            real = os.path.join(os.path.normcase(os.path.normpath(real_parent)), name)
-            path = os.path.join(real, path[len(prefix):])
-    return os.path.normpath(path).rstrip(os.sep) + os.sep
-
-
 def read_rule_file_contained(
     rule_file: Path, containment_root, *, allow_symlink: bool = False,
-    check_owner: bool = True, max_size: int = MAX_CONFIG_FILE_SIZE, within=None, within_anchor=None
+    check_owner: bool = True, max_size: int = MAX_CONFIG_FILE_SIZE, within=None
 ) -> Optional[Tuple[str, bool, int, str]]:
     """Read a rule file's text through the safe boundary, or None if refused.
 
@@ -476,9 +455,7 @@ def read_rule_file_contained(
     ``allow_symlink=True`` (the user's own global rules) follows the link so a dotfile
     manager works, then contains the resolved descriptor to the home. The file must be
     a regular file, and the root's owner unless ``check_owner=False``. ``within`` also
-    requires the opened file to sit under that directory as written. ``within_anchor``
-    names the user's profile root, which alone is resolved, so a profile relocated by a link
-    (``C:\\Users`` -> ``D:\\Users``) still reads. Never raises.
+    requires the opened file to sit under that path as written, never re-resolved. Never raises.
     """
     fd = None
     try:
@@ -488,8 +465,8 @@ def read_rule_file_contained(
         fd, st = opened
         if within is not None:
             real = _fd_real_path(fd)
-            base = _within_base(within, within_anchor)
-            if real is None or base is None or not os.path.normcase(os.path.normpath(real)).startswith(base):
+            base = os.path.normcase(os.path.abspath(str(within))).rstrip(os.sep) + os.sep
+            if real is None or not os.path.normcase(os.path.normpath(real)).startswith(base):
                 logger.info(f"Refusing rule file {rule_file}: opened outside {within}")
                 return None
         size = st.st_size

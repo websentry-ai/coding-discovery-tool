@@ -6,15 +6,16 @@ on the user's machine, grouping them by project root.
 """
 
 import logging
+import os
 from pathlib import Path
-from typing import List, Dict, Optional, Tuple
+from typing import List, Dict
 
 from ...coding_tool_base import BaseClineRulesExtractor
 from ...rule_read_helpers import read_rule_file_contained
+from ...utils import windows_user_homes
 from ...windows_extraction_helpers import (
     add_rule_to_project,
     build_project_list,
-    registry_profile_paths,
     walk_for_tool_directories,
 )
 
@@ -52,38 +53,6 @@ def find_cline_project_root(rule_file: Path) -> Path:
     return parent
 
 
-_registry_cache: Optional[Tuple[Path, ...]] = None
-
-
-def _registry_profiles() -> Tuple[Path, ...]:
-    """Local profile directories in the OS profile list (admin-writable only). Cached for
-    the process; an incomplete read is cached too (fails closed) and warned about once."""
-    global _registry_cache
-    if _registry_cache is not None:
-        return _registry_cache
-    paths, complete = registry_profile_paths()
-    profiles = tuple(p for p in paths if not str(p).startswith("\\\\"))
-    _registry_cache = profiles
-    if not complete:
-        logger.warning("Profile list read was incomplete; relocated profiles may be skipped")
-    return profiles
-
-
-def _trusted_profiles() -> List[Path]:
-    """The running user's home plus the OS-recorded profiles: the only roots that may be links."""
-    try:
-        return [Path.home(), *_registry_profiles()]
-    except RuntimeError:
-        return list(_registry_profiles())
-
-
-def _profile_root(project_root) -> Optional[Path]:
-    """The trusted profile directory holding ``project_root`` (the deepest match), or None."""
-    path = Path(str(project_root))
-    matches = [p for p in _trusted_profiles() if path.is_relative_to(p)]
-    return max(matches, key=lambda p: len(p.parts), default=None)
-
-
 class WindowsClineRulesExtractor(BaseClineRulesExtractor):
     """Extractor for Cline rules on Windows systems."""
 
@@ -107,9 +76,29 @@ class WindowsClineRulesExtractor(BaseClineRulesExtractor):
         
         logger.info(f"Searching for Cline rules from root: {root_path}")
         self._extract_project_level_rules(root_path, projects_by_root)
+        self._extract_relocated_profiles(projects_by_root)
 
         # Convert dictionary to list of project objects
         return build_project_list(projects_by_root)
+
+    def _extract_relocated_profiles(self, projects_by_root: Dict[str, List[Dict]]) -> None:
+        """Scan each profile that a link or junction relocates (``C:\\Users`` -> ``D:\\Users``)
+        at its real location. Its projects then carry real paths, which the containment
+        check compares as written, so no redirected parent is ever trusted at read time."""
+        try:
+            homes = [Path.home(), *windows_user_homes().values()]
+        except (RuntimeError, OSError):
+            return
+        scanned = []
+        for home in homes:
+            real = os.path.realpath(str(home))
+            key = os.path.normcase(real)
+            if key == os.path.normcase(os.path.abspath(str(home))) or any(
+                    key == s or key.startswith(s.rstrip(os.sep) + os.sep) for s in scanned):
+                continue
+            scanned.append(key)
+            logger.info(f"Searching for Cline rules in relocated profile: {real}")
+            self._extract_project_level_rules(Path(real), projects_by_root)
 
     def _extract_global_rules(self, projects_by_root: Dict[str, List[Dict]]) -> None:
         """
@@ -160,10 +149,8 @@ class WindowsClineRulesExtractor(BaseClineRulesExtractor):
             if user_home is not None:
                 contained = read_rule_file_contained(rule_file, user_home, allow_symlink=True)
             else:
-                # The opened file must sit under the walked path as written; only the listed profile root may be a link.
-                contained = read_rule_file_contained(
-                    rule_file, project_root, allow_symlink=False,
-                    within=project_root, within_anchor=_profile_root(project_root))
+                # within= checks the opened handle against the walked path, so a project dir swapped for a junction is refused.
+                contained = read_rule_file_contained(rule_file, project_root, allow_symlink=False, within=project_root)
             if contained is None:
                 return None
             content, truncated, size, last_modified = contained

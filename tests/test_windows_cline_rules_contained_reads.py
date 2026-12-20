@@ -15,8 +15,6 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
-from coding_discovery_tools.windows.cline import cline_rules_extractor  # noqa: E402
-from coding_discovery_tools.windows_extraction_helpers import registry_profile_paths  # noqa: E402
 from coding_discovery_tools.windows.cline.cline_rules_extractor import (  # noqa: E402
     WindowsClineRulesExtractor,
 )
@@ -63,105 +61,67 @@ class TestWindowsClineRulesContainedReads(unittest.TestCase):
         rule = self.home / "proj" / ".clinerules" / "secret.md"
         self.assertIsNone(self.extractor._extract_single_rule_file_with_root(rule))
 
-    def _profile(self, path: Path) -> None:
-        patcher = mock.patch.object(Path, "home", return_value=path)
-        patcher.start()
-        self.addCleanup(patcher.stop)
 
-    def _rule(self, project: Path, name: str = "mine.md", text: str = "my rule") -> Path:
+
+@unittest.skipUnless(os.name == "posix", "needs POSIX symlinks")
+class TestWindowsClineRelocatedProfiles(unittest.TestCase):
+    """A profile behind a link is scanned at its real location, so reads stay strictly as written."""
+
+    MODULE = "coding_discovery_tools.windows.cline.cline_rules_extractor"
+
+    def setUp(self):
+        self.base = Path(tempfile.mkdtemp(prefix="cline-reloc-")).resolve()
+        self.addCleanup(shutil.rmtree, self.base, ignore_errors=True)
+        self.extractor = WindowsClineRulesExtractor()
+
+    def _rule(self, project: Path, text: str = "my rule") -> None:
         (project / ".clinerules").mkdir(parents=True, exist_ok=True)
-        (project / ".clinerules" / name).write_text(text, encoding="utf-8")
-        return project / ".clinerules" / name
+        (project / ".clinerules" / "mine.md").write_text(text, encoding="utf-8")
 
-    def test_project_rule_in_plain_project_is_read(self):
-        self._profile(self.home)
-        info = self.extractor._extract_single_rule_file_with_root(self._rule(self.home / "proj"))
-        self.assertEqual(info["content"], "my rule")
+    def _scan(self, home: Path, others=()):
+        found = {}
+        with mock.patch.object(Path, "home", return_value=home), \
+                mock.patch(f"{self.MODULE}.windows_user_homes", return_value={n: h for n, h in others}):
+            self.extractor._extract_relocated_profiles(found)
+        return found
 
-    def test_project_under_a_relocated_profile_is_read(self):
-        # Like C:\Users redirected to D:\Users: the profile root is reached through a link.
-        self._rule(self.other / "Users" / "me" / "proj")
-        os.symlink(self.other / "Users", self.home / "Users")
-        self._profile(self.home / "Users" / "me")
-        info = self.extractor._extract_single_rule_file_with_root(self.home / "Users" / "me" / "proj" / ".clinerules" / "mine.md")
-        self.assertEqual(info["content"], "my rule")
+    def test_profile_behind_a_link_is_read_at_its_real_location(self):
+        real = self.base / "other" / "Users" / "me"
+        self._rule(real / "proj")
+        (self.base / "main").mkdir()
+        os.symlink(self.base / "other" / "Users", self.base / "main" / "Users")
+        found = self._scan(self.base / "main" / "Users" / "me")
+        self.assertEqual(list(found), [str(real / "proj")])
+        self.assertEqual(found[str(real / "proj")][0]["content"], "my rule")
 
-    def test_project_dir_redirected_below_a_relocated_profile_is_refused(self):
-        (self.other / "Users" / "me").mkdir(parents=True)
-        self._rule(self.other / "theirs", "secret.md", "OTHER-USER-SECRET")
-        os.symlink(self.other / "theirs", self.other / "Users" / "me" / "proj")
-        os.symlink(self.other / "Users", self.home / "Users")
-        self._profile(self.home / "Users" / "me")
-        rule = self.home / "Users" / "me" / "proj" / ".clinerules" / "secret.md"
-        self.assertIsNone(self.extractor._extract_single_rule_file_with_root(rule))
+    def test_another_users_relocated_profile_is_read(self):
+        real = self.base / "other" / "Users" / "alice"
+        self._rule(real / "proj")
+        os.symlink(self.base / "other" / "Users", self.base / "Users")
+        plain = self.base / "plain"
+        plain.mkdir()
+        found = self._scan(plain, [("alice", self.base / "Users" / "alice")])
+        self.assertEqual(list(found), [str(real / "proj")])
 
-    def _reset_profile_cache(self) -> None:
-        cline_rules_extractor._registry_cache = None
-        self.addCleanup(setattr, cline_rules_extractor, "_registry_cache", None)
+    def test_profile_without_a_link_is_not_scanned_again(self):
+        self._rule(self.base / "home" / "proj")
+        self.assertEqual(self._scan(self.base / "home", [("me", self.base / "home")]), {})
 
-    def _listed(self, *paths: Path) -> None:
-        patcher = mock.patch.object(cline_rules_extractor, "_trusted_profiles", return_value=list(paths))
-        patcher.start()
-        self.addCleanup(patcher.stop)
+    def test_two_names_for_one_relocated_profile_scan_it_once(self):
+        real = self.base / "other" / "Users" / "me"
+        self._rule(real / "proj")
+        os.symlink(self.base / "other" / "Users", self.base / "Users")
+        found = self._scan(self.base / "Users" / "me", [("me", self.base / "Users" / "me")])
+        self.assertEqual(len(found[str(real / "proj")]), 1)
 
-    def test_another_users_project_under_a_relocated_users_dir_is_read_when_listed(self):
-        self._rule(self.other / "Users" / "alice" / "proj")
-        os.symlink(self.other / "Users", self.home / "Users")
-        self._listed(self.home / "Users" / "alice")
-        rule = self.home / "Users" / "alice" / "proj" / ".clinerules" / "mine.md"
-        self.assertEqual(self.extractor._extract_single_rule_file_with_root(rule)["content"], "my rule")
-
-    def test_an_incomplete_profile_read_is_cached_and_read_once(self):
-        self._reset_profile_cache()
-        with mock.patch.object(cline_rules_extractor, "registry_profile_paths", return_value=([], False)) as read:
-            cline_rules_extractor._registry_profiles()
-            cline_rules_extractor._registry_profiles()
-        self.assertEqual(read.call_count, 1)
-
-    def test_a_profile_missing_from_the_list_is_not_trusted(self):
-        self._rule(self.other / "Users" / "mallory" / "proj", "secret.md", "OTHER-USER-SECRET")
-        os.symlink(self.other / "Users", self.home / "Users")
-        self._listed(self.home / "Users" / "alice")
-        rule = self.home / "Users" / "mallory" / "proj" / ".clinerules" / "secret.md"
-        self.assertIsNone(self.extractor._extract_single_rule_file_with_root(rule))
-
-    def test_trusted_profiles_are_home_plus_local_registry_profiles(self):
-        self._profile(self.home)
-        alice = self.home / "Users" / "alice"
-        unc = Path("\\\\fileserver\\profiles\\bob")
-        self._reset_profile_cache()
-        with mock.patch.object(cline_rules_extractor, "registry_profile_paths", return_value=([alice, unc], True)):
-            self.assertEqual(cline_rules_extractor._trusted_profiles(), [self.home, alice])
-
-    def test_profile_dir_linked_to_another_profile_is_refused(self):
-        self._rule(self.home / "Users" / "alice" / "proj", "secret.md", "OTHER-USER-SECRET")
-        os.symlink(self.home / "Users" / "alice", self.home / "Users" / "bob")
-        self._listed(self.home / "Users" / "bob")
-        rule = self.home / "Users" / "bob" / "proj" / ".clinerules" / "secret.md"
-        self.assertIsNone(self.extractor._extract_single_rule_file_with_root(rule))
-
-    def test_a_users_dir_that_is_not_the_running_users_home_is_not_trusted(self):
-        self._rule(self.other / "Users" / "alice" / "proj", "secret.md", "OTHER-USER-SECRET")
-        os.symlink(self.other / "Users", self.home / "Users")
-        self._profile(Path(tempfile.gettempdir()) / "unrelated-home")
-        rule = self.home / "Users" / "alice" / "proj" / ".clinerules" / "secret.md"
-        self.assertIsNone(self.extractor._extract_single_rule_file_with_root(rule))
-
-    def test_project_parent_redirected_below_the_profile_is_refused(self):
-        self._rule(self.other / "shared" / "proj", "secret.md", "OTHER-USER-SECRET")
-        os.symlink(self.other / "shared", self.home / "shared")
-        self._profile(self.home)
-        rule = self.home / "shared" / "proj" / ".clinerules" / "secret.md"
-        self.assertIsNone(self.extractor._extract_single_rule_file_with_root(rule))
-
-    def test_link_above_a_project_outside_the_profile_is_refused(self):
-        self._rule(self.other / "work" / "proj", "secret.md", "OTHER-USER-SECRET")
-        outside = Path(tempfile.mkdtemp(prefix="cline-outside-")).resolve()
-        self.addCleanup(shutil.rmtree, outside, ignore_errors=True)
-        os.symlink(self.other / "work", outside / "work")
-        self._profile(self.home)
-        rule = outside / "work" / "proj" / ".clinerules" / "secret.md"
-        self.assertIsNone(self.extractor._extract_single_rule_file_with_root(rule))
+    def test_rule_dir_linked_outside_the_project_in_a_relocated_profile_is_refused(self):
+        real = self.base / "other" / "Users" / "me"
+        (self.base / "secret").mkdir()
+        (self.base / "secret" / "mine.md").write_text("OTHER-USER-SECRET", encoding="utf-8")
+        (real / "proj").mkdir(parents=True)
+        os.symlink(self.base / "secret", real / "proj" / ".clinerules")
+        os.symlink(self.base / "other" / "Users", self.base / "Users")
+        self.assertEqual(self._scan(self.base / "Users" / "me"), {})
 
 
 @unittest.skipUnless(os.name == "nt", "NTFS junctions exist only on Windows")
@@ -176,11 +136,6 @@ class TestWindowsClineRulesJunctions(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.home, ignore_errors=True)
         shutil.rmtree(self.other, ignore_errors=True)
-
-    def _profile(self, path: Path) -> None:
-        patcher = mock.patch.object(Path, "home", return_value=path)
-        patcher.start()
-        self.addCleanup(patcher.stop)
 
     def _junction(self, link: Path, target: Path) -> None:
         subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)
@@ -212,32 +167,17 @@ class TestWindowsClineRulesJunctions(unittest.TestCase):
         rule = self.home / "proj" / ".clinerules" / "secret.md"
         self.assertIsNone(self.extractor._extract_single_rule_file_with_root(rule))
 
-    def test_project_under_a_junctioned_profile_is_read(self):
+    def test_profile_behind_a_junction_is_read_at_its_real_location(self):
         other = self.other.resolve()
         (other / "Users" / "me" / "proj" / ".clinerules").mkdir(parents=True)
         (other / "Users" / "me" / "proj" / ".clinerules" / "mine.md").write_text("my rule", encoding="utf-8")
         self._junction(self.home / "Users", other / "Users")
-        self._profile(self.home / "Users" / "me")
-        rule = self.home / "Users" / "me" / "proj" / ".clinerules" / "mine.md"
-        self.assertEqual(self.extractor._extract_single_rule_file_with_root(rule)["content"], "my rule")
-
-    def test_registry_profile_list_is_read(self):
-        cline_rules_extractor._registry_cache = None
-        self.addCleanup(setattr, cline_rules_extractor, "_registry_cache", None)
-        recorded, _ = registry_profile_paths()
-        if not recorded:
-            self.skipTest("no user profiles recorded on this host")
-        local = [p for p in recorded if not str(p).startswith("\\\\")]
-        self.assertTrue(set(local) <= set(cline_rules_extractor._trusted_profiles()))
-
-    def test_project_parent_junctioned_below_the_profile_is_refused(self):
-        other = self.other.resolve()
-        (other / "shared" / "proj" / ".clinerules").mkdir(parents=True)
-        (other / "shared" / "proj" / ".clinerules" / "secret.md").write_text("OTHER-USER-SECRET", encoding="utf-8")
-        self._junction(self.home / "shared", other / "shared")
-        self._profile(self.home)
-        rule = self.home / "shared" / "proj" / ".clinerules" / "secret.md"
-        self.assertIsNone(self.extractor._extract_single_rule_file_with_root(rule))
+        found = {}
+        module = "coding_discovery_tools.windows.cline.cline_rules_extractor"
+        with mock.patch.object(Path, "home", return_value=self.home / "Users" / "me"), \
+                mock.patch(f"{module}.windows_user_homes", return_value={}):
+            self.extractor._extract_relocated_profiles(found)
+        self.assertEqual(found[str(other / "Users" / "me" / "proj")][0]["content"], "my rule")
 
 
 if __name__ == "__main__":

@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
 from coding_discovery_tools.windows.cline.cline_rules_extractor import (  # noqa: E402
     WindowsClineRulesExtractor,
+    _redirect_is_trusted,
 )
 
 
@@ -73,6 +74,9 @@ class TestWindowsClineRelocatedProfiles(unittest.TestCase):
         self.base = Path(tempfile.mkdtemp(prefix="cline-reloc-")).resolve()
         self.addCleanup(shutil.rmtree, self.base, ignore_errors=True)
         self.extractor = WindowsClineRulesExtractor()
+        trust = mock.patch(f"{self.MODULE}._redirect_is_trusted", return_value=True)
+        trust.start()
+        self.addCleanup(trust.stop)
 
     def _rule(self, project: Path, text: str = "my rule") -> None:
         (project / ".clinerules").mkdir(parents=True, exist_ok=True)
@@ -157,6 +161,19 @@ class TestWindowsClineRelocatedProfiles(unittest.TestCase):
             projects = self.extractor.extract_all_cline_rules()
         self.assertEqual([p["project_root"] for p in projects], ["P"])
 
+    def test_a_redirect_below_the_top_level_is_not_followed(self):
+        real = self.base / "other" / "Users" / "me"
+        self._rule(real / "proj")
+        os.symlink(self.base / "other" / "Users", self.base / "Users")
+        with mock.patch(f"{self.MODULE}._redirect_is_trusted", return_value=False):
+            self.assertEqual(self._scan(self.base / "Users" / "me"), {})
+
+    def test_only_a_top_level_parent_counts_as_trusted(self):
+        root = Path(self.base.anchor)
+        self.assertTrue(_redirect_is_trusted(root / "Users" / "me"))
+        self.assertFalse(_redirect_is_trusted(root / "work" / "Users" / "me"))
+        self.assertFalse(_redirect_is_trusted(root / "me"))
+
     def test_rule_dir_linked_outside_the_project_in_a_relocated_profile_is_refused(self):
         real = self.base / "other" / "Users" / "me"
         (self.base / "secret").mkdir()
@@ -218,6 +235,7 @@ class TestWindowsClineRulesJunctions(unittest.TestCase):
         found = {}
         module = "coding_discovery_tools.windows.cline.cline_rules_extractor"
         with mock.patch.object(Path, "home", return_value=self.home / "Users" / "me"), \
+                mock.patch(f"{module}._redirect_is_trusted", return_value=True), \
                 mock.patch(f"{module}.windows_user_homes", return_value={}):
             self.extractor._extract_relocated_profiles(found)
         self.assertEqual([r[0]["content"] for k, r in found.items() if os.path.normcase(k) == os.path.normcase(str(other / "Users" / "me" / "proj"))], ["my rule"])

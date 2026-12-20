@@ -57,6 +57,13 @@ def _drive(path: str) -> str:
     return os.path.normcase(os.path.splitdrive(path)[0])
 
 
+def _redirect_is_trusted(home) -> bool:
+    """A redirect is followed only for ``<drive>\\<dir>\\<name>`` (``C:\\Users\\me``): its
+    parents are top-level and replacing them takes administrator rights. A redirect
+    further down is user-writable, so it fails closed."""
+    return len(Path(os.path.abspath(str(home))).parts) == 3
+
+
 class WindowsClineRulesExtractor(BaseClineRulesExtractor):
     """Extractor for Cline rules on Windows systems."""
 
@@ -103,8 +110,12 @@ class WindowsClineRulesExtractor(BaseClineRulesExtractor):
         for home in homes:
             try:
                 real = os.path.realpath(str(home))
-                if (os.path.normcase(real) != os.path.normcase(os.path.abspath(str(home)))
-                        or _drive(real) != drive):
+                if os.path.normcase(real) != os.path.normcase(os.path.abspath(str(home))):
+                    if _redirect_is_trusted(home):
+                        reals.add(real)
+                    else:
+                        logger.warning(f"Not following redirected profile {home}: only top-level redirects are trusted")
+                elif _drive(real) != drive:
                     reals.add(real)
             except (OSError, ValueError):
                 continue

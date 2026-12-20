@@ -60,6 +60,32 @@ class TestWindowsClineRulesContainedReads(unittest.TestCase):
         rule = self.home / "proj" / ".clinerules" / "secret.md"
         self.assertIsNone(self.extractor._extract_single_rule_file_with_root(rule))
 
+    def test_project_rule_in_plain_project_is_read(self):
+        (self.home / "proj" / ".clinerules").mkdir(parents=True)
+        (self.home / "proj" / ".clinerules" / "mine.md").write_text("my rule", encoding="utf-8")
+        info = self.extractor._extract_single_rule_file_with_root(self.home / "proj" / ".clinerules" / "mine.md")
+        self.assertIsNotNone(info)
+        self.assertEqual(info["content"], "my rule")
+
+    def test_project_reached_through_a_redirected_ancestor_is_read(self):
+        # Like C:\Users redirected to D:\Users: the project's own directory is real, an ancestor is a link.
+        (self.other / "Users" / "me" / "proj" / ".clinerules").mkdir(parents=True)
+        (self.other / "Users" / "me" / "proj" / ".clinerules" / "mine.md").write_text("my rule", encoding="utf-8")
+        os.symlink(self.other / "Users", self.home / "Users")
+        rule = self.home / "Users" / "me" / "proj" / ".clinerules" / "mine.md"
+        info = self.extractor._extract_single_rule_file_with_root(rule)
+        self.assertIsNotNone(info)
+        self.assertEqual(info["content"], "my rule")
+
+    def test_project_dir_redirected_below_a_redirected_ancestor_is_still_refused(self):
+        (self.other / "Users" / "me").mkdir(parents=True)
+        (self.other / "theirs" / ".clinerules").mkdir(parents=True)
+        (self.other / "theirs" / ".clinerules" / "secret.md").write_text("OTHER-USER-SECRET", encoding="utf-8")
+        os.symlink(self.other / "theirs", self.other / "Users" / "me" / "proj")
+        os.symlink(self.other / "Users", self.home / "Users")
+        rule = self.home / "Users" / "me" / "proj" / ".clinerules" / "secret.md"
+        self.assertIsNone(self.extractor._extract_single_rule_file_with_root(rule))
+
 
 
 @unittest.skipUnless(os.name == "nt", "NTFS junctions exist only on Windows")
@@ -104,6 +130,17 @@ class TestWindowsClineRulesJunctions(unittest.TestCase):
         self._junction(self.home / "proj", self.other / "theirs")
         rule = self.home / "proj" / ".clinerules" / "secret.md"
         self.assertIsNone(self.extractor._extract_single_rule_file_with_root(rule))
+
+    def test_project_reached_through_a_junctioned_ancestor_is_read(self):
+        # C:\Users redirected to D:\Users: the project's own directory is real, an ancestor is a junction.
+        other = self.other.resolve()
+        (other / "Users" / "me" / "proj" / ".clinerules").mkdir(parents=True)
+        (other / "Users" / "me" / "proj" / ".clinerules" / "mine.md").write_text("my rule", encoding="utf-8")
+        self._junction(self.home / "Users", other / "Users")
+        rule = self.home / "Users" / "me" / "proj" / ".clinerules" / "mine.md"
+        info = self.extractor._extract_single_rule_file_with_root(rule)
+        self.assertIsNotNone(info)
+        self.assertEqual(info["content"], "my rule")
 
 if __name__ == "__main__":
     unittest.main()

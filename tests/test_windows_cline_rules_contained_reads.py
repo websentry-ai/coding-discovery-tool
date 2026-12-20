@@ -15,6 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
+from coding_discovery_tools.windows.cline import cline_rules_extractor  # noqa: E402
 from coding_discovery_tools.windows.cline.cline_rules_extractor import (  # noqa: E402
     WindowsClineRulesExtractor,
 )
@@ -92,6 +93,29 @@ class TestWindowsClineRulesContainedReads(unittest.TestCase):
         self._profile(self.home / "Users" / "me")
         rule = self.home / "Users" / "me" / "proj" / ".clinerules" / "secret.md"
         self.assertIsNone(self.extractor._extract_single_rule_file_with_root(rule))
+
+    def _listed(self, *paths: Path) -> None:
+        patcher = mock.patch.object(cline_rules_extractor, "_trusted_profiles", return_value=list(paths))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_another_users_project_under_a_relocated_users_dir_is_read_when_listed(self):
+        self._rule(self.other / "Users" / "alice" / "proj")
+        os.symlink(self.other / "Users", self.home / "Users")
+        self._listed(self.home / "Users" / "alice")
+        rule = self.home / "Users" / "alice" / "proj" / ".clinerules" / "mine.md"
+        self.assertEqual(self.extractor._extract_single_rule_file_with_root(rule)["content"], "my rule")
+
+    def test_a_profile_missing_from_the_list_is_not_trusted(self):
+        self._rule(self.other / "Users" / "mallory" / "proj", "secret.md", "OTHER-USER-SECRET")
+        os.symlink(self.other / "Users", self.home / "Users")
+        self._listed(self.home / "Users" / "alice")
+        rule = self.home / "Users" / "mallory" / "proj" / ".clinerules" / "secret.md"
+        self.assertIsNone(self.extractor._extract_single_rule_file_with_root(rule))
+
+    def test_trusted_profiles_includes_the_running_users_home(self):
+        self._profile(self.home)
+        self.assertIn(self.home, cline_rules_extractor._trusted_profiles())
 
     def test_a_users_dir_that_is_not_the_running_users_home_is_not_trusted(self):
         self._rule(self.other / "Users" / "alice" / "proj", "secret.md", "OTHER-USER-SECRET")
@@ -173,6 +197,11 @@ class TestWindowsClineRulesJunctions(unittest.TestCase):
         self._profile(self.home / "Users" / "me")
         rule = self.home / "Users" / "me" / "proj" / ".clinerules" / "mine.md"
         self.assertEqual(self.extractor._extract_single_rule_file_with_root(rule)["content"], "my rule")
+
+    def test_registry_profile_list_is_read(self):
+        profiles = cline_rules_extractor._trusted_profiles()
+        self.assertGreater(len(profiles), 1)
+        self.assertTrue(all(isinstance(p, Path) and p.is_absolute() for p in profiles))
 
     def test_project_parent_junctioned_below_the_profile_is_refused(self):
         other = self.other.resolve()

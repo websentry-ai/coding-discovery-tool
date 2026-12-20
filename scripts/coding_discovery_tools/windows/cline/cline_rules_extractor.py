@@ -6,6 +6,7 @@ on the user's machine, grouping them by project root.
 """
 
 import logging
+import os
 from pathlib import Path
 from typing import List, Dict, Optional
 
@@ -51,14 +52,32 @@ def find_cline_project_root(rule_file: Path) -> Path:
     return parent
 
 
-def _profile_root(project_root) -> Optional[Path]:
-    """The running user's home when ``project_root`` is under it, else None. Home comes
-    from the environment, not the disk walk, so it is the only root trusted to be a link."""
+def _trusted_profiles() -> List[Path]:
+    """Profile directories the OS lists (registry ProfileList, admin-writable only) plus
+    the running user's home. Only these may be reached through a link."""
+    profiles: List[Path] = []
     try:
-        home = Path.home()
-        return home if Path(str(project_root)).is_relative_to(home) else None
+        profiles.append(Path.home())
     except RuntimeError:
-        return None
+        pass
+    try:
+        import winreg
+        key_path = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key_path) as key:
+            for i in range(winreg.QueryInfoKey(key)[0]):
+                with winreg.OpenKey(key, winreg.EnumKey(key, i)) as sub:
+                    value, _ = winreg.QueryValueEx(sub, "ProfileImagePath")
+                    profiles.append(Path(os.path.expandvars(value)))
+    except (ImportError, OSError):
+        pass
+    return profiles
+
+
+def _profile_root(project_root) -> Optional[Path]:
+    """The trusted profile directory holding ``project_root`` (the deepest match), or None."""
+    path = Path(str(project_root))
+    matches = [p for p in _trusted_profiles() if path.is_relative_to(p)]
+    return max(matches, key=lambda p: len(p.parts), default=None)
 
 
 class WindowsClineRulesExtractor(BaseClineRulesExtractor):

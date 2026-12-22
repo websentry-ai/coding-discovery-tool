@@ -112,13 +112,108 @@ def safe_exec_argv(command: list) -> Optional[list]:
 
 
 def _in_admin_only_windows_dir(path: str) -> bool:
-    """True if ``path`` is under Program Files or System32, which a standard user cannot write."""
+    """True if ``path`` is under Program Files or System32 and only admins can write it or any folder up to that root."""
     from .windows_extraction_helpers import _under
-    roots = [str(root) for root in windows_program_files_roots()]
+    roots = _trusted_program_files_roots()
     system_dir = _windows_system_dir()
     if system_dir:
         roots.append(system_dir)
-    return any(_under(path, root) for root in roots)
+    root = next((root for root in roots if _under(path, root)), None)
+    if root is None:
+        return False
+    target = path
+    while _under(target, root):
+        if not _only_admins_can_write(target):
+            return False
+        parent = os.path.dirname(target)
+        if parent == target:
+            break
+        target = parent
+    return True
+
+
+def _trusted_program_files_roots() -> List[str]:
+    """Program Files roots from HKLM, which the launching process's environment cannot redefine."""
+    try:
+        import winreg
+        roots = []
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion",
+                            0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+            for name in ("ProgramW6432Dir", "ProgramFilesDir", "ProgramFilesDir (x86)"):
+                try:
+                    value, kind = winreg.QueryValueEx(key, name)
+                except OSError:
+                    continue
+                # REG_EXPAND_SZ would need the environment to expand.
+                if kind == winreg.REG_SZ and value:
+                    roots.append(value)
+        return roots
+    except (ImportError, OSError):
+        return []
+
+
+# SYSTEM, Administrators, TrustedInstaller.
+_WINDOWS_ADMIN_SIDS = frozenset((
+    "S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"))
+# Write data, append data or add subfolder, delete child, delete, write DACL, write owner, generic all, generic write.
+_WINDOWS_WRITE_RIGHTS = 0x2 | 0x4 | 0x40 | 0x10000 | 0x40000 | 0x80000 | 0x10000000 | 0x40000000
+
+
+def _only_admins_can_write(path: str) -> bool:
+    """True if an admin SID owns ``path`` and no other SID holds a write right on it. Fails closed."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        void_p = ctypes.POINTER(ctypes.c_void_p)
+        advapi32.GetNamedSecurityInfoW.argtypes = [wintypes.LPCWSTR, ctypes.c_int, wintypes.DWORD,
+                                                   void_p, void_p, void_p, void_p, void_p]
+        advapi32.GetNamedSecurityInfoW.restype = wintypes.DWORD
+        advapi32.GetAce.argtypes = [ctypes.c_void_p, wintypes.DWORD, void_p]
+        advapi32.GetAce.restype = wintypes.BOOL
+        advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, void_p]
+        advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
+        kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+        kernel32.LocalFree.restype = ctypes.c_void_p
+
+        def sid_text(sid) -> Optional[str]:
+            text = ctypes.c_void_p()
+            if not advapi32.ConvertSidToStringSidW(sid, ctypes.byref(text)):
+                return None
+            try:
+                return ctypes.wstring_at(text.value)
+            finally:
+                kernel32.LocalFree(text)
+
+        owner, dacl, descriptor = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+        # SE_FILE_OBJECT; OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION.
+        if advapi32.GetNamedSecurityInfoW(path, 1, 0x1 | 0x4, ctypes.byref(owner), None,
+                                          ctypes.byref(dacl), None, ctypes.byref(descriptor)):
+            return False
+        try:
+            # A null DACL grants everyone full access.
+            if sid_text(owner) not in _WINDOWS_ADMIN_SIDS or not dacl.value:
+                return False
+            ace_count = ctypes.cast(dacl.value + 4, ctypes.POINTER(wintypes.WORD)).contents.value
+            for index in range(ace_count):
+                ace = ctypes.c_void_p()
+                if not advapi32.GetAce(dacl, index, ctypes.byref(ace)):
+                    return False
+                ace_type, ace_flags = ctypes.cast(ace.value, ctypes.POINTER(ctypes.c_ubyte * 2)).contents
+                # Inherit-only and deny entries grant nothing on this object.
+                if ace_flags & 0x8 or ace_type in (1, 6, 10):
+                    continue
+                if ace_type not in (0, 9):
+                    return False
+                mask = ctypes.cast(ace.value + 4, ctypes.POINTER(wintypes.DWORD)).contents.value
+                if mask & _WINDOWS_WRITE_RIGHTS and sid_text(ace.value + 8) not in _WINDOWS_ADMIN_SIDS:
+                    return False
+            return True
+        finally:
+            kernel32.LocalFree(descriptor)
+    except (OSError, ValueError, AttributeError):
+        return False
 
 
 def safe_shell_argv(command: list) -> Optional[list]:

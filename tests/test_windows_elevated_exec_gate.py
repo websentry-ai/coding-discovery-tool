@@ -35,11 +35,13 @@ class ElevatedWindowsScanExecGate(unittest.TestCase):
         self.profile_exe = self._touch(root / "Users" / "bob" / ".local" / "bin" / "claude.exe")
         self.admin_exe = self._touch(self.program_files / "ClaudeCode" / "claude.exe")
         self.elevated = True
+        self.admin_only_acl = True
         for target, kwargs in (
             ("platform.system", {"return_value": "Windows"}),
             ("_running_as_root", {"side_effect": lambda: self.elevated}),
-            ("windows_program_files_roots", {"return_value": [self.program_files]}),
+            ("_trusted_program_files_roots", {"side_effect": lambda: [str(self.program_files)]}),
             ("_windows_system_dir", {"return_value": None}),
+            ("_only_admins_can_write", {"side_effect": lambda path: self.admin_only_acl}),
         ):
             p = patch(f"{_MOD}.{target}", **kwargs)
             p.start()
@@ -60,6 +62,12 @@ class ElevatedWindowsScanExecGate(unittest.TestCase):
         with patch(f"{_MOD}.subprocess.run", return_value=_DONE) as run:
             self.assertEqual(utils.run_command([self.admin_exe, "--version"]), "1.2.3")
         self.assertEqual(run.call_args.args[0], [self.admin_exe, "--version"])
+
+    def test_program_files_binary_a_user_can_write_is_not_run(self):
+        self.admin_only_acl = False
+        with patch(f"{_MOD}.subprocess.run", return_value=_DONE) as run:
+            self.assertIsNone(utils.run_command([self.admin_exe, "--version"]))
+        run.assert_not_called()
 
     def test_unelevated_scan_runs_profile_binary_unchanged(self):
         self.elevated = False

@@ -355,6 +355,10 @@ class TestGetClaudeSubscriptionType(unittest.TestCase):
         )
         helpers.start()
         self.addCleanup(helpers.stop)
+        # Pins a non-elevated scan; CI's Windows runner is elevated.
+        unelevated = patch("scripts.coding_discovery_tools.utils._running_as_root", return_value=False)
+        unelevated.start()
+        self.addCleanup(unelevated.stop)
         patcher = patch(
             "scripts.coding_discovery_tools.utils._get_plan_from_keychain",
             return_value=None,

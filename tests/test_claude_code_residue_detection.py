@@ -599,6 +599,11 @@ class TestWindowsClaudeVersionProbe(unittest.TestCase):
         utils_mod._SENTRY_DSN = ""
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+        # Pins a non-elevated scan; CI's Windows runner is elevated.
+        for target, value in (("_running_as_root", False), ("_windows_system_dir", r"C:\Windows\System32")):
+            p = patch.object(utils_mod, target, return_value=value)
+            p.start()
+            self.addCleanup(p.stop)
 
     def _command_for(self, binary):
         from scripts.coding_discovery_tools.windows.claude_code import claude_code as mod
@@ -610,7 +615,8 @@ class TestWindowsClaudeVersionProbe(unittest.TestCase):
         self.assertEqual(self._command_for(r"C:\p\claude.exe"), [r"C:\p\claude.exe", "--version"])
 
     def test_no_binary_keeps_the_path_search(self):
-        self.assertEqual(self._command_for(None), ["cmd", "/c", "claude", "--version"])
+        cmd = os.path.join(r"C:\Windows\System32", "cmd.exe")
+        self.assertEqual(self._command_for(None), [cmd, "/c", "claude", "--version"])
 
     def test_shim_is_never_executed(self):
         """A profile dir may contain a cmd metacharacter (``C:\\Users\\a&b``), so a

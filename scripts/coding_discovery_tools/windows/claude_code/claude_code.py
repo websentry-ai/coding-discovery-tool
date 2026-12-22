@@ -4,6 +4,7 @@ Claude Code detection for Windows
 
 import json
 import logging
+import os
 from pathlib import Path
 from typing import Optional, Dict, List
 
@@ -64,15 +65,17 @@ class WindowsClaudeDetector(BaseToolDetector):
             output = run_command([str(path), "--version"], VERSION_TIMEOUT)
             return extract_version_number(output) if output else None
 
-        # Try cmd.exe
+        # Try cmd.exe, by its system path so a planted cmd in the cwd or PATH is never picked.
+        from ...utils import _running_as_root, _windows_system_dir
+        system_dir = _windows_system_dir()
         probe = safe_shell_argv(["claude", "--version"])
-        output = run_command(["cmd", "/c", *probe], VERSION_TIMEOUT) if probe else None
-        if output:
-            return extract_version_number(output)
+        if probe and system_dir:
+            output = run_command([os.path.join(system_dir, "cmd.exe"), "/c", *probe], VERSION_TIMEOUT)
+            if output:
+                return extract_version_number(output)
 
-        # npx as SYSTEM would fetch and run a package chosen by the user's .npmrc.
-        from ...windows_extraction_helpers import _running_as_local_system
-        if _running_as_local_system():
+        # npx elevated would fetch and run a package chosen by a user-writable .npmrc or PATH.
+        if _running_as_root():
             return None
         output = run_command(["npx", "@anthropic-ai/claude-code", "--version"], COMMAND_TIMEOUT)
         if output:

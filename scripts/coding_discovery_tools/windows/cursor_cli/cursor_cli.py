@@ -16,7 +16,7 @@ from typing import Optional, Dict
 from ...agent_host_identity import PRODUCT_GROK, agent_command_product
 from ...coding_tool_base import BaseToolDetector
 from ...constants import VERSION_TIMEOUT
-from ...utils import run_command, extract_version_number
+from ...utils import run_command, extract_version_number, safe_shell_argv
 
 logger = logging.getLogger(__name__)
 
@@ -79,12 +79,13 @@ class WindowsCursorCliDetector(BaseToolDetector):
             Version string or None if version cannot be determined
         """
         try:
+            command = safe_shell_argv([str(binary) if binary else "cursor-agent", "--version"])
+            if command is None:
+                return None
             if binary:
                 # Quote the path for cmd.exe: a bare argv list under shell=True
                 # splits a path containing spaces, so build one quoted string.
-                command = subprocess.list2cmdline([str(binary), "--version"])
-            else:
-                command = ["cursor-agent", "--version"]
+                command = subprocess.list2cmdline(command)
             result = subprocess.run(
                 command,
                 capture_output=True,

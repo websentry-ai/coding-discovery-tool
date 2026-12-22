@@ -1055,7 +1055,8 @@ class TestWindowsCopilotCliDetection(unittest.TestCase):
         would overflow the backend version column."""
         banner = "GitHub Copilot CLI 0.0.399.\nRun 'copilot update' to check for updates."
         fake = MagicMock(returncode=0, stdout=banner, stderr="")
-        with patch(f"{_WIN_DETECTOR_MOD}.subprocess.run", return_value=fake) as run:
+        with patch(f"{_WIN_DETECTOR_MOD}.subprocess.run", return_value=fake) as run, \
+                patch.object(utils_mod, "_running_as_root", return_value=False):
             version = WindowsCopilotCliDetector().get_version()
         self.assertEqual(version, "0.0.399")
         self.assertIs(run.call_args.kwargs.get("shell"), True)

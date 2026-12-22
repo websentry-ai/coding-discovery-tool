@@ -12,7 +12,7 @@ import shutil
 
 from ...coding_tool_base import BaseToolDetector
 from ...constants import VERSION_TIMEOUT
-from ...utils import run_command
+from ...utils import run_command, safe_shell_argv
 
 logger = logging.getLogger(__name__)
 
@@ -65,8 +65,11 @@ class WindowsCodexDetector(BaseToolDetector):
         try:
             # On Windows, npm-installed commands are .CMD files, so use shell=True
             import subprocess
+            command = safe_shell_argv(["codex", "--version"])
+            if command is None:
+                return None
             result = subprocess.run(
-                ["codex", "--version"],
+                command,
                 capture_output=True,
                 text=True,
                 timeout=VERSION_TIMEOUT,

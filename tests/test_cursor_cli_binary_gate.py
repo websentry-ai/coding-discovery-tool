@@ -323,6 +323,10 @@ class TestWindowsCursorCliVersion(unittest.TestCase):
             WindowsCursorCliDetector,
         )
         self.Detector = WindowsCursorCliDetector
+        # Pins a non-elevated scan; CI's Windows runner is elevated.
+        unelevated = patch("scripts.coding_discovery_tools.utils._running_as_root", return_value=False)
+        unelevated.start()
+        self.addCleanup(unelevated.stop)
 
     def test_version_from_resolved_binary_with_spaces_is_quoted(self):
         """An absolute binary path WITH SPACES is passed as a single properly

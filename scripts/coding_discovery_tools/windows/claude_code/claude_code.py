@@ -9,7 +9,7 @@ from typing import Optional, Dict, List
 
 from ...coding_tool_base import BaseToolDetector
 from ...constants import COMMAND_TIMEOUT, VERSION_TIMEOUT
-from ...utils import run_command, extract_version_number, resolve_windows_shortcut
+from ...utils import run_command, extract_version_number, resolve_windows_shortcut, safe_shell_argv
 from .claude_rules_extractor import WindowsClaudeRulesExtractor
 
 logger = logging.getLogger(__name__)
@@ -65,7 +65,8 @@ class WindowsClaudeDetector(BaseToolDetector):
             return extract_version_number(output) if output else None
 
         # Try cmd.exe
-        output = run_command(["cmd", "/c", "claude", "--version"], VERSION_TIMEOUT)
+        probe = safe_shell_argv(["claude", "--version"])
+        output = run_command(["cmd", "/c", *probe], VERSION_TIMEOUT) if probe else None
         if output:
             return extract_version_number(output)
 

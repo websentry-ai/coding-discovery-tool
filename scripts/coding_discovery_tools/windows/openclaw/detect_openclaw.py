@@ -14,6 +14,7 @@ from typing import Optional, Dict, List
 
 from ...coding_tool_base import BaseOpenClawDetector
 from ...constants import is_link_back_into_drive
+from ...utils import safe_shell_argv
 from ...windows_extraction_helpers import (
     is_running_as_admin,
 )
@@ -86,7 +87,9 @@ class WindowsOpenClawDetector(BaseOpenClawDetector):
     def get_version(self, binary_path: str = None) -> Optional[str]:
         """Get the version of the binary."""
         try:
-            cmd = [binary_path, "--version"] if binary_path else ["openclaw", "--version"]
+            cmd = safe_shell_argv([binary_path, "--version"] if binary_path else ["openclaw", "--version"])
+            if cmd is None:
+                return None
             result = subprocess.run(
                 cmd,
                 capture_output=True,

@@ -292,7 +292,7 @@ class WindowsVisualStudioDetector(BaseToolDetector):
     def _vswhere_exe(self) -> Optional[Path]:
         """``vswhere.exe``, or None when the Installer is not on this machine.
 
-        Absolute path only — ``safe_exec_argv`` is a no-op on Windows, so a bare
+        Absolute path only — ``safe_exec_argv`` checks only absolute paths, so a bare
         ``vswhere`` would resolve through PATH, and a PATH entry writable by a
         standard user is code execution as SYSTEM under an MDM scan.
         """

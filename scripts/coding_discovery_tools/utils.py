@@ -89,22 +89,49 @@ def safe_exec_argv(command: list) -> Optional[list]:
     """``command`` with argv[0] resolved, or None when it is unsafe to run.
 
     Root-only: running your own binary as yourself escalates nothing, and gating it
-    there would drop versions for ordinary Homebrew installs. Skipped on Windows,
-    where _is_safe_exec_path cannot refuse anything and resolving would be the only
-    effect.
+    there would drop versions for ordinary Homebrew installs. On Windows only
+    administrator-only folders pass: a profile or ProgramData binary is its user's to swap.
     """
-    if not command or os.name == "nt" or not _running_as_root() or not os.path.isabs(str(command[0])):
+    if not command or not _running_as_root() or not os.path.isabs(str(command[0])):
         return command
     resolved = os.path.realpath(str(command[0]))
-    if not _is_safe_exec_path(resolved):
+    if platform.system() == "Windows":
+        safe = _in_admin_only_windows_dir(resolved)
+    else:
+        safe = _is_safe_exec_path(resolved)
+    if not safe:
         logger.debug(f"Refusing to execute {command[0]}: another account could have planted it")
         return None
     # Stem, not filename: npm ships claude as claude.exe.
-    named = Path(str(command[0])).name
-    if Path(resolved).name != named and Path(resolved).stem != Path(named).stem:
+    named = os.path.normcase(Path(str(command[0])).name)
+    resolved_name = os.path.normcase(Path(resolved).name)
+    if resolved_name != named and Path(resolved_name).stem != Path(named).stem:
         logger.debug(f"Refusing to execute {command[0]}: resolves to {Path(resolved).name}")
         return None
     return [resolved, *command[1:]]
+
+
+def _in_admin_only_windows_dir(path: str) -> bool:
+    """True if ``path`` is under Program Files or System32, which a standard user cannot write."""
+    from .windows_extraction_helpers import _under
+    roots = [str(root) for root in windows_program_files_roots()]
+    system_dir = _windows_system_dir()
+    if system_dir:
+        roots.append(system_dir)
+    return any(_under(path, root) for root in roots)
+
+
+def safe_shell_argv(command: list) -> Optional[list]:
+    """``command`` for a Windows ``shell=True`` probe, or None when an elevated scan must not run it.
+
+    Elevated, argv[0] is resolved here and run by path, so cmd.exe cannot pick a different file.
+    """
+    if not command or platform.system() != "Windows" or not _running_as_root():
+        return command
+    found = shutil.which(str(command[0]))
+    if not found:
+        return None
+    return safe_exec_argv([os.path.abspath(found), *command[1:]])
 
 
 def run_command(command: list, timeout: int = COMMAND_TIMEOUT) -> Optional[str]:

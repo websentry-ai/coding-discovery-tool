@@ -491,9 +491,7 @@ def _detect_grok_cli(detector: BaseToolDetector, user_home: Path) -> Optional[Di
     so they get different rules -- the same split the Claude Code path here makes.
     Handed another user's home by a privileged scan, ``$GROK_HOME`` names the
     scanner's root rather than the scanned user's, and executing what that user
-    put in their home would run it with the scanner's privileges, which
-    ``safe_exec_argv`` cannot refuse on Windows for want of a cheap ownership
-    check there. Reading the environment and running the binary therefore gate
+    put in their home would run it with the scanner's privileges. Reading the environment and running the binary therefore gate
     differently: the environment describes this account whether or not the
     process is privileged, while the run is refused the moment it is.
 

@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from ...constants import VERSION_TIMEOUT
-from ...utils import run_command, windows_node_manager_shims
+from ...utils import run_command, safe_shell_argv, windows_node_manager_shims
 from ...windows_extraction_helpers import is_running_as_admin
 from ...macos.copilot_cli.copilot_cli import MacOSCopilotCliDetector, _parse_cli_version
 
@@ -192,6 +192,9 @@ class WindowsCopilotCliDetector(MacOSCopilotCliDetector):
         returns None on any failure (the caller falls back to "unknown").
         """
         try:
+            command = safe_shell_argv(command)
+            if command is None:
+                return None
             result = subprocess.run(
                 command,
                 capture_output=True,

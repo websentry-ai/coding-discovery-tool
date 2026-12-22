@@ -85,6 +85,12 @@ usage() {
 # Credential storage — macOS Keychain
 # =============================================================================
 
+# Escapes \ and " so a value survives inside a double-quoted `security -i` argument.
+security_quote() {
+    local v="${1//\\/\\\\}"
+    printf '%s' "${v//\"/\\\"}"
+}
+
 store_credentials_macos() {
     echo "Storing credentials in macOS Keychain..."
     security delete-generic-password -s "$KEYCHAIN_SERVICE" -a "command"       >/dev/null 2>&1 || true
@@ -95,10 +101,10 @@ store_credentials_macos() {
     security add-generic-password -s "$KEYCHAIN_SERVICE" -a "command" -w "$COMMAND" -U 2>/dev/null \
         || { echo "Error: Failed to store command in Keychain"; exit 1; }
     # Keys go to `security -i` on stdin; printf is a builtin, so neither shows in the process list.
-    printf 'add-generic-password -s "%s" -a "api_key" -w "%s" -U\n' "$KEYCHAIN_SERVICE" "$API_KEY" | security -i 2>/dev/null \
+    printf 'add-generic-password -s "%s" -a "api_key" -w "%s" -U\n' "$KEYCHAIN_SERVICE" "$(security_quote "$API_KEY")" | security -i 2>/dev/null \
         || { echo "Error: Failed to store API key in Keychain"; exit 1; }
     if [ -n "$DISCOVERY_KEY" ]; then
-        printf 'add-generic-password -s "%s" -a "discovery_key" -w "%s" -U\n' "$KEYCHAIN_SERVICE" "$DISCOVERY_KEY" | security -i 2>/dev/null \
+        printf 'add-generic-password -s "%s" -a "discovery_key" -w "%s" -U\n' "$KEYCHAIN_SERVICE" "$(security_quote "$DISCOVERY_KEY")" | security -i 2>/dev/null \
             || { echo "Error: Failed to store discovery key in Keychain"; exit 1; }
     fi
     if [ -n "$DOMAIN" ]; then

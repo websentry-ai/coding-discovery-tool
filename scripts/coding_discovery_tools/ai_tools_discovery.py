@@ -4291,8 +4291,10 @@ def main():
     # Hook-triggered invocations pass the api_key via env so it never appears
     # in argv / /proc/<pid>/cmdline. CLI --api-key remains supported for MDM
     # and direct-script usage.
+    # Popped so no child process (MCP servers, tool CLIs) inherits the backend key.
+    env_api_key = os.environ.pop("UNBOUND_API_KEY", "")
     if not args.api_key:
-        args.api_key = os.environ.get("UNBOUND_API_KEY") or ""
+        args.api_key = env_api_key
 
     if not args.api_key or not args.domain:
         print("Error: --api-key (or UNBOUND_API_KEY env) and --domain are required")

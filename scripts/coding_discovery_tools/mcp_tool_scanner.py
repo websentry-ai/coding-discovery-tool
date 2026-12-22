@@ -361,6 +361,9 @@ def _scan_stdio(
     resolved = _resolve_cwd_relative_command(command, cwd)
     resolved = resolved or shutil.which(command) or command
     env = os.environ.copy()
+    # Backend keys never reach launched MCP servers, which run third-party code.
+    for k in ("UNBOUND_API_KEY", "UNBOUND_DISCOVERY_KEY"):
+        env.pop(k, None)
     for k, v in env_extra.items():
         if isinstance(v, str):
             env[k] = v

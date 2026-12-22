@@ -105,6 +105,13 @@ class ElevatedWindowsScanExecGate(unittest.TestCase):
             self.assertEqual(WindowsCodexDetector().get_version(), "1.2.3")
         self.assertEqual(run.call_args.args[0], [self.admin_exe, "--version"])
 
+    def test_shell_probe_skips_a_path_cmd_would_parse(self):
+        odd = os.path.join(os.path.dirname(self.admin_exe), "a&b", "codex.cmd")
+        with patch(f"{_MOD}.shutil.which", return_value=odd), \
+                patch("subprocess.run", return_value=_DONE) as run:
+            self.assertIsNone(WindowsCodexDetector().get_version())
+        run.assert_not_called()
+
     def test_shell_probe_with_nothing_on_path_runs_nothing(self):
         with patch(f"{_MOD}.shutil.which", return_value=None), \
                 patch("subprocess.run", return_value=_DONE) as run:

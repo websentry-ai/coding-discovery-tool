@@ -224,7 +224,8 @@ def safe_shell_argv(command: list) -> Optional[list]:
     if not command or platform.system() != "Windows" or not _running_as_root():
         return command
     found = shutil.which(str(command[0]))
-    if not found:
+    # cmd.exe reads & | < > ^ % " in an unquoted path as syntax, so such a path is skipped rather than run.
+    if not found or any(c in found for c in '&|<>^%"'):
         return None
     return safe_exec_argv([os.path.abspath(found), *command[1:]])
 

@@ -49,7 +49,7 @@ class ScannerChildProcessTest(unittest.TestCase):
             self.assertEqual(first, "-NoProfile", f"powershell in {name} must pass -NoProfile")
 
     def test_npx_never_runs_as_system(self):
-        with patch("scripts.coding_discovery_tools.windows_extraction_helpers._running_as_local_system",
+        with patch("scripts.coding_discovery_tools.utils._running_as_root",
                    return_value=True), \
              patch.object(claude_code, "run_command", return_value=None) as run:
             self.assertIsNone(claude_code.WindowsClaudeDetector().get_version())

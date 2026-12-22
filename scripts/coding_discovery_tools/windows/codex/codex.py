@@ -65,6 +65,7 @@ class WindowsCodexDetector(BaseToolDetector):
         try:
             # On Windows, npm-installed commands are .CMD files, so use shell=True
             import subprocess
+            # Elevated, this is a gate-checked path free of cmd.exe syntax characters (safe_shell_argv).
             command = safe_shell_argv(["codex", "--version"])
             if command is None:
                 return None

@@ -259,28 +259,25 @@ main() {
     # Change to repository root directory
     cd "$TEMP_DIR"
 
-    # Accept --api-key via UNBOUND_API_KEY env var so the scheduled wrapper can
-    # avoid putting the key value in /proc/pid/cmdline or ps output. Only prepend
-    # the flag if --api-key is not already present in the explicit arguments.
-    _extra_args=()
-    case " $* " in
-        *" --api-key "*) ;;
-        *) [ -n "${UNBOUND_API_KEY:-}" ] && _extra_args+=(--api-key "$UNBOUND_API_KEY") ;;
-    esac
+    # Python reads the key from UNBOUND_API_KEY, so an --api-key given here never reaches its command line.
+    _args=()
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --api-key)   export UNBOUND_API_KEY="${2:-}"; shift; [ $# -gt 0 ] && shift ;;
+            --api-key=*) export UNBOUND_API_KEY="${1#--api-key=}"; shift ;;
+            *)           _args+=("$1"); shift ;;
+        esac
+    done
+    set -- "${_args[@]}"
 
-    # NOTE: the Python subprocess still receives --api-key as a CLI argument, so the
-    # key appears in /proc/pid/cmdline and ps for the duration of the Python process.
-    # This is a pre-existing limitation of the Python entry point (not introduced by
-    # this PR); the scheduled wrapper already avoids exposing the key at the shell level.
-    #
     # Routing: a leading "mcp-scan" runs the on-demand single-server scan (used by
     # the agent hooks when the gateway reports an MCP server it has no record of);
     # anything else runs the full daily discovery sweep.
     if [ "${1:-}" = "mcp-scan" ]; then
         shift
-        $PYTHON_CMD -m scripts.coding_discovery_tools.scan_single_mcp_server "${_extra_args[@]}" "$@"
+        $PYTHON_CMD -m scripts.coding_discovery_tools.scan_single_mcp_server "$@"
     else
-        $PYTHON_CMD -m scripts.coding_discovery_tools.ai_tools_discovery "${_extra_args[@]}" "$@"
+        $PYTHON_CMD -m scripts.coding_discovery_tools.ai_tools_discovery "$@"
     fi
 }
 

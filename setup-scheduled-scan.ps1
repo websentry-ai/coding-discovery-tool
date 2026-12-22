@@ -396,6 +396,8 @@ if ($Uninstall) {
     exit 0
 }
 
+# Callers can pass the key in env instead, keeping it off the command line.
+if ([string]::IsNullOrEmpty($ApiKey)) { $ApiKey = $env:UNBOUND_API_KEY }
 if ([string]::IsNullOrEmpty($ApiKey)) {
     Write-Host "Error: -ApiKey is required"
     Show-Usage

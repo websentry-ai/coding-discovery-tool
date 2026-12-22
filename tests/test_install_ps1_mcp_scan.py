@@ -75,9 +75,10 @@ class TestArgumentRoutingIsDeclared(unittest.TestCase):
     def test_mcp_scan_exports_the_api_key_to_the_child_environment(self):
         self.assertIn("$env:UNBOUND_API_KEY = $ApiKey", self.text)
 
-    def test_discovery_args_are_unchanged(self):
+    def test_discovery_args_never_carry_the_api_key(self):
         line = _assignment_for(self.text, DISCOVERY_MODULE)
-        self.assertIn('"--api-key", $ApiKey', line)
+        self.assertNotIn("--api-key", line)
+        self.assertNotIn("$ApiKey", line)
         self.assertIn('"--domain", $Domain', line)
 
     def test_mcp_scan_without_a_server_name_is_rejected(self):
@@ -193,7 +194,7 @@ class TestInstallPs1McpScanRouting(unittest.TestCase):
         result = self._run()
         line = self._argv_line(result)
         self.assertIn(f"-m {DISCOVERY_MODULE}", line)
-        self.assertIn(f"--api-key {API_KEY}", line)
+        self.assertNotIn(API_KEY, line)
         self.assertIn(f"--domain {DOMAIN}", line)
         self.assertNotIn(SCAN_MODULE, line)
 

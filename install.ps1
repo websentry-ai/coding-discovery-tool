@@ -213,14 +213,11 @@ function Main {
     try {
         # The scan reads UNBOUND_API_KEY / UNBOUND_MCP_SERVER_JSON from the environment,
         # so the key and the server config stay out of Win32_Process.CommandLine.
+        $env:UNBOUND_API_KEY = $ApiKey
         if ($McpScan) {
-            $env:UNBOUND_API_KEY = $ApiKey
             $pythonArgs = @("-s", "-m", "scripts.coding_discovery_tools.scan_single_mcp_server", "--name", $McpServerName, "--domain", $Domain)
         } else {
-            # NOTE: --api-key appears in the Python process command line (Win32_Process.CommandLine /
-            # Event Log 4688). This is a pre-existing limitation of the Python entry point,
-            # the wrapper already avoids exposing the key at the PS level.
-            $pythonArgs = @("-s", "-m", "scripts.coding_discovery_tools.ai_tools_discovery", "--api-key", $ApiKey, "--domain", $Domain)
+            $pythonArgs = @("-s", "-m", "scripts.coding_discovery_tools.ai_tools_discovery", "--domain", $Domain)
             if ($AppName) { $pythonArgs += @("--app_name", $AppName) }
         }
         

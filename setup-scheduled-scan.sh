@@ -94,10 +94,11 @@ store_credentials_macos() {
 
     security add-generic-password -s "$KEYCHAIN_SERVICE" -a "command" -w "$COMMAND" -U 2>/dev/null \
         || { echo "Error: Failed to store command in Keychain"; exit 1; }
-    security add-generic-password -s "$KEYCHAIN_SERVICE" -a "api_key" -w "$API_KEY" -U 2>/dev/null \
+    # Keys go to `security -i` on stdin; printf is a builtin, so neither shows in the process list.
+    printf 'add-generic-password -s "%s" -a "api_key" -w "%s" -U\n' "$KEYCHAIN_SERVICE" "$API_KEY" | security -i 2>/dev/null \
         || { echo "Error: Failed to store API key in Keychain"; exit 1; }
     if [ -n "$DISCOVERY_KEY" ]; then
-        security add-generic-password -s "$KEYCHAIN_SERVICE" -a "discovery_key" -w "$DISCOVERY_KEY" -U 2>/dev/null \
+        printf 'add-generic-password -s "%s" -a "discovery_key" -w "%s" -U\n' "$KEYCHAIN_SERVICE" "$DISCOVERY_KEY" | security -i 2>/dev/null \
             || { echo "Error: Failed to store discovery key in Keychain"; exit 1; }
     fi
     if [ -n "$DOMAIN" ]; then
@@ -610,7 +611,7 @@ uninstall() {
 # =============================================================================
 
 COMMAND="discover" # default for back-compat with `unbound discover schedule`
-API_KEY=""
+API_KEY="${UNBOUND_API_KEY:-}"  # callers can pass the key in env instead, keeping it off the command line
 DISCOVERY_KEY=""
 DOMAIN=""
 DO_UNINSTALL=false

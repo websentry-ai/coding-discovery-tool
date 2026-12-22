@@ -1776,7 +1776,7 @@ def send_report_to_backend(backend_url: str, api_key: str, report: Dict, app_nam
                     [
                         "curl", "-s",
                         "-X", "POST",
-                        "-H", f"Authorization: Bearer {api_key}",
+                        "-H", "@-",  # auth header on stdin, so the key stays out of the process list
                         "-H", "Content-Type: application/json",
                         "-H", "User-Agent: AI-Tools-Discovery/1.0",
                         "-d", f"@{tmp_path}",
@@ -1786,6 +1786,7 @@ def send_report_to_backend(backend_url: str, api_key: str, report: Dict, app_nam
                         "-w", "\n%{num_connects} %{http_code}",
                         url,
                     ],
+                    input=f"Authorization: Bearer {api_key}",
                     capture_output=True,
                     text=True,
                     timeout=request_timeout + curl_kill_grace(deadline),
@@ -4088,7 +4089,7 @@ def send_discovery_metrics(
             [
                 "curl", "-s",
                 "-X", "POST",
-                "-H", f"Authorization: Bearer {api_key}",
+                "-H", "@-",  # auth header on stdin, so the key stays out of the process list
                 "-H", "Content-Type: application/json",
                 "-H", "User-Agent: AI-Tools-Discovery/1.0",
                 "-d", f"@{tmp_path}",
@@ -4096,6 +4097,7 @@ def send_discovery_metrics(
                 "-w", "\n%{http_code}",
                 url,
             ],
+            input=f"Authorization: Bearer {api_key}",
             capture_output=True,
             text=True,
             timeout=max_time + curl_kill_grace(deadline),

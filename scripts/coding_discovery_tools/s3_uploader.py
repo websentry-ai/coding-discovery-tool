@@ -250,6 +250,11 @@ def try_s3_upload(
 # Internal helpers
 # ───────────────────────────────────────────────────────────────────────
 
+def _curl_config_quote(value):
+    """Escape a value for a curl --config double-quoted field."""
+    return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
 def _curl_post_json(url: str, api_key: str, body: Dict, timeout: int,
                     kill_grace: int = 5, body_on_stdin: bool = False):
     """
@@ -261,22 +266,26 @@ def _curl_post_json(url: str, api_key: str, body: Dict, timeout: int,
     except (TypeError, ValueError) as e:
         return False, None, "", f"serialize: {e}"
 
+    # The key (and the body, when asked) go in a curl config on stdin, out of the process list every local user can read.
+    config = f'header = "Authorization: Bearer {_curl_config_quote(api_key)}"\n'
+    if body_on_stdin:
+        config += f'data-binary = "{_curl_config_quote(body_json)}"\n'
+
     try:
         result = subprocess.run(
             [
                 "curl", "-s",
                 "-X", "POST",
-                "-H", f"Authorization: Bearer {api_key}",
+                "--config", "-",
                 "-H", "Content-Type: application/json",
                 "-H", "User-Agent: AI-Tools-Discovery/1.0",
-                # On stdin the body stays out of the process list, which every local user can read.
-                *(("--data-binary", "@-") if body_on_stdin else ("-d", body_json)),
+                *(() if body_on_stdin else ("-d", body_json)),
                 "--connect-timeout", str(CONNECT_TIMEOUT_SECONDS),
                 "--max-time", str(timeout),
                 "-w", "\n%{http_code}",
                 url,
             ],
-            input=body_json if body_on_stdin else None,
+            input=config,
             capture_output=True,
             text=True,
             timeout=timeout + kill_grace,

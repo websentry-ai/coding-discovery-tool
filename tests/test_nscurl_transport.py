@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import scripts.coding_discovery_tools.nscurl_transport as nscurl
+import scripts.coding_discovery_tools.sweep_connectors as sweep
 import scripts.coding_discovery_tools.utils as utils_mod
 from scripts.coding_discovery_tools.s3_uploader import _curl_post_json, _curl_put_to_s3
 from scripts.coding_discovery_tools.utils import send_discovery_metrics, send_report_to_backend
@@ -52,7 +53,7 @@ sys.stdout.write("HTTP/1.1 %%d %%s\n\n" %% (reply.status, reply.reason) + reply.
 
 class _Handler(BaseHTTPRequestHandler):
     def do_POST(self):
-        body = self.rfile.read(int(self.headers["Content-Length"]))
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         self.server.seen.append((self.command, self.headers.get("Authorization"), self.headers.get("User-Agent"), body))
         code, reply = self.server.replies.pop(0) if self.server.replies else (202, b'{"ok": true}')
         self.send_response(code)
@@ -60,7 +61,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(reply)
 
-    do_PUT = do_POST
+    do_GET = do_PUT = do_POST
 
     def log_message(self, *args):
         pass
@@ -207,6 +208,28 @@ class TestSendingWithNscurl(_ServerCase):
         self.assertTrue(send_discovery_metrics(self.url, "key", "d", {"m": 1}))
         self.assertEqual(self.nscurl_runs(), 2)
 
+    def sweep(self):
+        self.server.seen.clear()
+        fetches = 2 if os.environ["STAND_IN_MODE"] in ("lost", "headers only") else 1
+        self.server.replies = [(200, b'{"uuids": ["uuid-1"]}')] * fetches
+        with patch.object(sweep, "read_local_connectors", return_value={"uuid-1": {"name": 'A "b"', "tools": []}}):
+            return sweep.run_sweep(self.url, "key", send=nscurl.send)
+
+    def test_the_connector_sweep_uses_it(self):
+        self.assertEqual(self.sweep(), (1, 0, 1))
+        self.assertEqual([seen[:3] for seen in self.server.seen],
+                         [("GET", "Bearer key", "AI-Tools-Discovery/1.0"), ("POST", "Bearer key", "AI-Tools-Discovery/1.0")])
+        self.assertEqual(json.loads(self.server.seen[1][3])["mcp_server"]["name"], 'A "b"')
+        self.assertEqual(self.nscurl_runs(), 2)
+
+    def test_the_connector_sweep_falls_back_to_curl(self):
+        for mode, requests in (("blocked", 2), ("lost", 3), ("headers only", 3)):
+            with self.subTest(mode=mode), patch.dict(os.environ, {"STAND_IN_MODE": mode}):
+                nscurl._failed = False
+                self.log.unlink(missing_ok=True)
+                self.assertEqual(self.sweep(), (1, 0, 1))
+                self.assertEqual((self.nscurl_runs(), len(self.server.seen)), (1, requests))
+
     def test_no_request_body_is_left_on_disk(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(tempfile, "tempdir", folder):
             for mode in ("", "blocked", "lost"):
@@ -275,6 +298,9 @@ class TestRealNscurl(_ServerCase):
             result = nscurl.send("POST", self.url, {"Authorization": "Bearer key"}, body, 10, 15, connects=True)
             self.assertEqual((result.returncode, result.stdout), (0, '{"ok": true}\n1 202'))
             self.assertEqual(self.server.seen[0][3], body.encode())
+            self.server.replies = [(200, b'{"uuids": []}')]
+            self.assertEqual(sweep.fetch_unresolved_uuids(self.url, "key", send=nscurl.send), [])
+            self.assertFalse(nscurl._failed)
             self.assertIsNone(nscurl.send("POST", "http://127.0.0.1:1/", {}, "{}", 5, 10))
 
 

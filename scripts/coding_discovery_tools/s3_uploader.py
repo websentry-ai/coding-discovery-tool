@@ -11,8 +11,8 @@ endpoint, which has its own 3-attempt curl retry. We deliberately do NOT
 retry the S3 path itself: keeping it single-attempt is simpler and the legacy
 fallback already covers transient failures.
 
-curl is used exclusively (per ``CLAUDE.md``: never urllib — Zscaler intercepts HTTPS
-with a custom CA that urllib can't see).
+curl or macOS's nscurl is used exclusively (per ``CLAUDE.md``: never urllib — Zscaler
+intercepts HTTPS with a custom CA that urllib can't see).
 """
 import copy
 import hashlib
@@ -23,7 +23,8 @@ import subprocess
 import tempfile
 from typing import Dict, Optional, Tuple
 
-from .utils import clip_to_deadline, curl_kill_grace, normalize_url
+from . import nscurl_transport
+from .utils import _report_headers, clip_to_deadline, curl_kill_grace, normalize_url
 
 logger = logging.getLogger(__name__)
 
@@ -262,25 +263,27 @@ def _curl_post_json(url: str, api_key: str, body: Dict, timeout: int,
         return False, None, "", f"serialize: {e}"
 
     try:
-        result = subprocess.run(
-            [
-                "curl", "-s",
-                "-X", "POST",
-                "-H", f"Authorization: Bearer {api_key}",
-                "-H", "Content-Type: application/json",
-                "-H", "User-Agent: AI-Tools-Discovery/1.0",
-                # On stdin the body stays out of the process list, which every local user can read.
-                *(("--data-binary", "@-") if body_on_stdin else ("-d", body_json)),
-                "--connect-timeout", str(CONNECT_TIMEOUT_SECONDS),
-                "--max-time", str(timeout),
-                "-w", "\n%{http_code}",
-                url,
-            ],
-            input=body_json if body_on_stdin else None,
-            capture_output=True,
-            text=True,
-            timeout=timeout + kill_grace,
-        )
+        result = nscurl_transport.send("POST", url, _report_headers(api_key), body_json, timeout, timeout + kill_grace)
+        if result is None:
+            result = subprocess.run(
+                [
+                    "curl", "-s",
+                    "-X", "POST",
+                    "-H", f"Authorization: Bearer {api_key}",
+                    "-H", "Content-Type: application/json",
+                    "-H", "User-Agent: AI-Tools-Discovery/1.0",
+                    # On stdin the body stays out of the process list, which every local user can read.
+                    *(("--data-binary", "@-") if body_on_stdin else ("-d", body_json)),
+                    "--connect-timeout", str(CONNECT_TIMEOUT_SECONDS),
+                    "--max-time", str(timeout),
+                    "-w", "\n%{http_code}",
+                    url,
+                ],
+                input=body_json if body_on_stdin else None,
+                capture_output=True,
+                text=True,
+                timeout=timeout + kill_grace,
+            )
     except subprocess.TimeoutExpired:
         return False, None, "", "timeout"
     except Exception as e:
@@ -308,21 +311,24 @@ def _curl_put_to_s3(upload_url: str, body_json: str,
             os.close(fd)
 
         try:
-            result = subprocess.run(
-                [
-                    "curl", "-s",
-                    "-X", "PUT",
-                    "-H", "Content-Type: application/json",
-                    "--data-binary", f"@{tmp_path}",
-                    "--connect-timeout", str(CONNECT_TIMEOUT_SECONDS),
-                    "--max-time", str(timeout),
-                    "-w", "\n%{http_code}",
-                    upload_url,
-                ],
-                capture_output=True,
-                text=True,
-                timeout=timeout + kill_grace,
-            )
+            result = nscurl_transport.send("PUT", upload_url, {"Content-Type": "application/json"}, body_json,
+                                           timeout, timeout + kill_grace)
+            if result is None:
+                result = subprocess.run(
+                    [
+                        "curl", "-s",
+                        "-X", "PUT",
+                        "-H", "Content-Type: application/json",
+                        "--data-binary", f"@{tmp_path}",
+                        "--connect-timeout", str(CONNECT_TIMEOUT_SECONDS),
+                        "--max-time", str(timeout),
+                        "-w", "\n%{http_code}",
+                        upload_url,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout + kill_grace,
+                )
         except subprocess.TimeoutExpired:
             return False, None, "", "timeout"
         except Exception as e:

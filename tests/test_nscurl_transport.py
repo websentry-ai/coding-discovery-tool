@@ -1,0 +1,219 @@
+"""Reports sent with nscurl, against a real localhost server.
+
+CI has no nscurl that negotiates post-quantum key exchange, so a stand-in executable takes its
+arguments, makes the same request and prints what nscurl prints. The last class runs the real one."""
+import json
+import os
+import platform
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from unittest.mock import patch
+
+import scripts.coding_discovery_tools.nscurl_transport as nscurl
+import scripts.coding_discovery_tools.utils as utils_mod
+from scripts.coding_discovery_tools.s3_uploader import _curl_post_json, _curl_put_to_s3
+from scripts.coding_discovery_tools.utils import send_discovery_metrics, send_report_to_backend
+
+STAND_IN = r'''#!%s
+import http.client, os, sys, time, urllib.parse
+args = sys.argv[1:]
+with open(os.environ["STAND_IN_LOG"], "a") as log:
+    log.write("nscurl\n")
+mode = os.environ.get("STAND_IN_MODE", "")
+if mode == "blocked":
+    sys.exit(0)
+if mode.startswith("-"):
+    sys.stderr.write("Load failed with error: Error Domain=NSURLErrorDomain Code=" + mode)
+    sys.exit(0)
+url = urllib.parse.urlsplit(args[-1])
+headers = dict(args[i + 1].split(": ", 1) for i, arg in enumerate(args) if arg == "-H")
+body = open(args[args.index("-T") + 1], "rb").read()
+connection = http.client.HTTPConnection(url.netloc)
+connection.request(args[args.index("-M") + 1], url.path, body, headers)
+reply = connection.getresponse()
+if mode == "lost":
+    sys.stderr.write("Load failed with error: Error Domain=NSURLErrorDomain Code=-1005")
+    sys.exit(0)
+sys.stdout.write("HTTP/1.1 %%d %%s\n\n" %% (reply.status, reply.reason) + reply.read().decode())
+'''
+
+
+class _Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        self.server.seen.append((self.command, self.headers.get("Authorization"), self.headers.get("User-Agent"), body))
+        code, reply = self.server.replies.pop(0) if self.server.replies else (202, b'{"ok": true}')
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(reply)))
+        self.end_headers()
+        self.wfile.write(reply)
+
+    do_PUT = do_POST
+
+    def log_message(self, *args):
+        pass
+
+
+class _ServerCase(unittest.TestCase):
+    def setUp(self):
+        self.server = HTTPServer(("127.0.0.1", 0), _Handler)
+        self.server.seen, self.server.replies = [], []
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+        for patcher in (patch.object(utils_mod, "_SENTRY_DSN", ""), patch.object(utils_mod.time, "sleep")):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+
+@unittest.skipIf(platform.system() == "Windows", "nscurl is macOS only")
+class TestSendingWithNscurl(_ServerCase):
+    def setUp(self):
+        super().setUp()
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.log = Path(folder.name, "log")
+        stand_in = Path(folder.name, "nscurl")
+        stand_in.write_text(STAND_IN % sys.executable)
+        stand_in.chmod(0o755)
+        for patcher in (patch.object(nscurl, "NSCURL_PATH", str(stand_in)),
+                        patch.object(nscurl, "usable", return_value=True),
+                        patch.object(nscurl, "_FALLBACK_WITHIN_SECONDS", 30),
+                        patch.dict(os.environ, {"STAND_IN_LOG": str(self.log), "STAND_IN_MODE": ""})):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def nscurl_runs(self):
+        return len(self.log.read_text().splitlines()) if self.log.exists() else 0
+
+    def report(self, **kwargs):
+        return send_report_to_backend(self.url, "key", {"device_id": "d", "tools": []}, **kwargs)
+
+    def test_a_report_goes_out_once(self):
+        response = {}
+        self.assertEqual(self.report(response=response), (True, False))
+        self.assertEqual(self.nscurl_runs(), 1)
+        (method, auth, agent, body), = self.server.seen
+        self.assertEqual((method, auth, agent), ("POST", "Bearer key", "AI-Tools-Discovery/1.0"))
+        self.assertEqual(json.loads(body)["device_id"], "d")
+        self.assertEqual(json.loads(response["body"]), {"ok": True})
+
+    def test_a_request_that_never_left_goes_to_curl_in_the_same_attempt(self):
+        for mode in ("blocked", "-1003", "-1004", "-1200", "-1202"):
+            with self.subTest(mode=mode), patch.dict(os.environ, {"STAND_IN_MODE": mode}):
+                self.server.seen.clear()
+                self.assertEqual(self.report(), (True, False))
+                self.assertEqual(len(self.server.seen), 1)
+
+    def test_a_lost_answer_is_uncertain_and_retried_with_curl(self):
+        failure = {}
+        with patch.dict(os.environ, {"STAND_IN_MODE": "lost"}):
+            self.assertEqual(self.report(failure=failure), (True, False))
+        self.assertEqual(self.nscurl_runs(), 1)
+        self.assertEqual(len(self.server.seen), 2)
+        self.assertEqual(failure["kind"], "uncertain")
+
+    def test_a_slow_failure_to_connect_is_not_tried_twice(self):
+        with patch.object(nscurl, "_FALLBACK_WITHIN_SECONDS", 0), \
+             patch.dict(os.environ, {"STAND_IN_MODE": "-1001 _kCFStreamErrorCodeKey=-2106"}):
+            result = nscurl.send("POST", self.url, {}, "{}", 5, 10, connects=True)
+        self.assertEqual(result.returncode, 7)
+        self.assertTrue(utils_mod.never_connected(result.returncode, result.stdout.strip().split(" ")[0]))
+
+    def test_a_refused_report_is_not_retried(self):
+        self.server.replies = [(400, b'{"error": "bad"}')]
+        self.assertEqual(self.report(), (False, False))
+        self.assertEqual(len(self.server.seen), 1)
+
+    def test_a_server_error_is_retried_with_curl(self):
+        self.server.replies = [(500, b"")]
+        self.assertEqual(self.report(), (True, False))
+        self.assertEqual((self.nscurl_runs(), len(self.server.seen)), (1, 2))
+
+    def test_a_reply_cut_off_mid_body_is_not_taken_as_delivered(self):
+        self.server.replies = [(200, b'{"upload_url": "htt')]
+        ok, status, _, error = _curl_post_json(self.url, "key", {"a": 1}, 5)
+        self.assertEqual((ok, status, error), (False, None, "nscurl: incomplete reply"))
+
+    def test_the_upload_and_metrics_use_it(self):
+        body = json.dumps({"a": "x" * 300_000})
+        self.server.replies = [(200, b"")]
+        self.assertEqual(_curl_put_to_s3(self.url, body)[:2], (True, 200))
+        self.assertEqual(self.server.seen[0][0], "PUT")
+        self.assertEqual(self.server.seen[0][1], None)
+        self.assertEqual(self.server.seen[0][3], body.encode())
+        self.assertTrue(send_discovery_metrics(self.url, "key", "d", {"m": 1}))
+        self.assertEqual(self.nscurl_runs(), 2)
+
+    def test_no_request_body_is_left_on_disk(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(tempfile, "tempdir", folder):
+            for mode in ("", "blocked", "lost"):
+                with patch.dict(os.environ, {"STAND_IN_MODE": mode}):
+                    self.report()
+            self.assertEqual(os.listdir(folder), [])
+
+
+@unittest.skipIf(platform.system() == "Windows", "os.uname does not exist there")
+class TestWhichMacsUseIt(unittest.TestCase):
+    def setUp(self):
+        self.home = tempfile.TemporaryDirectory()
+        self.addCleanup(self.home.cleanup)
+        env = {"HOME": self.home.name, "PATH": os.environ["PATH"]}
+        for patcher in (patch.dict(os.environ, env, clear=True), patch.object(nscurl.sys, "platform", "darwin"),
+                        patch.object(nscurl, "NSCURL_PATH", sys.executable),
+                        patch.object(nscurl, "_system_proxy_configured", return_value=False)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def usable(self, release="25.0.0", url="https://backend.example"):
+        with patch.object(nscurl.os, "uname", return_value=os.uname_result(("Darwin", "", release, "", ""))):
+            return nscurl.usable(url)
+
+    def test_macos_26_over_https_only(self):
+        self.assertTrue(self.usable())
+        self.assertFalse(self.usable(release="24.6.0"))
+        self.assertFalse(self.usable(url="http://backend.example"))
+        with patch.object(nscurl.sys, "platform", "linux"):
+            self.assertFalse(self.usable())
+
+    def test_custom_curl_or_proxy_settings_stay_on_curl(self):
+        for name in nscurl.CURL_ENV_NAMES:
+            with self.subTest(name=name), patch.dict(os.environ, {name: "custom"}):
+                self.assertFalse(self.usable())
+        with patch.object(nscurl, "_system_proxy_configured", return_value=True):
+            self.assertFalse(self.usable())
+        Path(self.home.name, ".curlrc").write_text("proxy = proxy.example")
+        self.assertFalse(self.usable())
+
+    def test_macos_proxy_settings_are_read(self):
+        for output, expected in ((b"  FTPPassive : 1", False), (b"  HTTPSEnable : 0", False),
+                                 (b"  HTTPSEnable : 1", True), (b"  ProxyAutoConfigEnable : 1", True)):
+            done = nscurl.subprocess.CompletedProcess([], 0, output, b"")
+            with self.subTest(output=output), patch.object(nscurl.subprocess, "run", return_value=done):
+                self.assertEqual(REAL_PROXY_CHECK(), expected)
+        with patch.object(nscurl.subprocess, "run", side_effect=FileNotFoundError):
+            self.assertTrue(REAL_PROXY_CHECK())
+
+
+REAL_PROXY_CHECK = nscurl._system_proxy_configured
+
+
+@unittest.skipUnless(platform.system() == "Darwin" and int(platform.release().split(".")[0]) >= 25,
+                     "needs the nscurl of macOS 26")
+class TestRealNscurl(_ServerCase):
+    def test_a_large_body_and_a_refused_connection(self):
+        body = json.dumps({"a": "x" * 3_000_000})
+        with patch.object(nscurl, "usable", return_value=True):
+            result = nscurl.send("POST", self.url, {"Authorization": "Bearer key"}, body, 10, 15, connects=True)
+            self.assertEqual((result.returncode, result.stdout), (0, '{"ok": true}\n1 202'))
+            self.assertEqual(self.server.seen[0][3], body.encode())
+            self.assertIsNone(nscurl.send("POST", "http://127.0.0.1:1/", {}, "{}", 5, 10))
+
+
+if __name__ == "__main__":
+    unittest.main()

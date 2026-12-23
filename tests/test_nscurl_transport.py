@@ -39,6 +39,10 @@ body = open(args[args.index("-T") + 1], "rb").read()
 connection = http.client.HTTPConnection(url.netloc)
 connection.request(args[args.index("-M") + 1], url.path, body, headers)
 reply = connection.getresponse()
+if mode == "headers only":
+    sys.stdout.write("HTTP/1.1 200 OK\nContent-Length: 12\n\n")
+    sys.stderr.write("Load failed with error: Error Domain=NSURLErrorDomain Code=-1005")
+    sys.exit(0)
 if mode == "lost":
     sys.stderr.write("Load failed with error: Error Domain=NSURLErrorDomain Code=-1005")
     sys.exit(0)
@@ -185,6 +189,13 @@ class TestSendingWithNscurl(_ServerCase):
         self.server.replies = [(200, b'{"upload_url": "htt')]
         ok, status, _, error = _curl_post_json(self.url, "key", {"a": 1}, 5)
         self.assertEqual((ok, status, error), (False, None, "nscurl: incomplete reply"))
+
+    def test_a_reply_that_lost_its_whole_body_is_asked_for_again_with_curl(self):
+        response = {}
+        with patch.dict(os.environ, {"STAND_IN_MODE": "headers only"}):
+            self.assertEqual(self.report(response=response), (True, False))
+        self.assertEqual(json.loads(response["body"]), {"ok": True})
+        self.assertEqual((self.nscurl_runs(), len(self.server.seen)), (1, 2))
 
     def test_the_upload_and_metrics_use_it(self):
         body = json.dumps({"a": "x" * 300_000})

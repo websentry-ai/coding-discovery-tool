@@ -134,11 +134,17 @@ def _send(method: str, url: str, headers: Dict[str, str], body: str, max_time: i
                        f"nscurl: no reply ({code.group(1) if code else 'no error given'})")
 
     code = status.group(1).decode()
-    text = (re.split(rb"\r?\n\r?\n", reply, maxsplit=1) + [b""])[1].decode("utf-8", "replace")
-    if code.startswith("2") and text.lstrip()[:1] in ("{", "["):
-        try:
-            json.loads(text)
-        except ValueError:
-            # nscurl reports a reply cut off mid-body as a success.
+    head, *rest = re.split(rb"\r?\n\r?\n", reply, maxsplit=1)
+    text = b"".join(rest).decode("utf-8", "replace")
+    if code.startswith("2"):
+        # nscurl still prints the 200 of a reply it lost part or all of.
+        cut_off = (b"Load failed with error" in result.stderr
+                   or not text and re.search(rb"(?im)^content-length:[ \t]*0*[1-9]", head))
+        if not cut_off and text.lstrip()[:1] in ("{", "["):
+            try:
+                json.loads(text)
+            except ValueError:
+                cut_off = True
+        if cut_off:
             return outcome(_CURL_CUT_OFF, stderr="nscurl: incomplete reply")
     return outcome(0, f"{text}\n{'1 ' if connects else ''}{code}")

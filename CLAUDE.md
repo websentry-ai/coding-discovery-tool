@@ -4,7 +4,7 @@
 
 IMPORTANT: **Never use `urllib` or `urllib.request` for HTTP requests in this codebase.** Machines running this tool may have VPNs like Zscaler installed (varies customer to customer), which intercept HTTPS traffic with a custom root CA. Python's `urllib` uses its own bundled CA store and cannot verify these certificates, causing SSL errors. Always use `curl` via `subprocess.run()` instead — curl uses the system certificate store which includes any customer-installed CAs.
 
-On macOS 26+, reports go out through `nscurl_transport.py` first, because `nscurl` negotiates post-quantum key exchange and also trusts the system keychain. `curl` stays the fallback.
+On macOS 26+, reports go out through `nscurl_transport.py` first, because `nscurl` negotiates post-quantum key exchange and also trusts the system keychain. `curl` stays the fallback. `nscurl` takes headers only as arguments, so the API key is in the process list while it runs.
 
 ```python
 # WRONG — will fail on Zscaler machines

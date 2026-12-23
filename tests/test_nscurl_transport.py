@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import scripts.coding_discovery_tools.nscurl_transport as nscurl
+import scripts.coding_discovery_tools.scan_single_mcp_server as single_scan
 import scripts.coding_discovery_tools.sweep_connectors as sweep
 import scripts.coding_discovery_tools.utils as utils_mod
 from scripts.coding_discovery_tools.s3_uploader import _curl_post_json, _curl_put_to_s3
@@ -229,6 +230,24 @@ class TestSendingWithNscurl(_ServerCase):
                 self.log.unlink(missing_ok=True)
                 self.assertEqual(self.sweep(), (1, 0, 1))
                 self.assertEqual((self.nscurl_runs(), len(self.server.seen)), (1, requests))
+
+    def test_a_single_server_scan_uses_it_and_falls_back_to_curl(self):
+        server = {"name": 'A "b"', "args": ["--token", "s3cret"]}
+        for mode, requests in (("", 1), ("blocked", 1), ("lost", 2), ("headers only", 2)):
+            with self.subTest(mode=mode), patch.dict(os.environ, {"STAND_IN_MODE": mode}), \
+                    patch.object(single_scan, "nscurl_transport", nscurl):
+                nscurl._failed = False
+                self.server.seen.clear()
+                self.log.unlink(missing_ok=True)
+                self.assertEqual(single_scan.report(self.url, "key", server).stdout.strip(), '{"ok": true}\n202')
+                self.assertEqual((self.nscurl_runs(), len(self.server.seen)), (1, requests))
+                for method, auth, agent, body in self.server.seen:
+                    self.assertEqual((method, auth, agent), ("POST", "Bearer key", "AI-Tools-Discovery/1.0"))
+                    self.assertEqual(json.loads(body), {"mcp_server": server})
+        nscurl._failed = False
+        with patch.object(single_scan, "nscurl_transport", nscurl), \
+                patch.object(nscurl, "_send", side_effect=nscurl.subprocess.TimeoutExpired("nscurl", 65)):
+            self.assertEqual(single_scan.report(self.url, "key", server).stdout.strip(), '{"ok": true}\n202')
 
     def test_no_request_body_is_left_on_disk(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(tempfile, "tempdir", folder):

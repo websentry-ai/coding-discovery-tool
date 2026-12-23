@@ -157,7 +157,8 @@ def _split_reply(stdout):
 
 def _request(send, method, url, api_key, payload, curl_args, curl_config, max_time, kill_grace):
     """One request through `send` when given, and through curl when that sent nothing or lost the
-    reply: both requests here are safe to repeat. curl gets what is left of `max_time`."""
+    reply: both requests here are safe to repeat. curl gets what is left of `max_time`.
+    nscurl takes headers only as arguments, so the token is in argv there."""
     if send is not None:
         headers = {"Authorization": f"Bearer {api_key}", "User-Agent": "AI-Tools-Discovery/1.0"}
         if payload:

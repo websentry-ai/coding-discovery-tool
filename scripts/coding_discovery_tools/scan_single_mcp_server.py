@@ -3,8 +3,8 @@
 
 Reuses the discovery scanner for a single server, then POSTs to the
 single-server endpoint, which writes metadata only (keyed by fingerprint, no
-device/project) and kicks canonicalisation. HTTP uses curl per the Zscaler
-constraint in CLAUDE.md.
+device/project) and kicks canonicalisation. HTTP uses nscurl on macOS 26+ and
+curl otherwise, per the Zscaler constraint in CLAUDE.md.
 """
 import argparse
 import json
@@ -15,11 +15,11 @@ from pathlib import Path
 
 try:
     from coding_discovery_tools.mcp_extraction_helpers import transform_mcp_servers_to_array
-    from coding_discovery_tools import mcp_tools_cache
+    from coding_discovery_tools import mcp_tools_cache, nscurl_transport
 except ImportError:
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     from coding_discovery_tools.mcp_extraction_helpers import transform_mcp_servers_to_array
-    from coding_discovery_tools import mcp_tools_cache
+    from coding_discovery_tools import mcp_tools_cache, nscurl_transport
 
 REPORT_PATH = "/api/v1/ai-tools/mcp-server-scan/"
 
@@ -83,9 +83,20 @@ def report(domain, api_key, server_obj):
     both fed to curl through a config on stdin (`--config -`), so neither lands in
     argv / /proc/<pid>/cmdline. Using stdin rather than a temp file also avoids
     Windows temp-dir resolution issues when launched under Git Bash.
+
+    nscurl takes headers only as arguments, so the token (never the body) is in argv there.
+    The endpoint upserts, so curl can repeat a request nscurl lost the reply to or hung on.
     """
     url = f"{_normalize_url(domain)}{REPORT_PATH}"
     payload = json.dumps({"mcp_server": server_obj})
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json",
+               "User-Agent": "AI-Tools-Discovery/1.0"}
+    try:
+        result = nscurl_transport.send("POST", url, headers, payload, 60, 65)
+    except subprocess.TimeoutExpired:
+        result = None
+    if result is not None and result.returncode == 0:
+        return result
     curl_config = (
         f'header = "Authorization: Bearer {_curl_config_quote(api_key)}"\n'
         'header = "Content-Type: application/json"\n'

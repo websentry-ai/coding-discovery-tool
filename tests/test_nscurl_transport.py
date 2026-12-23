@@ -82,7 +82,7 @@ class TestSendingWithNscurl(_ServerCase):
         stand_in.write_text(STAND_IN % sys.executable)
         stand_in.chmod(0o755)
         for patcher in (patch.object(nscurl, "NSCURL_PATH", str(stand_in)),
-                        patch.object(nscurl, "usable", return_value=True),
+                        patch.object(nscurl, "usable", return_value=True), patch.object(nscurl, "_failed", False),
                         patch.object(nscurl, "_FALLBACK_WITHIN_SECONDS", 30),
                         patch.dict(os.environ, {"STAND_IN_LOG": str(self.log), "STAND_IN_MODE": ""})):
             patcher.start()
@@ -107,6 +107,7 @@ class TestSendingWithNscurl(_ServerCase):
         for mode in ("blocked", "-1003", "-1004", "-1200", "-1202"):
             with self.subTest(mode=mode), patch.dict(os.environ, {"STAND_IN_MODE": mode}):
                 self.server.seen.clear()
+                nscurl._failed = False
                 self.assertEqual(self.report(), (True, False))
                 self.assertEqual(len(self.server.seen), 1)
 
@@ -125,9 +126,28 @@ class TestSendingWithNscurl(_ServerCase):
         self.assertEqual(result.returncode, 7)
         self.assertTrue(utils_mod.never_connected(result.returncode, result.stdout.strip().split(" ")[0]))
 
+    def test_after_one_failure_the_rest_of_the_run_uses_curl(self):
+        with patch.dict(os.environ, {"STAND_IN_MODE": "blocked"}):
+            for _ in range(3):
+                self.assertEqual(self.report(), (True, False))
+        self.assertEqual((self.nscurl_runs(), len(self.server.seen)), (1, 3))
+
+    def test_a_hung_or_broken_nscurl_still_delivers(self):
+        for error in (nscurl.subprocess.TimeoutExpired("nscurl", 1), RuntimeError("unexpected")):
+            with self.subTest(error=error), patch.object(nscurl, "_send", side_effect=error):
+                self.server.seen.clear()
+                nscurl._failed = False
+                self.assertEqual(self.report(), (True, False))
+                self.assertEqual(len(self.server.seen), 1)
+
     def test_a_refused_report_is_not_retried(self):
         self.server.replies = [(400, b'{"error": "bad"}')]
         self.assertEqual(self.report(), (False, False))
+        self.assertEqual(len(self.server.seen), 1)
+
+    def test_a_plain_text_success_is_delivered(self):
+        self.server.replies = [(200, b"OK")]
+        self.assertEqual(self.report(), (True, False))
         self.assertEqual(len(self.server.seen), 1)
 
     def test_a_server_error_is_retried_with_curl(self):
@@ -153,6 +173,7 @@ class TestSendingWithNscurl(_ServerCase):
     def test_no_request_body_is_left_on_disk(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(tempfile, "tempdir", folder):
             for mode in ("", "blocked", "lost"):
+                nscurl._failed = False
                 with patch.dict(os.environ, {"STAND_IN_MODE": mode}):
                     self.report()
             self.assertEqual(os.listdir(folder), [])

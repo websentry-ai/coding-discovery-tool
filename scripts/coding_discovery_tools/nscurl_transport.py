@@ -29,6 +29,9 @@ _FALLBACK_WITHIN_SECONDS = 2
 # curl's exit codes for the same outcomes, which callers already act on.
 _CURL_COULD_NOT_CONNECT, _CURL_CUT_OFF, _CURL_NO_REPLY = 7, 18, 52
 
+# Set by the first failure, so a Mac where nscurl is blocked or hangs pays for it once per run.
+_failed = False
+
 
 def _curl_configured() -> bool:
     if any(os.environ.get(name) for name in CURL_ENV_NAMES):
@@ -49,9 +52,12 @@ def _system_proxy_configured() -> bool:
 
 
 def usable(url: str) -> bool:
-    return (sys.platform == "darwin" and int(os.uname().release.split(".")[0]) >= 25
-            and url.startswith("https://") and os.access(NSCURL_PATH, os.X_OK)
-            and not _curl_configured() and not _system_proxy_configured())
+    try:
+        return (sys.platform == "darwin" and int(os.uname().release.split(".")[0]) >= 25
+                and url.startswith("https://") and os.access(NSCURL_PATH, os.X_OK)
+                and not _curl_configured() and not _system_proxy_configured())
+    except Exception:
+        return False
 
 
 def send(method: str, url: str, headers: Dict[str, str], body: str, max_time: int, timeout: int,
@@ -61,8 +67,22 @@ def send(method: str, url: str, headers: Dict[str, str], body: str, max_time: in
 
     A request that may have been delivered is never None: it comes back with curl's own exit code,
     so the caller's rules for an uncertain send apply. Raises TimeoutExpired as subprocess.run does."""
-    if not usable(url):
+    global _failed
+    if _failed or not usable(url):
         return None
+    _failed = True
+    try:
+        result = _send(method, url, headers, body, max_time, timeout, connects)
+    except subprocess.TimeoutExpired:
+        raise
+    except Exception:
+        return None
+    _failed = result is None or result.returncode != 0
+    return result
+
+
+def _send(method: str, url: str, headers: Dict[str, str], body: str, max_time: int, timeout: int,
+          connects: bool) -> Optional[subprocess.CompletedProcess]:
     try:
         fd, body_path = tempfile.mkstemp(prefix="ai-discovery-nscurl-", suffix=".json")
     except OSError:
@@ -106,7 +126,7 @@ def send(method: str, url: str, headers: Dict[str, str], body: str, max_time: in
 
     code = status.group(1).decode()
     text = (re.split(rb"\r?\n\r?\n", reply, maxsplit=1) + [b""])[1].decode("utf-8", "replace")
-    if code.startswith("2") and text.strip():
+    if code.startswith("2") and text.lstrip()[:1] in ("{", "["):
         try:
             json.loads(text)
         except ValueError:

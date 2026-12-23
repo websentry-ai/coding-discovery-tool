@@ -260,7 +260,7 @@ REAL_PROXY_CHECK = nscurl._system_proxy_configured
 class TestRealNscurl(_ServerCase):
     def test_a_large_body_and_a_refused_connection(self):
         body = json.dumps({"a": "x" * 3_000_000})
-        with patch.object(nscurl, "usable", return_value=True):
+        with patch.object(nscurl, "usable", return_value=True), patch.object(nscurl, "_failed", False):
             result = nscurl.send("POST", self.url, {"Authorization": "Bearer key"}, body, 10, 15, connects=True)
             self.assertEqual((result.returncode, result.stdout), (0, '{"ok": true}\n1 202'))
             self.assertEqual(self.server.seen[0][3], body.encode())

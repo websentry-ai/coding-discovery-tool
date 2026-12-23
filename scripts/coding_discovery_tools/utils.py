@@ -1778,11 +1778,13 @@ def send_report_to_backend(backend_url: str, api_key: str, report: Dict, app_nam
                     return (False, True)
             try:
                 _sending(True)
+                started = time.monotonic()
                 result = nscurl_transport.send(
                     "POST", url, _report_headers(api_key), payload_json,
                     request_timeout, request_timeout + curl_kill_grace(deadline), connects=True,
                 ) if attempt == 1 else None
                 if result is None:
+                    request_timeout = nscurl_transport.time_left(request_timeout, started)
                     result = subprocess.run(
                         [
                             "curl", "-s",
@@ -4095,11 +4097,13 @@ def send_discovery_metrics(
             if max_time < 1:
                 logger.debug("Discovery metrics skipped: out of run budget")
                 return False
+        started = time.monotonic()
         result = nscurl_transport.send(
             "POST", url, _report_headers(api_key), json.dumps(payload),
             max_time, max_time + curl_kill_grace(deadline),
         )
         if result is None:
+            max_time = nscurl_transport.time_left(max_time, started)
             result = subprocess.run(
                 [
                     "curl", "-s",

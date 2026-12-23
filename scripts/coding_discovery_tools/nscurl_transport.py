@@ -4,6 +4,7 @@ Callers try `send` once and run their own curl command whenever it returns None,
 request it does not suit keeps today's behaviour. nscurl trusts the system keychain, so a customer's
 own root CA (Zscaler) works as it does with curl."""
 import json
+import math
 import os
 import re
 import subprocess
@@ -23,13 +24,13 @@ CURLRC_PLACES = (("CURL_HOME", ".curlrc"), ("CURL_HOME", ".config/curlrc"), ("XD
 _NEVER_SENT = {"-1003", "-1004", "-1006", "-1009", "-1022"} | {str(code) for code in range(-1206, -1199)}
 # --fast-connect-timeout giving up after about 10 seconds, like curl's --connect-timeout here.
 _CONNECT_TIMED_OUT = "_kCFStreamErrorCodeKey=-2106"
-# Past this, a second try with curl could outlast the caller's deadline.
-_FALLBACK_WITHIN_SECONDS = 2
+# An exit with no reply or error this soon means nscurl was blocked or crashed before it could try.
+_BLOCKED_WITHIN_SECONDS = 2
 
 # curl's exit codes for the same outcomes, which callers already act on.
-_CURL_COULD_NOT_CONNECT, _CURL_CUT_OFF, _CURL_NO_REPLY = 7, 18, 52
+_CURL_CUT_OFF, _CURL_NO_REPLY = 18, 52
 
-# Set by the first failure, so a Mac where nscurl is blocked or hangs pays for it once per run.
+# Set by the first failure or ineligible check, so a Mac pays for either once per run.
 _failed = False
 
 
@@ -37,7 +38,11 @@ def _curl_configured() -> bool:
     if any(os.environ.get(name) for name in CURL_ENV_NAMES):
         return True
     places = [os.path.join(os.environ[key], name) for key, name in CURLRC_PLACES if os.environ.get(key)]
-    return any(os.path.isfile(place) for place in places + [os.path.expanduser("~/.curlrc")])
+    # curl also looks in the account's own home, which a managed run's HOME can differ from.
+    import pwd  # not on Windows
+    home = pwd.getpwuid(os.geteuid()).pw_dir
+    places += [os.path.join(home, ".curlrc"), os.path.join(home, ".config/curlrc")]
+    return any(os.path.isfile(place) for place in places)
 
 
 def _system_proxy_configured() -> bool:
@@ -68,9 +73,11 @@ def send(method: str, url: str, headers: Dict[str, str], body: str, max_time: in
     A request that may have been delivered is never None: it comes back with curl's own exit code,
     so the caller's rules for an uncertain send apply. Raises TimeoutExpired as subprocess.run does."""
     global _failed
-    if _failed or not usable(url):
+    if _failed:
         return None
     _failed = True
+    if not usable(url):
+        return None
     try:
         result = _send(method, url, headers, body, max_time, timeout, connects)
     except subprocess.TimeoutExpired:
@@ -79,6 +86,11 @@ def send(method: str, url: str, headers: Dict[str, str], body: str, max_time: in
         return None
     _failed = result is None or result.returncode != 0
     return result
+
+
+def time_left(seconds: int, started: float) -> int:
+    """What curl may still use of a request's `seconds` when `send`, called at `started`, returned None."""
+    return max(1, math.ceil(seconds - (time.monotonic() - started)))
 
 
 def _send(method: str, url: str, headers: Dict[str, str], body: str, max_time: int, timeout: int,
@@ -114,13 +126,10 @@ def _send(method: str, url: str, headers: Dict[str, str], body: str, max_time: i
     if not status:
         error = result.stderr.decode("utf-8", "replace")
         code = re.search(r"Domain=NSURLErrorDomain Code=(-\d+)", error)
-        quick = time.monotonic() - started < _FALLBACK_WITHIN_SECONDS
-        if code is None and quick:  # blocked or crashed before it could try
+        if code is None and time.monotonic() - started < _BLOCKED_WITHIN_SECONDS:
             return None
         if code and (code.group(1) in _NEVER_SENT or _CONNECT_TIMED_OUT in error):
-            if quick:
-                return None
-            return outcome(_CURL_COULD_NOT_CONNECT, "\n0 000" if connects else "\n000", "nscurl: could not connect")
+            return None
         return outcome(_CURL_NO_REPLY, "\n1 000" if connects else "\n000",
                        f"nscurl: no reply ({code.group(1) if code else 'no error given'})")
 

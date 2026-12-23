@@ -21,6 +21,7 @@ import logging
 import os
 import subprocess
 import tempfile
+import time
 from typing import Dict, Optional, Tuple
 
 from . import nscurl_transport
@@ -263,8 +264,10 @@ def _curl_post_json(url: str, api_key: str, body: Dict, timeout: int,
         return False, None, "", f"serialize: {e}"
 
     try:
+        started = time.monotonic()
         result = nscurl_transport.send("POST", url, _report_headers(api_key), body_json, timeout, timeout + kill_grace)
         if result is None:
+            timeout = nscurl_transport.time_left(timeout, started)
             result = subprocess.run(
                 [
                     "curl", "-s",
@@ -311,9 +314,11 @@ def _curl_put_to_s3(upload_url: str, body_json: str,
             os.close(fd)
 
         try:
+            started = time.monotonic()
             result = nscurl_transport.send("PUT", upload_url, {"Content-Type": "application/json"}, body_json,
                                            timeout, timeout + kill_grace)
             if result is None:
+                timeout = nscurl_transport.time_left(timeout, started)
                 result = subprocess.run(
                     [
                         "curl", "-s",

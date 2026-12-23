@@ -26,6 +26,10 @@ with open(os.environ["STAND_IN_LOG"], "a") as log:
 mode = os.environ.get("STAND_IN_MODE", "")
 if mode == "blocked":
     sys.exit(0)
+if mode == "slow":
+    time.sleep(1.5)
+    sys.stderr.write("Error Domain=NSURLErrorDomain Code=-1001 _kCFStreamErrorCodeKey=-2106")
+    sys.exit(0)
 if mode.startswith("-"):
     sys.stderr.write("Load failed with error: Error Domain=NSURLErrorDomain Code=" + mode)
     sys.exit(0)
@@ -83,7 +87,7 @@ class TestSendingWithNscurl(_ServerCase):
         stand_in.chmod(0o755)
         for patcher in (patch.object(nscurl, "NSCURL_PATH", str(stand_in)),
                         patch.object(nscurl, "usable", return_value=True), patch.object(nscurl, "_failed", False),
-                        patch.object(nscurl, "_FALLBACK_WITHIN_SECONDS", 30),
+                        patch.object(nscurl, "_BLOCKED_WITHIN_SECONDS", 30),
                         patch.dict(os.environ, {"STAND_IN_LOG": str(self.log), "STAND_IN_MODE": ""})):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -111,6 +115,35 @@ class TestSendingWithNscurl(_ServerCase):
                 self.assertEqual(self.report(), (True, False))
                 self.assertEqual(len(self.server.seen), 1)
 
+    def test_a_slow_failure_to_connect_still_reaches_curl_within_the_time_left(self):
+        real, limits = nscurl.subprocess.run, []
+
+        def run(args, **kwargs):
+            if args[0] == "curl":
+                limits.append(int(args[args.index("--max-time") + 1]))
+            return real(args, **kwargs)
+
+        with patch.dict(os.environ, {"STAND_IN_MODE": "slow"}), patch.object(nscurl.subprocess, "run", run):
+            self.assertEqual(_curl_post_json(self.url, "key", {"a": 1}, 10)[:2], (True, 202))
+            self.assertTrue(send_discovery_metrics(self.url, "key", "d", {"m": 1}))
+        self.assertEqual(len(self.server.seen), 2)
+        self.assertEqual(self.nscurl_runs(), 1)
+        self.assertLess(limits[0], 10)
+
+    def test_an_unsuitable_mac_keeps_curls_full_time_and_is_checked_once(self):
+        real, limits = nscurl.subprocess.run, []
+
+        def run(args, **kwargs):
+            limits.append(int(args[args.index("--max-time") + 1]))
+            return real(args, **kwargs)
+
+        with patch.object(nscurl, "usable", return_value=False) as usable, \
+                patch.object(nscurl.subprocess, "run", run):
+            self.assertTrue(_curl_post_json(self.url, "key", {"a": 1}, 10)[0])
+            self.assertTrue(_curl_put_to_s3(self.url, "{}", 60)[0])
+            self.assertEqual(self.report(), (True, False))
+        self.assertEqual((limits, usable.call_count), ([10, 60, 60], 1))
+
     def test_a_lost_answer_is_uncertain_and_retried_with_curl(self):
         failure = {}
         with patch.dict(os.environ, {"STAND_IN_MODE": "lost"}):
@@ -118,13 +151,6 @@ class TestSendingWithNscurl(_ServerCase):
         self.assertEqual(self.nscurl_runs(), 1)
         self.assertEqual(len(self.server.seen), 2)
         self.assertEqual(failure["kind"], "uncertain")
-
-    def test_a_slow_failure_to_connect_is_not_tried_twice(self):
-        with patch.object(nscurl, "_FALLBACK_WITHIN_SECONDS", 0), \
-             patch.dict(os.environ, {"STAND_IN_MODE": "-1001 _kCFStreamErrorCodeKey=-2106"}):
-            result = nscurl.send("POST", self.url, {}, "{}", 5, 10, connects=True)
-        self.assertEqual(result.returncode, 7)
-        self.assertTrue(utils_mod.never_connected(result.returncode, result.stdout.strip().split(" ")[0]))
 
     def test_after_one_failure_the_rest_of_the_run_uses_curl(self):
         with patch.dict(os.environ, {"STAND_IN_MODE": "blocked"}):
@@ -210,6 +236,11 @@ class TestWhichMacsUseIt(unittest.TestCase):
             self.assertFalse(self.usable())
         Path(self.home.name, ".curlrc").write_text("proxy = proxy.example")
         self.assertFalse(self.usable())
+        with tempfile.TemporaryDirectory() as other, patch.dict(os.environ, {"HOME": other}):
+            self.assertTrue(self.usable())
+            account = type("Account", (), {"pw_dir": self.home.name})
+            with patch("pwd.getpwuid", return_value=account):
+                self.assertFalse(self.usable())
 
     def test_macos_proxy_settings_are_read(self):
         for output, expected in ((b"  FTPPassive : 1", False), (b"  HTTPSEnable : 0", False),

@@ -140,15 +140,16 @@ def _send(method: str, url: str, headers: Dict[str, str], body: str, max_time: i
     code = status.group(1).decode()
     head, *rest = re.split(rb"\r?\n\r?\n", reply, maxsplit=1)
     text = b"".join(rest).decode("utf-8", "replace")
-    if code.startswith("2"):
-        # nscurl still prints the 200 of a reply it lost part or all of.
-        cut_off = (b"Load failed with error" in result.stderr
-                   or not text and re.search(rb"(?im)^content-length:[ \t]*0*[1-9]", head))
-        if not cut_off and text.lstrip()[:1] in ("{", "["):
-            try:
-                json.loads(text)
-            except ValueError:
-                cut_off = True
-        if cut_off:
-            return outcome(_CURL_CUT_OFF, stderr="nscurl: incomplete reply")
+    # nscurl still prints the status of a reply it lost part or all of, and says so only for some 2xx.
+    length = re.search(rb"(?im)^content-length:[ \t]*(\d+)", head)
+    encoded = re.search(rb"(?im)^content-encoding:", head)
+    cut_off = (b"Load failed with error" in result.stderr
+               or length and not encoded and len(b"".join(rest)) < int(length.group(1)))
+    if not cut_off and text and re.search(rb"(?im)^content-type:[ \t]*application/json", head):
+        try:
+            json.loads(text)
+        except ValueError:
+            cut_off = True
+    if cut_off:
+        return outcome(_CURL_CUT_OFF, stderr="nscurl: incomplete reply")
     return outcome(0, f"{text}\n{'1 ' if connects else ''}{code}")

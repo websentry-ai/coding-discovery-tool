@@ -1809,6 +1809,7 @@ class TestResumeSkipsReprocessingInMain(unittest.TestCase):
         metrics_mock = Mock()
         argv = ["ai_tools_discovery.py", "--api-key", "k", "--domain", "http://127.0.0.1:1"]
         with patch.object(adm.platform, "system", return_value="Linux"), \
+             patch.object(adm.platform, "mac_ver", return_value=("26.5", ("", "", ""), "arm64")), \
              patch.object(adm.discovery_cache, "acquire_lock", return_value="acquired"), \
              patch.object(adm.discovery_cache, "heartbeat_start", Mock(return_value=threading.Event())), \
              patch.object(adm.discovery_cache, "release_lock", Mock()), \
@@ -1839,6 +1840,7 @@ class TestResumeSkipsReprocessingInMain(unittest.TestCase):
         # Resume observability is surfaced in the discovery metrics payload.
         self.assertTrue(metrics_mock.called, "discovery metrics were not sent")
         meta = metrics_mock.call_args.args[3]["metadata"]
+        self.assertEqual(meta["os_version"], "26.5")
         self.assertTrue(meta["resumed"])
         self.assertEqual(meta["resume_pairs_skipped"], 1)   # (ToolA, alice)
         self.assertEqual(meta["resume_tools_skipped"], 1)   # ToolA fully skipped

@@ -5309,6 +5309,7 @@ def main():
                 ],
                 "metadata": {
                     "os": platform.system(),
+                    "os_version": platform.mac_ver()[0],
                     "tool_count": len(tools),
                     "user_count": len(all_users),
                     "manifest_size": len({(hu, tn) for hu, tn, _ in scanned_manifest}),

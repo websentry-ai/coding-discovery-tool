@@ -78,12 +78,16 @@ def send(method: str, url: str, headers: Dict[str, str], body: str, max_time: in
     _failed = True
     if not usable(url):
         return None
+    timed_out = False
     try:
         result = _send(method, url, headers, body, max_time, timeout, connects)
     except subprocess.TimeoutExpired:
-        raise
+        timed_out = True
     except Exception:
         return None
+    if timed_out:
+        # A new one, raised out here: the original carries the command, and so the API key, into logs.
+        raise subprocess.TimeoutExpired([NSCURL_PATH], timeout)
     _failed = result is None or result.returncode != 0
     return result
 

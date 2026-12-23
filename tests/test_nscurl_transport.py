@@ -2,6 +2,7 @@
 
 CI has no nscurl that negotiates post-quantum key exchange, so a stand-in executable takes its
 arguments, makes the same request and prints what nscurl prints. The last class runs the real one."""
+import io
 import json
 import os
 import platform
@@ -230,6 +231,14 @@ class TestSendingWithNscurl(_ServerCase):
                 self.log.unlink(missing_ok=True)
                 self.assertEqual(self.sweep(), (1, 0, 1))
                 self.assertEqual((self.nscurl_runs(), len(self.server.seen)), (1, requests))
+
+    def test_a_hung_nscurl_does_not_print_the_api_key(self):
+        listed = nscurl.subprocess.CompletedProcess([], 0, '{"uuids": ["uuid-1"]}\n200', "")
+        hung = nscurl.subprocess.TimeoutExpired(["nscurl", "-H", "Authorization: Bearer s3cret"], 1)
+        with patch.object(nscurl, "_send", side_effect=[listed, hung]), patch.object(sys, "stderr", io.StringIO()) as printed:
+            self.assertEqual(self.sweep(), (0, 1, 1))
+        self.assertIn("timed out", printed.getvalue())
+        self.assertNotIn("s3cret", printed.getvalue())
 
     def test_a_single_server_scan_uses_it_and_falls_back_to_curl(self):
         server = {"name": 'A "b"', "args": ["--token", "s3cret"]}

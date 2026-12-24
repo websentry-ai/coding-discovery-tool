@@ -271,6 +271,18 @@ class TestSendingWithNscurl(_ServerCase):
                     full = [{"GET": sweep.LIST_MAX_TIME, "POST": sweep.REPORT_MAX_TIME}[name] for name in requests]
                     self.assertTrue(limits == full if left is None else max(limits) <= left, limits)
 
+    def test_a_slow_proxy_check_counts_against_the_time_limits(self):
+        def slow_check(url):
+            threading.Event().wait(1.2)  # time.sleep is patched out here
+            return True
+
+        with patch.object(nscurl, "usable", side_effect=slow_check), patch.object(nscurl, "_send") as sent:
+            sent.return_value.returncode = 0
+            for limit, left in ((10, 9), (1, 1)):
+                nscurl.send("POST", self.url, {}, "{}", limit, limit + 1)
+                self.assertEqual(sent.call_args.args[4], left)
+                self.assertLess(sent.call_args.args[5], limit + 0.1 if limit > 1 else 1.1)
+
     def test_a_hung_nscurl_does_not_put_the_api_key_in_its_error(self):
         hung = nscurl.subprocess.TimeoutExpired(["nscurl", "-H", "Authorization: Bearer s3cret"], 1)
         with patch.object(nscurl, "_send", side_effect=hung), \

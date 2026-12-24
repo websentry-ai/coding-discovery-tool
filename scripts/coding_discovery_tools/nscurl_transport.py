@@ -76,8 +76,12 @@ def send(method: str, url: str, headers: Dict[str, str], body: str, max_time: in
     if _failed:
         return None
     _failed = True
+    started = time.monotonic()
     if not usable(url):
         return None
+    # The proxy check can take seconds, which count against the caller's limits.
+    spent = time.monotonic() - started
+    max_time, timeout = max(1, round(max_time - spent)), max(1, timeout - spent)
     timed_out = False
     try:
         result = _send(method, url, headers, body, max_time, timeout, connects)

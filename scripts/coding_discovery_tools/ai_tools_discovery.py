@@ -149,7 +149,6 @@ try:
         extract_claudeai_mcp_servers_with_root_support,
         get_managed_mcp_path,
     )
-    from .nscurl_transport import send as nscurl_send
     from .sweep_connectors import run_sweep
 except ImportError:
     # Running as script directly - add parent directory to path
@@ -248,7 +247,6 @@ except ImportError:
         extract_claudeai_mcp_servers_with_root_support,
         get_managed_mcp_path,
     )
-    from scripts.coding_discovery_tools.nscurl_transport import send as nscurl_send
     from scripts.coding_discovery_tools.sweep_connectors import run_sweep
 
 logger = logging.getLogger(__name__)
@@ -5482,7 +5480,6 @@ def main():
                 args.domain, args.api_key,
                 deadline=(run_deadline - tail_grace
                           if run_deadline is not None else None),
-                send=nscurl_send,
             )
             logger.info(f"Connector UUID sweep: resolved {sent}, failed {failed}, matched {matched}")
         except Exception as sweep_err:

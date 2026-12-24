@@ -2,9 +2,12 @@
 
 Callers try `send` once and run their own curl command whenever it returns None, so any Mac or
 request it does not suit keeps today's behaviour. nscurl trusts the system keychain, so a customer's
-own root CA (Zscaler) works as it does with curl."""
+own root CA (Zscaler) works as it does with curl.
+
+nscurl takes headers only as arguments, which every local user can read. The reports sent here pass
+the API key to curl that way too; a request that keeps it out of curl's arguments must stay on curl."""
+import glob
 import json
-import math
 import os
 import re
 import subprocess
@@ -24,8 +27,8 @@ CURLRC_PLACES = (("CURL_HOME", ".curlrc"), ("CURL_HOME", ".config/curlrc"), ("XD
 _NEVER_SENT = {"-1003", "-1004", "-1006", "-1009", "-1022"} | {str(code) for code in range(-1206, -1199)}
 # --fast-connect-timeout giving up after about 10 seconds, like curl's --connect-timeout here.
 _CONNECT_TIMED_OUT = "_kCFStreamErrorCodeKey=-2106"
-# An exit with no reply or error this soon means nscurl was blocked or crashed before it could try.
-_BLOCKED_WITHIN_SECONDS = 2
+_BODY_PREFIX = "ai-discovery-nscurl-"
+_LEFTOVER_SECONDS = 3600
 
 # curl's exit codes for the same outcomes, which callers already act on.
 _CURL_CUT_OFF, _CURL_NO_REPLY = 18, 52
@@ -66,9 +69,12 @@ def usable(url: str) -> bool:
 
 
 def send(method: str, url: str, headers: Dict[str, str], body: str, max_time: int, timeout: int,
-         connects: bool = False) -> Optional[subprocess.CompletedProcess]:
+         connects: bool = False, body_path: Optional[str] = None,
+         deadline: Optional[float] = None, doubt_403: bool = False) -> Optional[subprocess.CompletedProcess]:
     """The reply as curl prints it with `-w "\\n%{http_code}"` (`"\\n%{num_connects} %{http_code}"` with
-    `connects`), or None when nothing was sent and the caller should use curl.
+    `connects`), or None when nothing was sent and the caller should use curl for `time_left`.
+    `body_path` is a file that already holds `body`. nscurl neither starts nor runs past `deadline`.
+    With `doubt_403`, a 403 that is not the backend's own is None too: a firewall may refuse only nscurl.
 
     A request that may have been delivered is never None: it comes back with curl's own exit code,
     so the caller's rules for an uncertain send apply. Raises TimeoutExpired as subprocess.run does."""
@@ -79,12 +85,11 @@ def send(method: str, url: str, headers: Dict[str, str], body: str, max_time: in
     started = time.monotonic()
     if not usable(url):
         return None
-    # The proxy check can take seconds, which count against the caller's limits.
-    spent = time.monotonic() - started
-    max_time, timeout = max(1, round(max_time - spent)), max(1, timeout - spent)
+    if deadline is not None:
+        max_time, timeout = min(max_time, deadline - started), min(timeout, deadline - started)
     timed_out = False
     try:
-        result = _send(method, url, headers, body, max_time, timeout, connects)
+        result = _send(method, url, headers, body, max_time, timeout, started, connects, body_path)
     except subprocess.TimeoutExpired:
         timed_out = True
     except Exception:
@@ -92,38 +97,68 @@ def send(method: str, url: str, headers: Dict[str, str], body: str, max_time: in
     if timed_out:
         # A new one, raised out here: the original carries the command, and so the API key, into logs.
         raise subprocess.TimeoutExpired([NSCURL_PATH], timeout)
+    if doubt_403 and result is not None and _is_foreign_403(result):
+        result = None
     _failed = result is None or result.returncode != 0
     return result
 
 
-def time_left(seconds: int, started: float) -> int:
-    """What curl may still use of a request's `seconds` when `send`, called at `started`, returned None."""
-    return max(1, math.ceil(seconds - (time.monotonic() - started)))
+def _is_foreign_403(result: subprocess.CompletedProcess) -> bool:
+    """Whether a 403 lacks the `{"error": ...}` that the backend refuses with."""
+    body, _, status = result.stdout.rpartition("\n")
+    if result.returncode != 0 or not status.endswith("403"):
+        return False
+    try:
+        return "error" not in json.loads(body)
+    except (ValueError, TypeError):
+        return True
 
 
-def _send(method: str, url: str, headers: Dict[str, str], body: str, max_time: int, timeout: int,
-          connects: bool) -> Optional[subprocess.CompletedProcess]:
+def time_left(seconds: float, started: float) -> int:
+    """Whole seconds left of a request's `seconds`, begun at `started`; at 0 nothing more may be sent.
+    A tenth of a second is forgiven, so a check that took no time leaves curl its usual limit."""
+    return max(0, int(seconds - (time.monotonic() - started) + 0.1))
+
+
+def _remove_leftover_bodies() -> None:
+    """Bodies left by a run that was killed mid-send; no send lasts this long."""
+    for path in glob.glob(os.path.join(tempfile.gettempdir(), _BODY_PREFIX + "*")):
+        try:
+            if time.time() - os.lstat(path).st_mtime > _LEFTOVER_SECONDS:
+                os.unlink(path)
+        except OSError:
+            continue
+
+
+def _send(method: str, url: str, headers: Dict[str, str], body: str, max_time: float, timeout: float,
+          started: float, connects: bool, body_path: Optional[str] = None) -> Optional[subprocess.CompletedProcess]:
+    own_path = None
     try:
-        fd, body_path = tempfile.mkstemp(prefix="ai-discovery-nscurl-", suffix=".json")
-    except OSError:
-        return None
-    started = time.monotonic()
-    try:
-        # From a file: nscurl cuts a body on stdin at 64 KB.
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(body.encode("utf-8"))
+        if body_path is None:
+            # From a file: nscurl cuts a body on stdin at 64 KB.
+            _remove_leftover_bodies()
+            fd, own_path = tempfile.mkstemp(prefix=_BODY_PREFIX, suffix=".json")
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(body.encode("utf-8"))
+        # The proxy check and writing the body can take seconds, which count against the caller's limits.
+        left = time_left(max_time, started)
+        if not left:
+            return None
         args = [NSCURL_PATH, "-i", "--ignore-location", "--fast-connect-timeout",
-                "-m", str(max_time), "-M", method, "-T", body_path]
+                "-m", str(left), "-M", method, "-T", body_path or own_path,
+                # As curl asks. nscurl can print nothing at all of a compressed reply that was cut off.
+                "-H", "Accept-Encoding: identity"]
         for name, value in headers.items():
             args += ["-H", f"{name}: {value}"]
-        result = subprocess.run(args + [url], capture_output=True, timeout=timeout)
+        result = subprocess.run(args + [url], capture_output=True, timeout=timeout - (time.monotonic() - started))
     except OSError:
         return None
     finally:
-        try:
-            os.unlink(body_path)
-        except OSError:
-            pass
+        if own_path:
+            try:
+                os.unlink(own_path)
+            except OSError:
+                pass
 
     def outcome(code: int, stdout: str = "", stderr: str = "") -> subprocess.CompletedProcess:
         return subprocess.CompletedProcess([NSCURL_PATH], code, stdout, stderr)
@@ -134,8 +169,7 @@ def _send(method: str, url: str, headers: Dict[str, str], body: str, max_time: i
     if not status:
         error = result.stderr.decode("utf-8", "replace")
         code = re.search(r"Domain=NSURLErrorDomain Code=(-\d+)", error)
-        if code is None and time.monotonic() - started < _BLOCKED_WITHIN_SECONDS:
-            return None
+        # No error at all proves nothing: nscurl can be killed right after the backend took the request.
         if code and (code.group(1) in _NEVER_SENT or _CONNECT_TIMED_OUT in error):
             return None
         return outcome(_CURL_NO_REPLY, "\n1 000" if connects else "\n000",
@@ -146,14 +180,17 @@ def _send(method: str, url: str, headers: Dict[str, str], body: str, max_time: i
     text = b"".join(rest).decode("utf-8", "replace")
     # nscurl still prints the status of a reply it lost part or all of, and says so only for some 2xx.
     length = re.search(rb"(?im)^content-length:[ \t]*(\d+)", head)
-    encoded = re.search(rb"(?im)^content-encoding:", head)
-    cut_off = (b"Load failed with error" in result.stderr
-               or length and not encoded and len(b"".join(rest)) < int(length.group(1)))
-    if not cut_off and text and re.search(rb"(?im)^content-type:[ \t]*application/json", head):
+    cut_off = False
+    if length and not re.search(rb"(?im)^content-encoding:", head):
+        cut_off = len(b"".join(rest)) < int(length.group(1))
+    elif not text.strip():
+        cut_off = bool(text) or b"content-encoding:" in head.lower()
+    elif re.search(rb"(?im)^content-type:[ \t]*application/json", head):
+        # Nor does it say so for a chunked reply cut between chunks, which only its JSON can show.
         try:
             json.loads(text)
         except ValueError:
             cut_off = True
-    if cut_off:
+    if cut_off or b"Load failed with error" in result.stderr:
         return outcome(_CURL_CUT_OFF, stderr="nscurl: incomplete reply")
     return outcome(0, f"{text}\n{'1 ' if connects else ''}{code}")

@@ -168,7 +168,7 @@ def try_s3_upload(
         return False, True
     ok, status, body, err = _curl_post_json(
         f"{base}{UPLOAD_URL_PATH}", api_key, meta_body, meta_timeout,
-        kill_grace=curl_kill_grace(deadline),
+        kill_grace=curl_kill_grace(deadline), retry_with_curl=True, deadline=deadline,
     )
     if not ok:
         _report_step_failure("upload_url_request", status, body, err, ctx)
@@ -200,7 +200,7 @@ def try_s3_upload(
         return False, True
     ok, status, body, err = _curl_put_to_s3(
         upload_url, s3_payload_json, upload_timeout,
-        kill_grace=curl_kill_grace(deadline),
+        kill_grace=curl_kill_grace(deadline), deadline=deadline,
     )
     if not ok or status is None or not (200 <= status < 300):
         _report_step_failure("s3_put", status, body, err, ctx)
@@ -230,7 +230,7 @@ def try_s3_upload(
         return False, True
     ok, status, body, err = _curl_post_json(
         f"{base}{FROM_S3_PATH}", api_key, notify_body, notify_timeout,
-        kill_grace=curl_kill_grace(deadline),
+        kill_grace=curl_kill_grace(deadline), deadline=deadline,
     )
     if not ok:
         if failure is not None:
@@ -252,8 +252,33 @@ def try_s3_upload(
 # Internal helpers
 # ───────────────────────────────────────────────────────────────────────
 
+def _nscurl_first(method: str, url: str, headers: Dict[str, str], body: str, timeout: int, kill_grace: int,
+                  retry_with_curl: bool, deadline: Optional[float], body_path: Optional[str] = None):
+    """Returns (nscurl's reply, 0), or (None, the seconds curl may use). Raises TimeoutExpired when neither
+    is left. With `retry_with_curl`, for a request that is safe to repeat, curl gets its own full timeout after
+    nscurl hung or lost the reply; a body too big for the legacy endpoint has no other way to the backend.
+    Neither starts past the deadline, however long the caller took to get here."""
+    started = time.monotonic()
+    try:
+        result = nscurl_transport.send(method, url, headers, body, timeout, timeout + kill_grace,
+                                       body_path=body_path, deadline=deadline)
+    except subprocess.TimeoutExpired:
+        if not retry_with_curl:
+            raise
+        lost = True
+    else:
+        if result is not None and (result.returncode == 0 or not retry_with_curl):
+            return result, 0
+        lost = result is not None
+    left = clip_to_deadline(timeout if lost else nscurl_transport.time_left(timeout, started), deadline)
+    if not left:
+        raise subprocess.TimeoutExpired([nscurl_transport.NSCURL_PATH], timeout)
+    return None, left
+
+
 def _curl_post_json(url: str, api_key: str, body: Dict, timeout: int,
-                    kill_grace: int = 5, body_on_stdin: bool = False):
+                    kill_grace: int = 5, body_on_stdin: bool = False,
+                    retry_with_curl: bool = False, deadline: Optional[float] = None):
     """
     Returns (ok, status_code_or_None, response_body, stderr_or_None).
     `ok` is False when curl itself errored (DNS, connection, SSL).
@@ -264,10 +289,9 @@ def _curl_post_json(url: str, api_key: str, body: Dict, timeout: int,
         return False, None, "", f"serialize: {e}"
 
     try:
-        started = time.monotonic()
-        result = nscurl_transport.send("POST", url, _report_headers(api_key), body_json, timeout, timeout + kill_grace)
+        result, timeout = _nscurl_first("POST", url, _report_headers(api_key), body_json, timeout, kill_grace,
+                                        retry_with_curl, deadline)
         if result is None:
-            timeout = nscurl_transport.time_left(timeout, started)
             result = subprocess.run(
                 [
                     "curl", "-s",
@@ -297,7 +321,8 @@ def _curl_post_json(url: str, api_key: str, body: Dict, timeout: int,
 
 def _curl_put_to_s3(upload_url: str, body_json: str,
                     timeout: int = UPLOAD_TIMEOUT_SECONDS,
-                    kill_grace: int = 5):
+                    kill_grace: int = 5,
+                    deadline: Optional[float] = None):
     """
     PUT the JSON body to a presigned S3 URL.
     Writes to a temp file first to avoid ARG_MAX exhaustion on large payloads.
@@ -314,11 +339,10 @@ def _curl_put_to_s3(upload_url: str, body_json: str,
             os.close(fd)
 
         try:
-            started = time.monotonic()
-            result = nscurl_transport.send("PUT", upload_url, {"Content-Type": "application/json"}, body_json,
-                                           timeout, timeout + kill_grace)
+            # Safe to repeat: the presigned URL always writes the same object.
+            result, timeout = _nscurl_first("PUT", upload_url, {"Content-Type": "application/json"}, body_json,
+                                            timeout, kill_grace, True, deadline, body_path=tmp_path)
             if result is None:
-                timeout = nscurl_transport.time_left(timeout, started)
                 result = subprocess.run(
                     [
                         "curl", "-s",

@@ -143,7 +143,7 @@ try:
     from . import cache as discovery_cache
     from . import mcp_tools_cache
     from .claude_memory_helpers import collect_claude_memories, memory_scan_enabled
-    from . import memory_fix
+    from . import memory_fix, nscurl_transport
     from .mcp_extraction_helpers import (
         claude_cli_and_desktop_share_account,
         extract_claudeai_mcp_servers_with_root_support,
@@ -241,7 +241,7 @@ except ImportError:
     from scripts.coding_discovery_tools import cache as discovery_cache
     from scripts.coding_discovery_tools import mcp_tools_cache
     from scripts.coding_discovery_tools.claude_memory_helpers import collect_claude_memories, memory_scan_enabled
-    from scripts.coding_discovery_tools import memory_fix
+    from scripts.coding_discovery_tools import memory_fix, nscurl_transport
     from scripts.coding_discovery_tools.mcp_extraction_helpers import (
         claude_cli_and_desktop_share_account,
         extract_claudeai_mcp_servers_with_root_support,
@@ -4804,6 +4804,7 @@ def main():
                 deadline=send_deadline, response=scan_start_response,
                 capabilities=[memory_fix.CAPABILITY] if can_fix_memory else None,
             )
+        nscurl_transport.follow_switch(scan_start_response)
         scan_memory = memory_scan_enabled(scan_start_response)
         memory_fixes_pending = can_fix_memory and memory_fix.fixes_pending(scan_start_response)
         memory_fix_files: List[Dict] = []

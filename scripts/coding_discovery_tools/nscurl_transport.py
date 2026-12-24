@@ -35,6 +35,16 @@ _CURL_CUT_OFF, _CURL_NO_REPLY = 18, 52
 
 # Set by the first failure or ineligible check, so a Mac pays for either once per run.
 _failed = False
+# The org's switch, the one its hooks follow. Off until the backend's reply to this scan's start says otherwise.
+_enabled = False
+
+
+def follow_switch(scan_start_response: Dict) -> None:
+    global _enabled
+    try:
+        _enabled = json.loads(scan_start_response.get("body") or "").get("nscurl_enabled") is True
+    except Exception:
+        _enabled = False
 
 
 def _curl_configured() -> bool:
@@ -79,7 +89,7 @@ def send(method: str, url: str, headers: Dict[str, str], body: str, max_time: in
     A request that may have been delivered is never None: it comes back with curl's own exit code,
     so the caller's rules for an uncertain send apply. Raises TimeoutExpired as subprocess.run does."""
     global _failed
-    if _failed:
+    if _failed or not _enabled:
         return None
     _failed = True
     started = time.monotonic()
@@ -99,7 +109,8 @@ def send(method: str, url: str, headers: Dict[str, str], body: str, max_time: in
         raise subprocess.TimeoutExpired([NSCURL_PATH], timeout)
     if doubt_403 and result is not None and _is_foreign_403(result):
         result = None
-    _failed = result is None or result.returncode != 0
+    # A 5xx counts too: something between here and the backend may be failing only nscurl.
+    _failed = result is None or result.returncode != 0 or bool(re.search(r"[\n ]5\d\d\Z", result.stdout))
     return result
 
 
@@ -109,9 +120,10 @@ def _is_foreign_403(result: subprocess.CompletedProcess) -> bool:
     if result.returncode != 0 or not status.endswith("403"):
         return False
     try:
-        return "error" not in json.loads(body)
-    except (ValueError, TypeError):
+        refusal = json.loads(body)
+    except ValueError:
         return True
+    return not isinstance(refusal, dict) or "error" not in refusal
 
 
 def time_left(seconds: float, started: float) -> int:

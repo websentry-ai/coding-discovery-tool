@@ -21,7 +21,8 @@ import scripts.coding_discovery_tools.sweep_connectors as sweep
 import scripts.coding_discovery_tools.utils as utils_mod
 import scripts.coding_discovery_tools.s3_uploader as s3
 from scripts.coding_discovery_tools.s3_uploader import _curl_post_json, _curl_put_to_s3
-from scripts.coding_discovery_tools.utils import send_discovery_metrics, send_report_to_backend
+from tests.test_queue_drain_budget import _DrivesMain
+from scripts.coding_discovery_tools.utils import send_discovery_metrics, send_report_to_backend, send_scan_event
 
 STAND_IN = r'''#!%s
 import http.client, os, sys, time, urllib.parse
@@ -75,7 +76,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.server.seen.append((self.command, self.headers.get("Authorization"), self.headers.get("User-Agent"), body))
         self.server.paths.append(self.path)
         threading.Event().wait(self.server.delay)  # time.sleep is patched out here
-        code, reply = self.server.replies.pop(0) if self.server.replies else (202, b'{"ok": true}')
+        code, reply = self.server.replies.pop(0) if self.server.replies else self.server.usual
         self.send_response(code)
         self.send_header("Content-Length", str(len(reply)))
         self.send_header("Content-Type", "application/json" if reply[:1] == b"{" else "text/plain")
@@ -88,10 +89,28 @@ class _Handler(BaseHTTPRequestHandler):
         pass
 
 
+class _Server(HTTPServer):
+    """Answers every request with the same 200 reply."""
+
+    def __init__(self, reply):
+        super().__init__(("127.0.0.1", 0), _Handler)
+        self.seen, self.replies, self.paths, self.delay, self.usual = [], [], [], 0, (200, reply)
+        self.url = f"http://127.0.0.1:{self.server_address[1]}"
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    def bodies(self):
+        return [json.loads(body or b"{}") for _, _, _, body in list(self.seen)]
+
+    def close(self):
+        self.shutdown()
+        self.server_close()
+
+
 class _ServerCase(unittest.TestCase):
     def setUp(self):
         self.server = HTTPServer(("127.0.0.1", 0), _Handler)
         self.server.seen, self.server.replies, self.server.delay, self.server.paths = [], [], 0, []
+        self.server.usual = (202, b'{"ok": true}')
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
@@ -113,6 +132,7 @@ class TestSendingWithNscurl(_ServerCase):
         stand_in.chmod(0o755)
         for patcher in (patch.object(nscurl, "NSCURL_PATH", str(stand_in)),
                         patch.object(nscurl, "usable", return_value=True), patch.object(nscurl, "_failed", False),
+                        patch.object(nscurl, "_enabled", True),
                         patch.dict(os.environ, {"STAND_IN_LOG": str(self.log), "STAND_IN_MODE": ""})):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -346,7 +366,8 @@ class TestSendingWithNscurl(_ServerCase):
         # Every copy of the transport these could be given: one is a script, which imports by another name.
         copies = [module for name, module in list(sys.modules.items()) if name.endswith("tools.nscurl_transport")]
         for copy in copies:
-            for name, value in (("usable", lambda url: True), ("_failed", False), ("NSCURL_PATH", nscurl.NSCURL_PATH)):
+            for name, value in (("usable", lambda url: True), ("_failed", False), ("_enabled", True),
+                                ("NSCURL_PATH", nscurl.NSCURL_PATH)):
                 patcher = patch.object(copy, name, value)
                 patcher.start()
                 self.addCleanup(patcher.stop)
@@ -401,7 +422,7 @@ class TestSendingWithNscurl(_ServerCase):
                     self.server.replies = []
 
     def test_a_403_that_is_not_the_backends_is_checked_once_with_curl(self):
-        for page in (b"<html>Blocked</html>", b"", b'{"blocked": true}', b"403"):
+        for page in (b"<html>Blocked</html>", b"", b'{"blocked": true}', b"403", b'"error: blocked by policy"', b'["error"]'):
             for curl_too, expected in ((False, (True, False)), (True, (False, False))):
                 with self.subTest(page=page, curl_too=curl_too), \
                         patch.object(utils_mod, "_backoff", side_effect=AssertionError("waited")):
@@ -450,6 +471,26 @@ class TestSendingWithNscurl(_ServerCase):
         self.assertEqual(self.report(), (True, False))
         self.assertEqual((self.nscurl_runs(), len(self.server.seen)), (1, 2))
 
+    def test_after_a_server_error_the_rest_of_the_run_uses_curl(self):
+        self.server.replies = [(502, b"bad gateway")]
+        self.assertEqual(_curl_post_json(self.url, "key", {}, 10)[1], 502)
+        self.assertEqual(_curl_post_json(self.url, "key", {}, 10)[:2], (True, 202))
+        self.assertEqual((self.nscurl_runs(), len(self.server.seen)), (1, 2))
+
+    def test_only_a_scan_start_reply_that_says_so_turns_it_on(self):
+        for reply, expected in ((b'{"nscurl_enabled": true}', 1), (b'{"nscurl_enabled": false}', 0),
+                                (b'{"nscurl_enabled": "true"}', 0), (b'{"status": "heartbeat_updated"}', 0),
+                                (b"[true]", 0), (b"not json", 0)):
+            with self.subTest(reply=reply):
+                self.log.unlink(missing_ok=True)
+                nscurl._failed, nscurl._enabled, start = False, False, {}
+                self.server.replies = [(200, reply)]
+                self.assertEqual(send_scan_event(self.url, "key", "d", "r", "in_progress", response=start), (True, False))
+                self.assertEqual(self.nscurl_runs(), 0)  # the first message itself always goes with curl
+                nscurl.follow_switch(start)
+                self.assertEqual(self.report(), (True, False))
+                self.assertEqual(self.nscurl_runs(), expected)
+
     def test_a_reply_that_lost_its_whole_body_is_asked_for_again_with_curl(self):
         response = {}
         with patch.dict(os.environ, {"STAND_IN_MODE": "headers only"}):
@@ -484,6 +525,30 @@ class TestSendingWithNscurl(_ServerCase):
 
 
 @unittest.skipIf(platform.system() == "Windows", "os.uname does not exist there")
+@unittest.skipIf(os.name == "nt", "nscurl is macOS only")
+class TestAScanFollowsTheSwitch(_DrivesMain, unittest.TestCase):
+    """main() against a real localhost backend: what it sends with nscurl is what the scan-start reply allows."""
+
+    def test_a_scan_uses_nscurl_only_after_a_reply_that_allows_it(self):
+        for reply, used in ((b'{"nscurl_enabled": true}', True), (b'{"status": "heartbeat_updated"}', False)):
+            with self.subTest(reply=reply):
+                backend, asked = _Server(reply), []
+
+                def usable(url):
+                    asked.append([body.get("scan_event") for body in backend.bodies()])
+                    return False  # curl still sends everything, so the run ends as it does today
+
+                with patch.object(nscurl, "_failed", False), patch.object(nscurl, "_enabled", False), \
+                        patch.object(nscurl, "usable", usable):
+                    self.seed_queue([{"device_id": "QUEUED", "tools": []}])
+                    self.run_main(backend=backend)
+                backend.close()
+                events = [body.get("scan_event") for body in backend.bodies()]
+                self.assertEqual(events[:2], [None, "in_progress"])  # the queue goes out first, with curl
+                self.assertIn("completed", events)
+                self.assertEqual(asked[:1], [[None, "in_progress"]] if used else [])
+
+
 class TestWhichMacsUseIt(unittest.TestCase):
     def setUp(self):
         self.home = tempfile.TemporaryDirectory()
@@ -538,7 +603,8 @@ REAL_PROXY_CHECK = nscurl._system_proxy_configured
 class TestRealNscurl(_ServerCase):
     def test_a_large_body_and_a_refused_connection(self):
         body = json.dumps({"a": "x" * 3_000_000})
-        with patch.object(nscurl, "usable", return_value=True), patch.object(nscurl, "_failed", False):
+        with patch.object(nscurl, "usable", return_value=True), patch.object(nscurl, "_failed", False), \
+                patch.object(nscurl, "_enabled", True):
             result = nscurl.send("POST", self.url, {"Authorization": "Bearer key"}, body, 10, 15, connects=True)
             self.assertEqual((result.returncode, result.stdout), (0, '{"ok": true}\n1 202'))
             self.assertEqual(self.server.seen[0][3], body.encode())

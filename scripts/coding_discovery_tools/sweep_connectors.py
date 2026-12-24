@@ -25,7 +25,6 @@ would fail.
 """
 import argparse
 import json
-import math
 import os
 import subprocess
 import sys
@@ -158,24 +157,22 @@ def _split_reply(stdout):
 def _request(send, method, url, api_key, payload, curl_args, curl_config, max_time, kill_grace,
              deadline=None):
     """One request through `send` when given, and through curl when that sent nothing or lost the
-    reply: both requests here are safe to repeat. curl gets what is left of `max_time`, or after a hung
-    `send`, which used all of it, whatever `deadline` allows.
+    reply: both requests here are safe to repeat. A stalled `send` uses all of `max_time`, so curl gets
+    its own, clipped to `deadline`.
     nscurl takes headers only as arguments, so the token is in argv there."""
     if send is not None:
         headers = {"Authorization": f"Bearer {api_key}", "User-Agent": "AI-Tools-Discovery/1.0"}
         if payload:
             headers["Content-Type"] = "application/json"
-        started = time.monotonic()
         try:
             result = send(method, url, headers, payload, max_time, max_time + kill_grace)
         except subprocess.TimeoutExpired:
-            max_time = _budget(max_time, deadline)
-            if max_time is None:
-                raise
-        else:
-            if result is not None and result.returncode == 0:
-                return _split_reply(result.stdout)
-            max_time = max(1, math.ceil(max_time - (time.monotonic() - started)))
+            result = None
+        if result is not None and result.returncode == 0:
+            return _split_reply(result.stdout)
+        max_time = _budget(max_time, deadline)
+        if max_time is None:
+            raise RuntimeError("nscurl got no reply and no run budget is left for curl")
     return _run_curl(
         ["curl", "-s", *curl_args, "--config", "-", "--max-time", str(max_time),
          "-w", "\n%{http_code}", url],

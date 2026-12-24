@@ -33,6 +33,10 @@ if mode == "slow":
     time.sleep(1.5)
     sys.stderr.write("Error Domain=NSURLErrorDomain Code=-1001 _kCFStreamErrorCodeKey=-2106")
     sys.exit(0)
+if mode == "stalled":
+    time.sleep(int(args[args.index("-m") + 1]))
+    sys.stderr.write("Load failed with error: Error Domain=NSURLErrorDomain Code=-1001")
+    sys.exit(0)
 if mode.startswith("-"):
     sys.stderr.write("Load failed with error: Error Domain=NSURLErrorDomain Code=" + mode)
     sys.exit(0)
@@ -60,6 +64,7 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         self.server.seen.append((self.command, self.headers.get("Authorization"), self.headers.get("User-Agent"), body))
+        threading.Event().wait(self.server.delay)  # time.sleep is patched out here
         code, reply = self.server.replies.pop(0) if self.server.replies else (202, b'{"ok": true}')
         self.send_response(code)
         self.send_header("Content-Length", str(len(reply)))
@@ -76,7 +81,7 @@ class _Handler(BaseHTTPRequestHandler):
 class _ServerCase(unittest.TestCase):
     def setUp(self):
         self.server = HTTPServer(("127.0.0.1", 0), _Handler)
-        self.server.seen, self.server.replies = [], []
+        self.server.seen, self.server.replies, self.server.delay = [], [], 0
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
@@ -270,6 +275,17 @@ class TestSendingWithNscurl(_ServerCase):
                     self.assertEqual([seen[0] for seen in self.server.seen], requests)
                     full = [{"GET": sweep.LIST_MAX_TIME, "POST": sweep.REPORT_MAX_TIME}[name] for name in requests]
                     self.assertTrue(limits == full if left is None else max(limits) <= left, limits)
+
+    def test_a_connector_request_nscurl_stalled_on_gets_curls_full_time(self):
+        self.server.delay = 1.5
+        with patch.dict(os.environ, {"STAND_IN_MODE": "stalled"}), patch.object(sweep, "LIST_MAX_TIME", 3):
+            self.assertEqual(self.sweep(), (1, 0, 1))
+        self.assertEqual((self.nscurl_runs(), len(self.server.seen)), (1, 2))
+
+    def test_a_connector_request_does_not_start_curl_past_the_deadline(self):
+        with patch.dict(os.environ, {"STAND_IN_MODE": "stalled"}), self.assertRaisesRegex(RuntimeError, "budget"):
+            sweep.run_sweep(self.url, "key", deadline=time.monotonic() + 1.5, send=nscurl.send)
+        self.assertEqual(self.server.seen, [])
 
     def test_a_slow_proxy_check_counts_against_the_time_limits(self):
         def slow_check(url):

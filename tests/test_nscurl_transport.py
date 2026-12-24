@@ -524,7 +524,6 @@ class TestSendingWithNscurl(_ServerCase):
             self.assertEqual(os.listdir(folder), [])
 
 
-@unittest.skipIf(platform.system() == "Windows", "os.uname does not exist there")
 @unittest.skipIf(os.name == "nt", "nscurl is macOS only")
 class TestAScanFollowsTheSwitch(_DrivesMain, unittest.TestCase):
     """main() against a real localhost backend: what it sends with nscurl is what the scan-start reply allows."""
@@ -549,6 +548,7 @@ class TestAScanFollowsTheSwitch(_DrivesMain, unittest.TestCase):
                 self.assertEqual(asked[:1], [[None, "in_progress"]] if used else [])
 
 
+@unittest.skipIf(platform.system() == "Windows", "os.uname does not exist there")
 class TestWhichMacsUseIt(unittest.TestCase):
     def setUp(self):
         self.home = tempfile.TemporaryDirectory()

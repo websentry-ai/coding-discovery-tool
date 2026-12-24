@@ -62,11 +62,14 @@ if mode == "cut off":
 if mode == "chunked, cut off":
     text = text[:-5]
     del reply.headers["Content-Length"]
+if mode == "empty, cut off":
+    text = ""
+    del reply.headers["Content-Length"]
 if mode in ("compressed, cut off", "blank, cut off"):
     text = " " if mode[0] == "b" else ""
     del reply.headers["Content-Length"]
     reply.headers["X-Reply" if text else "Content-Encoding"] = "gzip"
-sys.stdout.write("HTTP/1.1 %%d %%s\n%%s\n" %% (reply.status, reply.reason, reply.headers) + text)
+sys.stdout.write("HTTP/1.1 %%d %%s\n%%s" %% (reply.status, reply.reason, reply.headers) + text)
 '''
 
 
@@ -448,6 +451,7 @@ class TestSendingWithNscurl(_ServerCase):
     def test_a_refused_upload_is_sent_once(self):
         self.server.replies = [(403, b"expired")]
         self.assertEqual(_curl_put_to_s3(self.url, "{}")[:2], (True, 403))
+        nscurl._failed = False
         self.server.replies = [(413, b"")]
         self.assertEqual(_curl_post_json(self.url, "key", {}, 10, retry_with_curl=True)[:2], (True, 413))
         self.assertEqual((self.nscurl_runs(), len(self.server.seen)), (2, 2))
@@ -466,16 +470,27 @@ class TestSendingWithNscurl(_ServerCase):
             self.assertEqual(self.report(), (True, False))
         self.assertEqual((self.nscurl_runs(), len(self.server.seen)), (1, 2))
 
+    def test_a_refusal_that_lost_its_whole_body_is_asked_for_again_with_curl(self):
+        self.server.replies = [(400, b'{"error": "try later"}')]
+        with patch.dict(os.environ, {"STAND_IN_MODE": "empty, cut off"}):
+            self.assertEqual(self.report(), (True, False))
+        self.assertEqual((self.nscurl_runs(), len(self.server.seen)), (1, 2))
+
     def test_a_server_error_is_retried_with_curl(self):
         self.server.replies = [(500, b"")]
         self.assertEqual(self.report(), (True, False))
         self.assertEqual((self.nscurl_runs(), len(self.server.seen)), (1, 2))
 
-    def test_after_a_server_error_the_rest_of_the_run_uses_curl(self):
-        self.server.replies = [(502, b"bad gateway")]
-        self.assertEqual(_curl_post_json(self.url, "key", {}, 10)[1], 502)
-        self.assertEqual(_curl_post_json(self.url, "key", {}, 10)[:2], (True, 202))
-        self.assertEqual((self.nscurl_runs(), len(self.server.seen)), (1, 2))
+    def test_after_a_server_error_or_a_firewalls_403_the_rest_of_the_run_uses_curl(self):
+        for status, page in ((502, b"bad gateway"), (403, b"<html>Blocked</html>")):
+            with self.subTest(status=status):
+                nscurl._failed = False
+                self.server.seen.clear()
+                self.log.unlink(missing_ok=True)
+                self.server.replies = [(status, page)]
+                self.assertEqual(_curl_post_json(self.url, "key", {}, 10)[1], status)
+                self.assertEqual(_curl_post_json(self.url, "key", {}, 10)[:2], (True, 202))
+                self.assertEqual((self.nscurl_runs(), len(self.server.seen)), (1, 2))
 
     def test_only_a_scan_start_reply_that_says_so_turns_it_on(self):
         for reply, expected in ((b'{"nscurl_enabled": true}', 1), (b'{"nscurl_enabled": false}', 0),

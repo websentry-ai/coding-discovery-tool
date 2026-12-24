@@ -107,11 +107,11 @@ def send(method: str, url: str, headers: Dict[str, str], body: str, max_time: in
     if timed_out:
         # A new one, raised out here: the original carries the command, and so the API key, into logs.
         raise subprocess.TimeoutExpired([NSCURL_PATH], timeout)
-    if doubt_403 and result is not None and _is_foreign_403(result):
-        result = None
-    # A 5xx counts too: something between here and the backend may be failing only nscurl.
-    _failed = result is None or result.returncode != 0 or bool(re.search(r"[\n ]5\d\d\Z", result.stdout))
-    return result
+    # A 5xx or a firewall's 403 counts too: something between here and the backend may be failing only nscurl.
+    foreign_403 = result is not None and _is_foreign_403(result)
+    _failed = (result is None or result.returncode != 0 or foreign_403
+               or bool(re.search(r"[\n ]5\d\d\Z", result.stdout)))
+    return None if doubt_403 and foreign_403 else result
 
 
 def _is_foreign_403(result: subprocess.CompletedProcess) -> bool:
@@ -195,14 +195,14 @@ def _send(method: str, url: str, headers: Dict[str, str], body: str, max_time: f
     cut_off = False
     if length and not re.search(rb"(?im)^content-encoding:", head):
         cut_off = len(b"".join(rest)) < int(length.group(1))
-    elif not text.strip():
-        cut_off = bool(text) or b"content-encoding:" in head.lower()
     elif re.search(rb"(?im)^content-type:[ \t]*application/json", head):
         # Nor does it say so for a chunked reply cut between chunks, which only its JSON can show.
         try:
             json.loads(text)
         except ValueError:
             cut_off = True
+    elif not text.strip():
+        cut_off = bool(text) or b"content-encoding:" in head.lower()
     if cut_off or b"Load failed with error" in result.stderr:
         return outcome(_CURL_CUT_OFF, stderr="nscurl: incomplete reply")
     return outcome(0, f"{text}\n{'1 ' if connects else ''}{code}")

@@ -230,7 +230,7 @@ def try_s3_upload(
         return False, True
     ok, status, body, err = _curl_post_json(
         f"{base}{FROM_S3_PATH}", api_key, notify_body, notify_timeout,
-        kill_grace=curl_kill_grace(deadline), deadline=deadline,
+        kill_grace=curl_kill_grace(deadline), retry_with_curl=True, deadline=deadline,
     )
     if not ok:
         if failure is not None:

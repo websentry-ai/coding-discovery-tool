@@ -252,20 +252,14 @@ class TestSendingWithNscurl(_ServerCase):
             done = s3.try_s3_upload(self.url, "key", {"device_id": "d", "tools": [{}]}, failure=failure, deadline=deadline)
         return done[0], failure.get("kind"), [path.rsplit("/", 2 if path.endswith("/") else 1)[1] for path in self.server.paths]
 
-    def test_an_upload_nscurl_hung_on_or_lost_still_reaches_s3_through_curl(self):
+    def test_an_upload_step_nscurl_hung_on_or_lost_is_done_by_curl(self):
         hung = nscurl.subprocess.TimeoutExpired("nscurl", 1)
-        for step in ("/upload-url/", "/s3"):
+        for step in ("/upload-url/", "/s3", "/from-s3/"):
             name = step.strip("/")
             with self.subTest(step=step):
                 self.assertEqual(self.upload(hung, step), (True, None, ["upload-url", "s3", "from-s3"]))
                 done, kind, paths = self.upload("killed", step)
                 self.assertEqual((done, kind, paths.count(name), paths[-1]), (True, None, 2, "from-s3"))
-
-    def test_the_note_that_an_upload_is_done_is_never_repeated(self):
-        for trouble in (nscurl.subprocess.TimeoutExpired("nscurl", 1), "killed"):
-            done, kind, paths = self.upload(trouble, "/from-s3/")
-            self.assertEqual((done, kind), (False, "uncertain"))
-            self.assertEqual(paths.count("from-s3"), 1 if trouble == "killed" else 0)
 
     def test_an_upload_does_not_turn_to_curl_past_the_deadline(self):
         def hang(*args):
@@ -409,52 +403,39 @@ class TestSendingWithNscurl(_ServerCase):
                 self.assertEqual(self.report(), (True, False))
                 self.assertEqual(len(self.server.seen), 1)
 
-    def test_a_refused_report_is_sent_once_and_ends_as_it_does_with_curl(self):
-        for status in (400, 401, 403, 404, 405, 413, 422):
+    def test_a_refused_report_is_checked_once_with_curl_whose_answer_stands(self):
+        pages = [(status, b'{"error": "refused"}') for status in (400, 401, 403, 404, 405, 413, 422)]
+        pages += [(status, b"<html>Blocked</html>") for status in (400, 403, 451)] + [(403, b"")]
+        for status, page in pages:
             for usable in (True, False):
-                with self.subTest(status=status, usable=usable), patch.object(nscurl, "usable", return_value=usable), \
+                with self.subTest(status=status, page=page, usable=usable), \
+                        patch.object(nscurl, "usable", return_value=usable), \
                         patch.object(utils_mod, "_backoff", side_effect=AssertionError("waited")):
+                    if usable:  # only nscurl is refused
+                        nscurl._failed = False
+                        self.server.seen.clear()
+                        self.server.replies = [(status, page)]
+                        self.assertEqual(self.report(), (True, False))
+                        self.assertEqual(len(self.server.seen), 2)
+                    if status == 451:
+                        continue  # curl itself retries this one
                     nscurl._failed, failure = False, {}
-                    self.log.unlink(missing_ok=True)
                     self.server.seen.clear()
-                    self.server.replies = [(status, b'{"error": "refused"}')]
+                    self.server.replies = [(status, page)] * (1 + usable)
                     # Too large stays queued; the rest are given up for good.
                     self.assertEqual(self.report(failure=failure), (False, status == 413))
-                    self.assertEqual((self.nscurl_runs(), len(self.server.seen)), (int(usable), 1))
-                    self.assertEqual(failure["kind"], "rejected")
-                    self.server.replies = []
+                    self.assertEqual((len(self.server.seen), failure["kind"]), (1 + usable, "rejected"))
 
-    def test_a_403_that_is_not_the_backends_is_checked_once_with_curl(self):
-        for page in (b"<html>Blocked</html>", b"", b'{"blocked": true}', b"403", b'"error: blocked by policy"', b'["error"]'):
-            for curl_too, expected in ((False, (True, False)), (True, (False, False))):
-                with self.subTest(page=page, curl_too=curl_too), \
-                        patch.object(utils_mod, "_backoff", side_effect=AssertionError("waited")):
-                    nscurl._failed = False
-                    self.log.unlink(missing_ok=True)
-                    self.server.seen.clear()
-                    self.server.replies = [(403, page)] * (1 + curl_too)
-                    self.assertEqual(self.report(), expected)
-                    self.assertEqual((self.nscurl_runs(), len(self.server.seen)), (1, 2))
-                    # The rest of the run stays on curl, so this costs one request per run.
-                    self.assertEqual(self.report(), (True, False))
-                    self.assertEqual((self.nscurl_runs(), len(self.server.seen)), (1, 3))
-
-    def test_no_other_refusal_is_checked_with_curl(self):
-        for status in (400, 401, 404, 405, 413, 422):
-            with self.subTest(status=status):
+    def test_an_upload_step_that_refuses_nscurl_is_done_by_curl(self):
+        link = (200, json.dumps({"upload_url": self.url + "/s3", "object_key": "k"}).encode())
+        for step, replies in enumerate(([(403, b"no"), link], [link, (400, b"no")], [link, (200, b""), (502, b"no")])):
+            with self.subTest(step=step + 1):
                 nscurl._failed = False
+                self.log.unlink(missing_ok=True)
                 self.server.seen.clear()
-                self.server.replies = [(status, b"<html>Refused</html>")]
-                self.assertEqual(self.report(), (False, status == 413))
-                self.assertEqual(len(self.server.seen), 1)
-
-    def test_a_refused_upload_is_sent_once(self):
-        self.server.replies = [(403, b"expired")]
-        self.assertEqual(_curl_put_to_s3(self.url, "{}")[:2], (True, 403))
-        nscurl._failed = False
-        self.server.replies = [(413, b"")]
-        self.assertEqual(_curl_post_json(self.url, "key", {}, 10, retry_with_curl=True)[:2], (True, 413))
-        self.assertEqual((self.nscurl_runs(), len(self.server.seen)), (2, 2))
+                self.server.replies = replies
+                self.assertEqual(s3.try_s3_upload(self.url, "key", {"device_id": "d", "tools": [{}]}), (True, False))
+                self.assertEqual((self.nscurl_runs(), len(self.server.seen)), (step + 1, 4))
 
     def test_a_plain_text_success_is_delivered(self):
         for text in (b"OK", b"[accepted]"):
@@ -481,16 +462,16 @@ class TestSendingWithNscurl(_ServerCase):
         self.assertEqual(self.report(), (True, False))
         self.assertEqual((self.nscurl_runs(), len(self.server.seen)), (1, 2))
 
-    def test_after_a_server_error_or_a_firewalls_403_the_rest_of_the_run_uses_curl(self):
-        for status, page in ((502, b"bad gateway"), (403, b"<html>Blocked</html>")):
+    def test_after_a_refusal_the_rest_of_the_run_uses_curl(self):
+        for status in (502, 403, 413):
             with self.subTest(status=status):
                 nscurl._failed = False
                 self.server.seen.clear()
                 self.log.unlink(missing_ok=True)
-                self.server.replies = [(status, page)]
-                self.assertEqual(_curl_post_json(self.url, "key", {}, 10)[1], status)
-                self.assertEqual(_curl_post_json(self.url, "key", {}, 10)[:2], (True, 202))
-                self.assertEqual((self.nscurl_runs(), len(self.server.seen)), (1, 2))
+                self.server.replies = [(status, b"no")]
+                for _ in range(2):
+                    self.assertEqual(_curl_post_json(self.url, "key", {}, 10)[:2], (True, 202))
+                self.assertEqual((self.nscurl_runs(), len(self.server.seen)), (1, 3))
 
     def test_only_a_scan_start_reply_that_says_so_turns_it_on(self):
         for reply, expected in ((b'{"nscurl_enabled": true}', 1), (b'{"nscurl_enabled": false}', 0),

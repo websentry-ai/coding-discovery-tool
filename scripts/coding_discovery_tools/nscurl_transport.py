@@ -80,11 +80,10 @@ def usable(url: str) -> bool:
 
 def send(method: str, url: str, headers: Dict[str, str], body: str, max_time: int, timeout: int,
          connects: bool = False, body_path: Optional[str] = None,
-         deadline: Optional[float] = None, doubt_403: bool = False) -> Optional[subprocess.CompletedProcess]:
+         deadline: Optional[float] = None) -> Optional[subprocess.CompletedProcess]:
     """The reply as curl prints it with `-w "\\n%{http_code}"` (`"\\n%{num_connects} %{http_code}"` with
-    `connects`), or None when nothing was sent and the caller should use curl for `time_left`.
+    `connects`), or None when nothing was sent, or it was refused, and the caller should use curl for `time_left`.
     `body_path` is a file that already holds `body`. nscurl neither starts nor runs past `deadline`.
-    With `doubt_403`, a 403 that is not the backend's own is None too: a firewall may refuse only nscurl.
 
     A request that may have been delivered is never None: it comes back with curl's own exit code,
     so the caller's rules for an uncertain send apply. Raises TimeoutExpired as subprocess.run does."""
@@ -107,23 +106,10 @@ def send(method: str, url: str, headers: Dict[str, str], body: str, max_time: in
     if timed_out:
         # A new one, raised out here: the original carries the command, and so the API key, into logs.
         raise subprocess.TimeoutExpired([NSCURL_PATH], timeout)
-    # A 5xx or a firewall's 403 counts too: something between here and the backend may be failing only nscurl.
-    foreign_403 = result is not None and _is_foreign_403(result)
-    _failed = (result is None or result.returncode != 0 or foreign_403
-               or bool(re.search(r"[\n ]5\d\d\Z", result.stdout)))
-    return None if doubt_403 and foreign_403 else result
-
-
-def _is_foreign_403(result: subprocess.CompletedProcess) -> bool:
-    """Whether a 403 lacks the `{"error": ...}` that the backend refuses with."""
-    body, _, status = result.stdout.rpartition("\n")
-    if result.returncode != 0 or not status.endswith("403"):
-        return False
-    try:
-        refusal = json.loads(body)
-    except ValueError:
-        return True
-    return not isinstance(refusal, dict) or "error" not in refusal
+    # Only a 2xx is nscurl's to give: something on the way may be refusing nscurl alone, so curl asks again.
+    delivered = result is not None and result.returncode == 0 and bool(re.search(r"[\n ]2\d\d\Z", result.stdout))
+    _failed = not delivered
+    return result if delivered or result is None or result.returncode != 0 else None
 
 
 def time_left(seconds: float, started: float) -> int:

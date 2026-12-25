@@ -1782,7 +1782,7 @@ def send_report_to_backend(backend_url: str, api_key: str, report: Dict, app_nam
                 result = nscurl_transport.send(
                     "POST", url, _report_headers(api_key), payload_json,
                     request_timeout, request_timeout + curl_kill_grace(deadline), connects=True,
-                    body_path=tmp_path, deadline=deadline, doubt_403=True,  # a refused report is dropped for good
+                    body_path=tmp_path, deadline=deadline,
                 ) if attempt == 1 else None
                 if result is None:
                     request_timeout = nscurl_transport.time_left(request_timeout, started)

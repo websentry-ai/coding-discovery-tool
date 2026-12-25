@@ -12,6 +12,14 @@ from unittest.mock import patch
 # Sentry and its GlitchTip copy are off for every test process and its children unless a test sets a DSN itself.
 os.environ.setdefault("AI_DISCOVERY_SENTRY_DSN", "")
 
+# The cache settles on ~/.unbound when it is imported, so it is imported with a throwaway home: no test may touch
+# the real one. The single-server script loads its own copy of it, by another name.
+_home = tempfile.mkdtemp(prefix="ai-discovery-test-home-")
+atexit.register(shutil.rmtree, _home, ignore_errors=True)
+with patch.dict(os.environ, {"HOME": _home, "USERPROFILE": _home}):
+    import scripts.coding_discovery_tools.cache  # noqa: F401
+    import scripts.coding_discovery_tools.scan_single_mcp_server  # noqa: F401
+
 # Stub the MCP scanner so config-parsing tests don't spawn real subprocesses.
 patch(
     "scripts.coding_discovery_tools.mcp_extraction_helpers._scan_servers_in_mapping",

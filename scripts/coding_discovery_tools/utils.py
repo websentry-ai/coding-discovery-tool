@@ -30,6 +30,7 @@ try:
 except ImportError:
     pwd = None  # Not available on Windows
 
+from . import nscurl_transport
 from .constants import AUTH_STATUS_TIMEOUT, COMMAND_TIMEOUT, CURSOR_DB_TIMEOUT, CURSOR_PLAN_KEY, DSCL_TIMEOUT, INVALID_SERIAL_VALUES, is_symlink_or_junction, KEYCHAIN_SERVICE_NAME, KEYCHAIN_TIMEOUT, MACOS_MIN_HUMAN_UID, is_skipped_windows_user_dir, MACOS_SKIP_USER_DIRS, NON_INTERACTIVE_SHELLS, VERSION_TIMEOUT
 from .vscode_extension_helpers import VSCODE_EDITOR_KEYS, reset_vscode_registry_state, vscode_registry_state
 
@@ -1597,6 +1598,11 @@ REQUEST_TIMEOUT_SECONDS = 60
 CURL_KILL_GRACE_SECONDS = 5
 
 
+def _report_headers(api_key: str) -> Dict[str, str]:
+    return {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json",
+            "User-Agent": "AI-Tools-Discovery/1.0"}
+
+
 def clip_to_deadline(timeout: int, deadline: Optional[float]) -> Optional[int]:
     """A request timeout clipped to what the deadline leaves, or None past it."""
     if deadline is None:
@@ -1772,24 +1778,35 @@ def send_report_to_backend(backend_url: str, api_key: str, report: Dict, app_nam
                     return (False, True)
             try:
                 _sending(True)
-                result = subprocess.run(
-                    [
-                        "curl", "-s",
-                        "-X", "POST",
-                        "-H", f"Authorization: Bearer {api_key}",
-                        "-H", "Content-Type: application/json",
-                        "-H", "User-Agent: AI-Tools-Discovery/1.0",
-                        "-d", f"@{tmp_path}",
-                        "--max-time", str(request_timeout),
-                        "--connect-timeout",
-                        str(min(CONNECT_TIMEOUT_SECONDS, request_timeout)),
-                        "-w", "\n%{num_connects} %{http_code}",
-                        url,
-                    ],
-                    capture_output=True,
-                    text=True,
-                    timeout=request_timeout + curl_kill_grace(deadline),
-                )
+                started = time.monotonic()
+                result = nscurl_transport.send(
+                    "POST", url, _report_headers(api_key), payload_json,
+                    request_timeout, request_timeout + curl_kill_grace(deadline), connects=True,
+                    body_path=tmp_path, deadline=deadline, doubt_403=True,  # a refused report is dropped for good
+                ) if attempt == 1 else None
+                if result is None:
+                    request_timeout = nscurl_transport.time_left(request_timeout, started)
+                    if not request_timeout:
+                        _note("unreachable")
+                        return (False, True)
+                    result = subprocess.run(
+                        [
+                            "curl", "-s",
+                            "-X", "POST",
+                            "-H", f"Authorization: Bearer {api_key}",
+                            "-H", "Content-Type: application/json",
+                            "-H", "User-Agent: AI-Tools-Discovery/1.0",
+                            "-d", f"@{tmp_path}",
+                            "--max-time", str(request_timeout),
+                            "--connect-timeout",
+                            str(min(CONNECT_TIMEOUT_SECONDS, request_timeout)),
+                            "-w", "\n%{num_connects} %{http_code}",
+                            url,
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=request_timeout + curl_kill_grace(deadline),
+                    )
 
                 lines = result.stdout.rsplit("\n", 1)
                 connects, _, status_str = (lines[-1] if lines else "").strip().partition(" ")
@@ -4084,22 +4101,32 @@ def send_discovery_metrics(
             if max_time < 1:
                 logger.debug("Discovery metrics skipped: out of run budget")
                 return False
-        result = subprocess.run(
-            [
-                "curl", "-s",
-                "-X", "POST",
-                "-H", f"Authorization: Bearer {api_key}",
-                "-H", "Content-Type: application/json",
-                "-H", "User-Agent: AI-Tools-Discovery/1.0",
-                "-d", f"@{tmp_path}",
-                "--max-time", str(max_time),
-                "-w", "\n%{http_code}",
-                url,
-            ],
-            capture_output=True,
-            text=True,
-            timeout=max_time + curl_kill_grace(deadline),
+        started = time.monotonic()
+        result = nscurl_transport.send(
+            "POST", url, _report_headers(api_key), json.dumps(payload),
+            max_time, max_time + curl_kill_grace(deadline), body_path=tmp_path, deadline=deadline,
         )
+        if result is None:
+            max_time = nscurl_transport.time_left(max_time, started)
+            if not max_time:
+                logger.debug("Discovery metrics skipped: out of time")
+                return False
+            result = subprocess.run(
+                [
+                    "curl", "-s",
+                    "-X", "POST",
+                    "-H", f"Authorization: Bearer {api_key}",
+                    "-H", "Content-Type: application/json",
+                    "-H", "User-Agent: AI-Tools-Discovery/1.0",
+                    "-d", f"@{tmp_path}",
+                    "--max-time", str(max_time),
+                    "-w", "\n%{http_code}",
+                    url,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=max_time + curl_kill_grace(deadline),
+            )
         status = result.stdout.rsplit("\n", 1)[-1].strip()
         ok = result.returncode == 0 and status.isdigit() and status.startswith("2")
         if ok:

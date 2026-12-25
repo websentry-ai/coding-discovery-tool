@@ -4242,6 +4242,7 @@ def _process_usage() -> Dict[str, Optional[float]]:
 
 def main():
     """Main entry point for the script."""
+    nscurl_transport.reset()
     parser = argparse.ArgumentParser(description='AI Tools Discovery Script')
     parser.add_argument('--api-key', type=str, help='API key for authentication and report submission (or set UNBOUND_API_KEY env)')
     parser.add_argument('--domain', type=str, help='Domain of the backend to send the report to')
@@ -4678,7 +4679,6 @@ def main():
         incomplete_users = []  # a detector errored here, so presence is unknown
         unreadable_users = []  # enumerated but unreadable: covered would be a claim we cannot make
 
-        nscurl_transport.reset()
         # --- Drain pending reports from earlier runs ---
         # Ahead of this run's own sends: the backend replaces rows per tool name.
         with time_step("drain_pending_queue", "queue"):

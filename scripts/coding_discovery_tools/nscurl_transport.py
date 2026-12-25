@@ -30,6 +30,7 @@ _NEVER_SENT = {"-1003", "-1004", "-1006", "-1009", "-1022"} | {str(code) for cod
 _CONNECT_TIMED_OUT = "_kCFStreamErrorCodeKey=-2106"
 _BODY_PREFIX = "ai-discovery-nscurl-"
 _LEFTOVER_SECONDS = 3600
+_EMPTY_REPLY_CODES = ("201", "202", "204")
 
 # curl's exit codes for the same outcomes, which callers already act on.
 _CURL_CUT_OFF, _CURL_NO_REPLY = 18, 52
@@ -123,6 +124,21 @@ def failed_reply(result: subprocess.CompletedProcess) -> bool:
             or bool(re.search(r"[\n ]5\d\d\Z", result.stdout)))
 
 
+def retryable_reply(result: subprocess.CompletedProcess) -> bool:
+    """A failure curl may get past."""
+    return failed_reply(result) and not (result.returncode == 0 and _is_own_answer(result))
+
+
+def _is_own_answer(result: subprocess.CompletedProcess) -> bool:
+    """The backend's JSON error or S3's own XML error."""
+    body = result.stdout.rpartition("\n")[0]
+    try:
+        reply = json.loads(body)
+    except ValueError:
+        return bool(re.search(r"<Error>\s*<Code>", body))
+    return isinstance(reply, dict) and "error" in reply
+
+
 def _is_foreign_403(result: subprocess.CompletedProcess) -> bool:
     """Whether a 403 lacks the `{"error": ...}` that the backend refuses with."""
     body, _, status = result.stdout.rpartition("\n")
@@ -206,7 +222,7 @@ def _send(method: str, url: str, headers: Dict[str, str], body: str, max_time: f
     cut_off = False
     if length and not re.search(rb"(?im)^content-encoding:", head):
         cut_off = len(b"".join(rest)) < int(length.group(1))
-    elif (text.strip() or not code.startswith("2")) and re.search(rb"(?im)^content-type:[ \t]*application/json", head):
+    elif (text.strip() or code not in _EMPTY_REPLY_CODES) and re.search(rb"(?im)^content-type:[ \t]*application/json", head):
         # Nor does it say so for a chunked reply cut between chunks, which only its JSON can show.
         try:
             json.loads(text)

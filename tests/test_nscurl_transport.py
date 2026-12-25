@@ -172,11 +172,11 @@ class TestSendingWithNscurl(_ServerCase):
             return real(args, **kwargs)
 
         with patch.dict(os.environ, {"STAND_IN_MODE": "slow"}), patch.object(nscurl.subprocess, "run", run):
-            self.assertEqual(_curl_post_json(self.url, "key", {"a": 1}, 10)[:2], (True, 202))
+            self.assertEqual(self.report(), (True, False))
             self.assertTrue(send_discovery_metrics(self.url, "key", "d", {"m": 1}))
         self.assertEqual(len(self.server.seen), 2)
         self.assertEqual(self.nscurl_runs(), 1)
-        self.assertLess(limits[0], 10)
+        self.assertLess(limits[0], 60)
 
     def test_an_unsuitable_mac_keeps_curls_full_time_and_is_checked_once(self):
         real, limits = nscurl.subprocess.run, []
@@ -285,7 +285,8 @@ class TestSendingWithNscurl(_ServerCase):
 
         real = nscurl.subprocess.run
         with patch.object(nscurl, "usable", side_effect=slow_check), patch.object(nscurl.subprocess, "run") as run:
-            self.assertEqual(_curl_post_json(self.url, "key", {}, 2)[3], "timeout")
+            late = time.monotonic() + 2.1
+            self.assertEqual(_curl_post_json(self.url, "key", {}, 2, deadline=late)[3], "timeout")
             run.assert_not_called()
             nscurl._failed = False
             with patch.object(utils_mod, "METRICS_TIMEOUT_SECONDS", 2):
@@ -436,6 +437,20 @@ class TestSendingWithNscurl(_ServerCase):
                 self.server.replies = replies
                 self.assertEqual(s3.try_s3_upload(self.url, "key", {"device_id": "d", "tools": [{}]}), (True, False))
                 self.assertEqual((self.nscurl_runs(), len(self.server.seen)), (step + 1, 4))
+
+    def test_a_step_refused_late_still_gives_curl_its_full_time(self):
+        """A big body can take most of the limit to send before something refuses it."""
+        real, limits = nscurl.subprocess.run, []
+
+        def run(args, **kwargs):
+            if args[0] == "curl":
+                limits.append(int(args[args.index("--max-time") + 1]))
+            return real(args, **kwargs)
+
+        self.server.delay, self.server.replies = 1.2, [(403, b"no")]
+        with patch.object(nscurl.subprocess, "run", run):
+            self.assertEqual(_curl_put_to_s3(self.url, "{}", 60)[:2], (True, 202))
+        self.assertEqual((limits, len(self.server.seen)), ([60], 2))
 
     def test_a_plain_text_success_is_delivered(self):
         for text in (b"OK", b"[accepted]"):

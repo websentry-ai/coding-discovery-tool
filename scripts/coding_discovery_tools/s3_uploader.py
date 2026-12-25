@@ -21,7 +21,6 @@ import logging
 import os
 import subprocess
 import tempfile
-import time
 from typing import Dict, Optional, Tuple
 
 from . import nscurl_transport
@@ -255,22 +254,18 @@ def try_s3_upload(
 def _nscurl_first(method: str, url: str, headers: Dict[str, str], body: str, timeout: int, kill_grace: int,
                   retry_with_curl: bool, deadline: Optional[float], body_path: Optional[str] = None):
     """Returns (nscurl's reply, 0), or (None, the seconds curl may use). Raises TimeoutExpired when neither
-    is left. With `retry_with_curl`, for a request that is safe to repeat, curl gets its own full timeout after
-    nscurl hung or lost the reply; a body too big for the legacy endpoint has no other way to the backend.
-    Neither starts past the deadline, however long the caller took to get here."""
-    started = time.monotonic()
+    is left. curl gets its own full timeout, however long nscurl took: a body too big for the legacy endpoint
+    has no other way to the backend. After a hang or a lost reply it runs only with `retry_with_curl`, for a
+    request that is safe to repeat. Neither starts past the deadline."""
     try:
         result = nscurl_transport.send(method, url, headers, body, timeout, timeout + kill_grace,
                                        body_path=body_path, deadline=deadline)
+        if result is not None and (result.returncode == 0 or not retry_with_curl):
+            return result, 0
     except subprocess.TimeoutExpired:
         if not retry_with_curl:
             raise
-        lost = True
-    else:
-        if result is not None and (result.returncode == 0 or not retry_with_curl):
-            return result, 0
-        lost = result is not None
-    left = clip_to_deadline(timeout if lost else nscurl_transport.time_left(timeout, started), deadline)
+    left = clip_to_deadline(timeout, deadline)
     if not left:
         raise subprocess.TimeoutExpired([nscurl_transport.NSCURL_PATH], timeout)
     return None, left

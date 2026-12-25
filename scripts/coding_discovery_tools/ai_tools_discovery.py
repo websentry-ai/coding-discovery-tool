@@ -4678,6 +4678,7 @@ def main():
         incomplete_users = []  # a detector errored here, so presence is unknown
         unreadable_users = []  # enumerated but unreadable: covered would be a claim we cannot make
 
+        nscurl_transport.reset()
         # --- Drain pending reports from earlier runs ---
         # Ahead of this run's own sends: the backend replaces rows per tool name.
         with time_step("drain_pending_queue", "queue"):

@@ -449,8 +449,8 @@ class TestSendingWithNscurl(_ServerCase):
                 self.assertEqual(len(self.server.seen), 1)
 
     def test_a_refused_upload_is_sent_once(self):
-        self.server.replies = [(403, b"expired")]
-        self.assertEqual(_curl_put_to_s3(self.url, "{}")[:2], (True, 403))
+        self.server.replies = [(401, b"expired")]
+        self.assertEqual(_curl_put_to_s3(self.url, "{}")[:2], (True, 401))
         nscurl._failed = False
         self.server.replies = [(413, b"")]
         self.assertEqual(_curl_post_json(self.url, "key", {}, 10, retry_with_curl=True)[:2], (True, 413))

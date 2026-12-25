@@ -10,6 +10,7 @@ import glob
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -37,6 +38,11 @@ _CURL_CUT_OFF, _CURL_NO_REPLY = 18, 52
 _failed = False
 # The org's switch, the one its hooks follow. Off until the backend's reply to this scan's start says otherwise.
 _enabled = False
+
+
+def reset() -> None:
+    global _failed, _enabled
+    _failed = _enabled = False
 
 
 def follow_switch(scan_start_response: Dict) -> None:
@@ -107,11 +113,14 @@ def send(method: str, url: str, headers: Dict[str, str], body: str, max_time: in
     if timed_out:
         # A new one, raised out here: the original carries the command, and so the API key, into logs.
         raise subprocess.TimeoutExpired([NSCURL_PATH], timeout)
-    # A 5xx or a firewall's 403 counts too: something between here and the backend may be failing only nscurl.
-    foreign_403 = result is not None and _is_foreign_403(result)
-    _failed = (result is None or result.returncode != 0 or foreign_403
-               or bool(re.search(r"[\n ]5\d\d\Z", result.stdout)))
-    return None if doubt_403 and foreign_403 else result
+    _failed = result is None or failed_reply(result)
+    return None if doubt_403 and result is not None and _is_foreign_403(result) else result
+
+
+def failed_reply(result: subprocess.CompletedProcess) -> bool:
+    """Lost, 5xx or a firewall's 403."""
+    return (result.returncode != 0 or _is_foreign_403(result)
+            or bool(re.search(r"[\n ]5\d\d\Z", result.stdout)))
 
 
 def _is_foreign_403(result: subprocess.CompletedProcess) -> bool:
@@ -133,10 +142,12 @@ def time_left(seconds: float, started: float) -> int:
 
 
 def _remove_leftover_bodies() -> None:
-    """Bodies left by a run that was killed mid-send; no send lasts this long."""
+    """Old bodies this account left behind."""
     for path in glob.glob(os.path.join(tempfile.gettempdir(), _BODY_PREFIX + "*")):
         try:
-            if time.time() - os.lstat(path).st_mtime > _LEFTOVER_SECONDS:
+            info = os.lstat(path)
+            if (stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
+                    and time.time() - info.st_mtime > _LEFTOVER_SECONDS):
                 os.unlink(path)
         except OSError:
             continue
@@ -195,7 +206,7 @@ def _send(method: str, url: str, headers: Dict[str, str], body: str, max_time: f
     cut_off = False
     if length and not re.search(rb"(?im)^content-encoding:", head):
         cut_off = len(b"".join(rest)) < int(length.group(1))
-    elif re.search(rb"(?im)^content-type:[ \t]*application/json", head):
+    elif (text.strip() or not code.startswith("2")) and re.search(rb"(?im)^content-type:[ \t]*application/json", head):
         # Nor does it say so for a chunked reply cut between chunks, which only its JSON can show.
         try:
             json.loads(text)

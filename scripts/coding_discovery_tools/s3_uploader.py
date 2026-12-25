@@ -267,7 +267,7 @@ def _nscurl_first(method: str, url: str, headers: Dict[str, str], body: str, tim
             raise
         lost = True
     else:
-        if result is not None and (result.returncode == 0 or not retry_with_curl):
+        if result is not None and not (retry_with_curl and nscurl_transport.failed_reply(result)):
             return result, 0
         lost = result is not None
     left = clip_to_deadline(timeout if lost else nscurl_transport.time_left(timeout, started), deadline)
@@ -289,8 +289,10 @@ def _curl_post_json(url: str, api_key: str, body: Dict, timeout: int,
         return False, None, "", f"serialize: {e}"
 
     try:
-        result, timeout = _nscurl_first("POST", url, _report_headers(api_key), body_json, timeout, kill_grace,
-                                        retry_with_curl, deadline)
+        result = None
+        if not body_on_stdin:
+            result, timeout = _nscurl_first("POST", url, _report_headers(api_key), body_json, timeout, kill_grace,
+                                            retry_with_curl, deadline)
         if result is None:
             result = subprocess.run(
                 [

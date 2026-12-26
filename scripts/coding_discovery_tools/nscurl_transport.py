@@ -10,6 +10,7 @@ import glob
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -37,6 +38,11 @@ _CURL_CUT_OFF, _CURL_NO_REPLY = 18, 52
 _failed = False
 # The org's switch, the one its hooks follow. Off until the backend's reply to this scan's start says otherwise.
 _enabled = False
+
+
+def reset() -> None:
+    global _failed, _enabled
+    _failed = _enabled = False
 
 
 def follow_switch(scan_start_response: Dict) -> None:
@@ -117,10 +123,12 @@ def time_left(seconds: float, started: float) -> int:
 
 
 def _remove_leftover_bodies() -> None:
-    """Bodies left by a run that was killed mid-send; no send lasts this long."""
+    """Old bodies this account left behind."""
     for path in glob.glob(os.path.join(tempfile.gettempdir(), _BODY_PREFIX + "*")):
         try:
-            if time.time() - os.lstat(path).st_mtime > _LEFTOVER_SECONDS:
+            info = os.lstat(path)
+            if (stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
+                    and time.time() - info.st_mtime > _LEFTOVER_SECONDS):
                 os.unlink(path)
         except OSError:
             continue

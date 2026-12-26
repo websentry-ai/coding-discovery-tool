@@ -145,7 +145,8 @@ def _send(method: str, url: str, headers: Dict[str, str], body: str, max_time: f
                 # As curl asks. nscurl can print nothing at all of a compressed reply that was cut off.
                 "-H", "Accept-Encoding: identity"]
         for name, value in headers.items():
-            args += ["-H", f"{name}: {value}"]
+            # Named so the server's logs tell nscurl's reports from curl's.
+            args += ["-H", f"{name}: {value} nscurl" if name == "User-Agent" else f"{name}: {value}"]
         result = subprocess.run(args + [url], capture_output=True, timeout=timeout - (time.monotonic() - started))
     except OSError:
         return None

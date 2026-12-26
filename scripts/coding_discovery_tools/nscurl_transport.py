@@ -106,10 +106,8 @@ def send(method: str, url: str, headers: Dict[str, str], body: str, max_time: in
     if timed_out:
         # A new one, raised out here: the original carries the command, and so the API key, into logs.
         raise subprocess.TimeoutExpired([NSCURL_PATH], timeout)
-    # Only a 2xx is nscurl's to give: something on the way may be refusing nscurl alone, so curl asks again.
-    delivered = result is not None and result.returncode == 0 and bool(re.search(r"[\n ]2\d\d\Z", result.stdout))
-    _failed = not delivered
-    return result if delivered or result is None or result.returncode != 0 else None
+    _failed = result is None or result.returncode != 0
+    return result
 
 
 def time_left(seconds: float, started: float) -> int:
@@ -174,6 +172,9 @@ def _send(method: str, url: str, headers: Dict[str, str], body: str, max_time: f
                        f"nscurl: no reply ({code.group(1) if code else 'no error given'})")
 
     code = status.group(1).decode()
+    if code[0] != "2":
+        # Not accepted, even if the reply is cut off. Something may be refusing nscurl alone, so curl asks again.
+        return None
     head, *rest = re.split(rb"\r?\n\r?\n", reply, maxsplit=1)
     text = b"".join(rest).decode("utf-8", "replace")
     # nscurl still prints the status of a reply it lost part or all of, and says so only for some 2xx.

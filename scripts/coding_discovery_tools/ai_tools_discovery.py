@@ -123,7 +123,8 @@ try:
         VisualStudioMCPConfigExtractorFactory,
         VisualStudioRulesExtractorFactory,
     )
-    from .utils import _is_scanning_users_own_home, _windows_process_is_elevated, send_report_to_backend, send_scan_event, silence_sentry_on_this_thread, sentry_silenced, send_discovery_metrics, get_user_info, get_audit_user, get_all_users_macos, get_all_users_windows, get_all_users_linux, load_pending_reports, save_failed_reports, report_to_sentry, set_sentry_run_context, get_claude_subscription_type, plan_skip_reason, get_cursor_subscription_type, get_auggie_subscription_type, in_container, _get_queue_file_path, tool_config_dirs_present, wsl_distros_present, vscode_editors_present, rejected_binaries, npm_prefix_state, newest_tool_config_dir_age_days, home_is_readable, windows_user_homes, windows_home_for_user, machine_global_binary_owned_by_user, vscode_bundles_probed, vscode_registry_state, cowork_probes, xcode_probes, copilot_xcode_probes, copilot_app_probes, vs_probes, windows_user_path_dirs, install_surface_listing
+    from .console_user import resolve_system_user
+    from .utils import _is_scanning_users_own_home, _windows_process_is_elevated, send_report_to_backend, send_scan_event, silence_sentry_on_this_thread, sentry_silenced, send_discovery_metrics, get_user_info, get_all_users_macos, get_all_users_windows, get_all_users_linux, load_pending_reports, save_failed_reports, report_to_sentry, set_sentry_run_context, get_claude_subscription_type, plan_skip_reason, get_cursor_subscription_type, get_auggie_subscription_type, in_container, _get_queue_file_path, tool_config_dirs_present, wsl_distros_present, vscode_editors_present, rejected_binaries, npm_prefix_state, newest_tool_config_dir_age_days, home_is_readable, windows_user_homes, windows_home_for_user, machine_global_binary_owned_by_user, vscode_bundles_probed, vscode_registry_state, cowork_probes, xcode_probes, copilot_xcode_probes, copilot_app_probes, vs_probes, windows_user_path_dirs, install_surface_listing
     from .linux_extraction_helpers import linux_home_for_user
     from .logging_helpers import configure_logger, log_rules_details, log_mcp_details, log_settings_details
     from .settings_transformers import MACHINE_SCOPES, transform_settings_to_backend_format
@@ -221,7 +222,8 @@ except ImportError:
         VisualStudioMCPConfigExtractorFactory,
         VisualStudioRulesExtractorFactory,
     )
-    from scripts.coding_discovery_tools.utils import _is_scanning_users_own_home, _windows_process_is_elevated, send_report_to_backend, send_scan_event, silence_sentry_on_this_thread, sentry_silenced, send_discovery_metrics, get_user_info, get_audit_user, get_all_users_macos, get_all_users_windows, get_all_users_linux, load_pending_reports, save_failed_reports, report_to_sentry, set_sentry_run_context, get_claude_subscription_type, plan_skip_reason, get_cursor_subscription_type, get_auggie_subscription_type, in_container, _get_queue_file_path, tool_config_dirs_present, wsl_distros_present, vscode_editors_present, rejected_binaries, npm_prefix_state, newest_tool_config_dir_age_days, home_is_readable, windows_user_homes, windows_home_for_user, machine_global_binary_owned_by_user, vscode_bundles_probed, vscode_registry_state, cowork_probes, xcode_probes, copilot_xcode_probes, copilot_app_probes, vs_probes, windows_user_path_dirs, install_surface_listing
+    from scripts.coding_discovery_tools.console_user import resolve_system_user
+    from scripts.coding_discovery_tools.utils import _is_scanning_users_own_home, _windows_process_is_elevated, send_report_to_backend, send_scan_event, silence_sentry_on_this_thread, sentry_silenced, send_discovery_metrics, get_user_info, get_all_users_macos, get_all_users_windows, get_all_users_linux, load_pending_reports, save_failed_reports, report_to_sentry, set_sentry_run_context, get_claude_subscription_type, plan_skip_reason, get_cursor_subscription_type, get_auggie_subscription_type, in_container, _get_queue_file_path, tool_config_dirs_present, wsl_distros_present, vscode_editors_present, rejected_binaries, npm_prefix_state, newest_tool_config_dir_age_days, home_is_readable, windows_user_homes, windows_home_for_user, machine_global_binary_owned_by_user, vscode_bundles_probed, vscode_registry_state, cowork_probes, xcode_probes, copilot_xcode_probes, copilot_app_probes, vs_probes, windows_user_path_dirs, install_surface_listing
     from scripts.coding_discovery_tools.linux_extraction_helpers import linux_home_for_user
     from scripts.coding_discovery_tools.logging_helpers import configure_logger, log_rules_details, log_mcp_details, log_settings_details
     from scripts.coding_discovery_tools.settings_transformers import MACHINE_SCOPES, transform_settings_to_backend_format
@@ -4059,7 +4061,7 @@ class AIToolsDetector:
             tool: Tool dict with projects populated
             device_id: Device identifier
             home_user: Home directory username (the user whose data is being processed)
-            system_user: Optional system user (the user running the script). If None, uses home_user.
+            system_user: Optional system user. If None, the key is omitted.
             run_id: Optional UUID for this scan run (for scan status tracking)
 
         Returns:
@@ -4070,11 +4072,13 @@ class AIToolsDetector:
 
         report = {
             "home_user": home_user,
-            "system_user": system_user or home_user,
             "device_discovery_id": device_id,
             "is_container": in_container(),
             "tools": [tool_for_report]
         }
+
+        if system_user:
+            report["system_user"] = system_user
 
         if run_id:
             report["run_id"] = run_id
@@ -4417,9 +4421,10 @@ def main():
     _metrics_sent = [False]
     completed_outcome: Dict = {}
     # The real-human-or-None audit identity, captured once below via
-    # get_audit_user(). Initialized here so the failure closures can pass it
+    # resolve_system_user(). Initialized here so the failure closures can pass it
     # safely even if they fire before capture (in which case it is still None).
     system_user = None
+    system_user_kind = None
 
     def _mark_run_failed(error_type: str, message: str,
                          deadline: Optional[float] = None,
@@ -4445,7 +4450,7 @@ def main():
                     **({"usage": usage} if usage else {}),
                 },
                 sentry_context=sentry_ctx,
-                system_user=system_user,
+                system_user=system_user, system_user_kind=system_user_kind,
                 deadline=deadline,
             )
         except Exception:
@@ -4778,16 +4783,13 @@ def main():
         # Get the real human running the script (or None) once, for audit
         # attribution. This must be a real human OR None — never root /
         # _service / SYSTEM / a Windows machine account / "unknown" — so the
-        # backend never attributes an empty machine to a service identity. The
-        # data-report path (generate_single_tool_report) falls back to
-        # home_user when this is None.
+        # backend never attributes an empty machine to a service identity.
         with time_step("get_system_user", "detect"):
-            system_user = get_audit_user()
+            system_user, system_user_kind = resolve_system_user(deadline=send_deadline)
         if system_user is None:
             logger.debug(
                 "Audit system_user resolved to None (non-human or undetectable "
-                "context); tool reports fall back to home_user and lifecycle "
-                "events omit system_user"
+                "context); tool reports and lifecycle events omit system_user"
             )
         sentry_ctx["system_user"] = system_user
 
@@ -4800,7 +4802,7 @@ def main():
         with time_step("send_in_progress", "send"):
             success, _ = send_scan_event(
                 args.domain, args.api_key, device_id, run_id, "in_progress",
-                args.app_name, sentry_context=sentry_ctx, system_user=system_user,
+                args.app_name, sentry_context=sentry_ctx, system_user=system_user, system_user_kind=system_user_kind,
                 deadline=send_deadline, response=scan_start_response,
                 capabilities=[memory_fix.CAPABILITY] if can_fix_memory else None,
             )
@@ -4816,7 +4818,7 @@ def main():
         _scan_heartbeat[0] = _start_scan_heartbeat(
             lambda deadline: send_scan_event(
                 args.domain, args.api_key, device_id, run_id, "in_progress",
-                args.app_name, sentry_context=sentry_ctx, system_user=system_user,
+                args.app_name, sentry_context=sentry_ctx, system_user=system_user, system_user_kind=system_user_kind,
                 deadline=min(deadline, send_deadline) if send_deadline is not None else deadline,
             )
         )
@@ -5234,7 +5236,7 @@ def main():
                         success, _ = send_scan_event(
                             args.domain, args.api_key, device_id, run_id, "failed",
                             args.app_name, home_user=user_name, scan_error=scan_error,
-                            sentry_context=sentry_ctx, system_user=system_user,
+                            sentry_context=sentry_ctx, system_user=system_user, system_user_kind=system_user_kind,
                             deadline=send_deadline,
                         )
                         if not success:
@@ -5442,7 +5444,7 @@ def main():
         _completed_attempted[0] = True
         success, _ = send_scan_event(
             args.domain, args.api_key, device_id, run_id, "completed",
-            args.app_name, sentry_context=sentry_ctx, system_user=system_user,
+            args.app_name, sentry_context=sentry_ctx, system_user=system_user, system_user_kind=system_user_kind,
             manifest=manifest, covered_home_users=covered,
             deadline=run_deadline, failure=completed_outcome,
         )

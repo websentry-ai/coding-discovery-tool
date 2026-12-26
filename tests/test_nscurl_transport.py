@@ -151,7 +151,7 @@ class TestSendingWithNscurl(_ServerCase):
         self.assertEqual(self.report(response=response), (True, False))
         self.assertEqual(self.nscurl_runs(), 1)
         (method, auth, agent, body), = self.server.seen
-        self.assertEqual((method, auth, agent), ("POST", "Bearer key", "AI-Tools-Discovery/1.0"))
+        self.assertEqual((method, auth, agent), ("POST", "Bearer key", "AI-Tools-Discovery/1.0 nscurl"))
         self.assertEqual(json.loads(body)["device_id"], "d")
         self.assertEqual(json.loads(response["body"]), {"ok": True})
 
@@ -202,6 +202,8 @@ class TestSendingWithNscurl(_ServerCase):
                 self.assertEqual(self.report(failure=failure), (True, False))
                 self.assertEqual((self.nscurl_runs(), len(self.server.seen)), (1, 2))
                 self.assertEqual((failure["kind"], backoff.call_count), ("uncertain", 1))
+                self.assertEqual([agent for _, _, agent, _ in self.server.seen],
+                                 ["AI-Tools-Discovery/1.0 nscurl", "AI-Tools-Discovery/1.0"])
 
     def test_nscurl_that_cannot_start_sent_nothing(self):
         failure = {}

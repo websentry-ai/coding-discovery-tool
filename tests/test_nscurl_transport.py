@@ -473,6 +473,17 @@ class TestSendingWithNscurl(_ServerCase):
             self.assertEqual(self.report(), (True, False))
         self.assertEqual((self.nscurl_runs(), len(self.server.seen)), (1, 2))
 
+    def test_a_cut_off_refusal_near_the_deadline_still_ends_the_scan(self):
+        """Waiting before the retry would use up the time left, and the backend would never hear of the end."""
+        for mode in ("cut off", "chunked, cut off", "empty, cut off"):
+            with self.subTest(mode=mode), patch.dict(os.environ, {"STAND_IN_MODE": mode}):
+                nscurl._failed = False
+                self.server.seen.clear()
+                self.server.replies = [(403, b'{"error": "blocked"}')]
+                self.assertEqual(send_scan_event(self.url, "key", "d", "r", "completed", manifest=[],
+                                                 covered_home_users=[], deadline=time.monotonic() + 5), (True, False))
+                self.assertEqual(len(self.server.seen), 2)
+
     def test_a_server_error_is_retried_with_curl(self):
         self.server.replies = [(500, b"")]
         self.assertEqual(self.report(), (True, False))

@@ -219,7 +219,7 @@ def _post_json(link: _Link, path: str, body: Dict) -> Optional[Dict]:
     try:
         ok, status, text, err = _curl_post_json(
             f"{normalize_url(link.domain)}{path}", link.api_key, body, timeout,
-            kill_grace=curl_kill_grace(link.deadline), body_on_stdin=True)
+            kill_grace=curl_kill_grace(link.deadline), body_on_stdin=True, deadline=link.deadline)
         if not ok or status is None or not 200 <= status < 300:
             logger.warning(f"Memory fix post to {path} failed: status={status} err={err}")
             return None

@@ -1,0 +1,644 @@
+"""Reports sent with nscurl, against a real localhost server.
+
+CI has no nscurl that negotiates post-quantum key exchange, so a stand-in executable takes its
+arguments, makes the same request and prints what nscurl prints. The last class runs the real one."""
+import inspect
+import json
+import os
+import platform
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from unittest.mock import patch
+
+import scripts.coding_discovery_tools.nscurl_transport as nscurl
+import scripts.coding_discovery_tools.scan_single_mcp_server as single_scan
+import scripts.coding_discovery_tools.sweep_connectors as sweep
+import scripts.coding_discovery_tools.utils as utils_mod
+import scripts.coding_discovery_tools.s3_uploader as s3
+from scripts.coding_discovery_tools.s3_uploader import _curl_post_json, _curl_put_to_s3
+from tests.test_queue_drain_budget import _DrivesMain
+from scripts.coding_discovery_tools.utils import send_discovery_metrics, send_report_to_backend, send_scan_event
+
+STAND_IN = r'''#!%s
+import http.client, os, sys, time, urllib.parse
+args = sys.argv[1:]
+with open(os.environ["STAND_IN_LOG"], "a") as log:
+    log.write("nscurl\n")
+mode = os.environ.get("STAND_IN_MODE", "")
+if mode == "slow":
+    time.sleep(1.5)
+    sys.stderr.write("Error Domain=NSURLErrorDomain Code=-1001 _kCFStreamErrorCodeKey=-2106")
+    sys.exit(0)
+if mode == "stalled":
+    time.sleep(int(args[args.index("-m") + 1]))
+    sys.stderr.write("Load failed with error: Error Domain=NSURLErrorDomain Code=-1001")
+    sys.exit(0)
+if mode.startswith("-"):
+    sys.stderr.write("Load failed with error: Error Domain=NSURLErrorDomain Code=" + mode)
+    sys.exit(0)
+url = urllib.parse.urlsplit(args[-1])
+headers = dict(args[i + 1].split(": ", 1) for i, arg in enumerate(args) if arg == "-H")
+body = open(args[args.index("-T") + 1], "rb").read()
+connection = http.client.HTTPConnection(url.netloc)
+connection.request(args[args.index("-M") + 1], url.path, body, headers)
+reply = connection.getresponse()
+if mode == "headers only":
+    sys.stdout.write("HTTP/1.1 200 OK\nContent-Length: 12\n\n")
+    sys.stderr.write("Load failed with error: Error Domain=NSURLErrorDomain Code=-1005")
+    sys.exit(0)
+if mode == "killed":
+    os.kill(os.getpid(), 9)
+if mode == "lost":
+    sys.stderr.write("Load failed with error: Error Domain=NSURLErrorDomain Code=-1005")
+    sys.exit(0)
+text = reply.read().decode()
+if mode == "cut off":
+    text = text[:-5]
+if mode == "chunked, cut off":
+    text = text[:-5]
+    del reply.headers["Content-Length"]
+if mode == "empty, cut off":
+    text = ""
+    del reply.headers["Content-Length"]
+if mode in ("compressed, cut off", "blank, cut off"):
+    text = " " if mode[0] == "b" else ""
+    del reply.headers["Content-Length"]
+    reply.headers["X-Reply" if text else "Content-Encoding"] = "gzip"
+sys.stdout.write("HTTP/1.1 %%d %%s\n%%s" %% (reply.status, reply.reason, reply.headers) + text)
+'''
+
+
+class _Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        self.server.seen.append((self.command, self.headers.get("Authorization"), self.headers.get("User-Agent"), body))
+        self.server.paths.append(self.path)
+        threading.Event().wait(self.server.delay)  # time.sleep is patched out here
+        code, reply = self.server.replies.pop(0) if self.server.replies else self.server.usual
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(reply)))
+        self.send_header("Content-Type", "application/json" if reply[:1] == b"{" else "text/plain")
+        self.end_headers()
+        self.wfile.write(reply)
+
+    do_GET = do_PUT = do_POST
+
+    def log_message(self, *args):
+        pass
+
+
+class _Server(HTTPServer):
+    """Answers every request with the same 200 reply."""
+
+    def __init__(self, reply):
+        super().__init__(("127.0.0.1", 0), _Handler)
+        self.seen, self.replies, self.paths, self.delay, self.usual = [], [], [], 0, (200, reply)
+        self.url = f"http://127.0.0.1:{self.server_address[1]}"
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    def bodies(self):
+        return [json.loads(body or b"{}") for _, _, _, body in list(self.seen)]
+
+    def close(self):
+        self.shutdown()
+        self.server_close()
+
+
+class _ServerCase(unittest.TestCase):
+    def setUp(self):
+        self.server = HTTPServer(("127.0.0.1", 0), _Handler)
+        self.server.seen, self.server.replies, self.server.delay, self.server.paths = [], [], 0, []
+        self.server.usual = (202, b'{"ok": true}')
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+        for patcher in (patch.object(utils_mod, "_SENTRY_DSN", ""), patch.object(utils_mod.time, "sleep")):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+
+@unittest.skipIf(platform.system() == "Windows", "nscurl is macOS only")
+class TestSendingWithNscurl(_ServerCase):
+    def setUp(self):
+        super().setUp()
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.log = Path(folder.name, "log")
+        stand_in = Path(folder.name, "nscurl")
+        stand_in.write_text(STAND_IN % sys.executable)
+        stand_in.chmod(0o755)
+        for patcher in (patch.object(nscurl, "NSCURL_PATH", str(stand_in)),
+                        patch.object(nscurl, "usable", return_value=True), patch.object(nscurl, "_failed", False),
+                        patch.object(nscurl, "_enabled", True),
+                        patch.dict(os.environ, {"STAND_IN_LOG": str(self.log), "STAND_IN_MODE": ""})):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def nscurl_runs(self):
+        return len(self.log.read_text().splitlines()) if self.log.exists() else 0
+
+    def report(self, **kwargs):
+        return send_report_to_backend(self.url, "key", {"device_id": "d", "tools": []}, **kwargs)
+
+    def test_a_report_goes_out_once(self):
+        response = {}
+        self.assertEqual(self.report(response=response), (True, False))
+        self.assertEqual(self.nscurl_runs(), 1)
+        (method, auth, agent, body), = self.server.seen
+        self.assertEqual((method, auth, agent), ("POST", "Bearer key", "AI-Tools-Discovery/1.0"))
+        self.assertEqual(json.loads(body)["device_id"], "d")
+        self.assertEqual(json.loads(response["body"]), {"ok": True})
+
+    def test_a_request_that_never_left_goes_to_curl_in_the_same_attempt(self):
+        for mode in ("-1003", "-1004", "-1200", "-1202"):
+            with self.subTest(mode=mode), patch.dict(os.environ, {"STAND_IN_MODE": mode}):
+                self.server.seen.clear()
+                nscurl._failed = False
+                self.assertEqual(self.report(), (True, False))
+                self.assertEqual(len(self.server.seen), 1)
+
+    def test_a_slow_failure_to_connect_leaves_metrics_the_rest_of_their_time(self):
+        real, limits = nscurl.subprocess.run, []
+
+        def run(args, **kwargs):
+            if args[0] == "curl":
+                limits.append(int(args[args.index("--max-time") + 1]))
+            return real(args, **kwargs)
+
+        with patch.dict(os.environ, {"STAND_IN_MODE": "slow"}), patch.object(nscurl.subprocess, "run", run):
+            self.assertTrue(send_discovery_metrics(self.url, "key", "d", {"m": 1}))
+        self.assertEqual((len(self.server.seen), self.nscurl_runs()), (1, 1))
+        self.assertLess(limits[0], 10)
+
+    def test_an_unsuitable_mac_keeps_curls_full_time_and_is_checked_once(self):
+        real, limits = nscurl.subprocess.run, []
+
+        def run(args, **kwargs):
+            limits.append(int(args[args.index("--max-time") + 1]))
+            return real(args, **kwargs)
+
+        with patch.object(nscurl, "usable", return_value=False) as usable, \
+                patch.object(nscurl.subprocess, "run", run):
+            self.assertTrue(_curl_post_json(self.url, "key", {"a": 1}, 10)[0])
+            self.assertTrue(_curl_put_to_s3(self.url, "{}", 60)[0])
+            self.assertEqual(self.report(), (True, False))
+        self.assertEqual((limits, usable.call_count), ([10, 60, 60], 1))
+
+    def test_a_lost_answer_is_uncertain_and_retried_with_curl(self):
+        """Also when nscurl died without a word, which it can do right after the backend took the report."""
+        for mode in ("lost", "killed"):
+            with self.subTest(mode=mode), patch.dict(os.environ, {"STAND_IN_MODE": mode}), \
+                    patch.object(utils_mod, "_backoff", return_value=True) as backoff:
+                nscurl._failed = False
+                self.server.seen.clear()
+                self.log.unlink(missing_ok=True)
+                failure = {}
+                self.assertEqual(self.report(failure=failure), (True, False))
+                self.assertEqual((self.nscurl_runs(), len(self.server.seen)), (1, 2))
+                self.assertEqual((failure["kind"], backoff.call_count), ("uncertain", 1))
+
+    def test_nscurl_that_cannot_start_sent_nothing(self):
+        failure = {}
+        with patch.object(nscurl, "NSCURL_PATH", "/dev/null"), \
+                patch.object(utils_mod, "_backoff", side_effect=AssertionError("waited")):
+            self.assertEqual(self.report(failure=failure), (True, False))
+        self.assertEqual((failure["kind"], len(self.server.seen)), ("delivered", 1))
+
+    def test_a_complete_reply_that_is_not_json_is_delivered_once(self):
+        self.server.replies = [(202, b'{"a":')]
+        failure = {}
+        self.assertEqual(self.report(failure=failure), (True, False))
+        self.assertEqual((failure["kind"], len(self.server.seen)), ("delivered", 1))
+
+    def test_a_chunked_reply_cut_off_is_asked_for_again_with_curl(self):
+        for mode in ("chunked, cut off", "compressed, cut off", "blank, cut off"):
+            with self.subTest(mode=mode), patch.dict(os.environ, {"STAND_IN_MODE": mode}):
+                nscurl._failed, response = False, {}
+                self.server.seen.clear()
+                self.log.unlink(missing_ok=True)
+                self.assertEqual(self.report(response=response), (True, False))
+                self.assertEqual(json.loads(response["body"]), {"ok": True})
+                self.assertEqual((self.nscurl_runs(), len(self.server.seen)), (1, 2))
+
+    def upload(self, trouble, step, deadline=None):
+        """A tool report through all three S3 steps, with nscurl in `trouble` on one of them."""
+        self.server.seen.clear()
+        self.server.paths.clear()
+        nscurl._failed = False
+        link = json.dumps({"upload_url": self.url + "/s3", "object_key": "k"}).encode()
+        real, calls = nscurl._send, []
+
+        def send(method, url, *args):
+            calls.append(url)
+            if not url.endswith(step):
+                return real(method, url, *args)
+            if isinstance(trouble, Exception):
+                raise trouble
+            if trouble == "killed":  # the server saw it
+                real(method, url, *args)
+            return nscurl.subprocess.CompletedProcess([], 52, "\n000", "nscurl: no reply")
+
+        self.server.replies = [(200, link)] * (1 + (step == "/upload-url/" and trouble == "killed")) + [(200, b"{}")] * 5
+        failure = {}
+        with patch.object(nscurl, "_send", side_effect=send):
+            done = s3.try_s3_upload(self.url, "key", {"device_id": "d", "tools": [{}]}, failure=failure, deadline=deadline)
+        return done[0], failure.get("kind"), [path.rsplit("/", 2 if path.endswith("/") else 1)[1] for path in self.server.paths]
+
+    def test_an_upload_step_nscurl_hung_on_or_lost_is_done_by_curl(self):
+        hung = nscurl.subprocess.TimeoutExpired("nscurl", 1)
+        for step in ("/upload-url/", "/s3", "/from-s3/"):
+            name = step.strip("/")
+            with self.subTest(step=step):
+                self.assertEqual(self.upload(hung, step), (True, None, ["upload-url", "s3", "from-s3"]))
+                done, kind, paths = self.upload("killed", step)
+                self.assertEqual((done, kind, paths.count(name), paths[-1]), (True, None, 2, "from-s3"))
+
+    def test_an_upload_does_not_turn_to_curl_past_the_deadline(self):
+        def hang(*args):
+            threading.Event().wait(1.2)
+            raise nscurl.subprocess.TimeoutExpired("nscurl", 1)
+
+        with patch.object(nscurl, "_send", side_effect=hang), \
+                patch.object(s3.subprocess, "run", side_effect=AssertionError("sent past the deadline")):
+            result = _curl_put_to_s3(self.url, "{}", 60, deadline=time.monotonic() + 2)
+        self.assertEqual(result, (False, None, "", "timeout"))
+
+    def test_every_step_of_an_upload_carries_the_deadline(self):
+        deadline = time.monotonic() + 60
+        with patch.object(s3, "_nscurl_first", side_effect=s3._nscurl_first) as first:
+            self.assertEqual(self.upload("killed", "/no step", deadline)[0], True)
+        self.assertEqual([call.args[7] for call in first.call_args_list], [deadline] * 3)
+
+    def test_nothing_is_sent_once_the_time_is_spent(self):
+        """By a proxy check or a slow failure to connect: neither nscurl nor curl may start."""
+        def slow_check(url):
+            threading.Event().wait(1.2)  # time.sleep is patched out here
+            return True
+
+        real = nscurl.subprocess.run
+        with patch.object(nscurl, "usable", side_effect=slow_check), patch.object(nscurl.subprocess, "run") as run:
+            late = time.monotonic() + 2.1
+            self.assertEqual(_curl_post_json(self.url, "key", {}, 2, deadline=late)[3], "timeout")
+            run.assert_not_called()
+            nscurl._failed = False
+            with patch.object(utils_mod, "METRICS_TIMEOUT_SECONDS", 2):
+                self.assertFalse(send_discovery_metrics(self.url, "key", "d", {}))
+            run.assert_not_called()
+            nscurl._failed, failure = False, {}
+            self.assertEqual(self.report(deadline=time.monotonic() + 2.1, failure=failure), (False, True))
+            run.assert_not_called()
+            self.assertEqual(failure["kind"], "unreachable")
+        self.assertIs(nscurl.subprocess.run, real)
+
+    def test_the_proxy_check_counts_against_nscurls_limits(self):
+        def slow_check(url):
+            threading.Event().wait(1.2)
+            return True
+
+        with patch.object(nscurl, "usable", side_effect=slow_check), patch.object(nscurl.subprocess, "run") as run:
+            nscurl.send("POST", self.url, {}, "{}", 10, 11)
+        args = run.call_args.args[0]
+        self.assertEqual(args[args.index("-m") + 1], "8")
+        self.assertLess(run.call_args.kwargs["timeout"], 9.9)
+
+    def sends_after_a_slow_file(self, deadline, usable, request):
+        """What `request` starts, as (client, its own limit, the process limit), on a clock where
+        writing the body takes two seconds and nothing else takes any."""
+        clock, started, make = [1000.0], [], tempfile.mkstemp
+
+        def slow_file(*args, **kwargs):
+            clock[0] += 2
+            return make(*args, **kwargs)
+
+        def run(args, **kwargs):
+            client = "curl" if args[0] == "curl" else "nscurl"
+            limit = int(args[args.index("--max-time" if client == "curl" else "-m") + 1])
+            started.append((client, limit, kwargs["timeout"]))
+            clock[0] += kwargs["timeout"]
+            raise nscurl.subprocess.TimeoutExpired(args, kwargs["timeout"])
+
+        nscurl._failed = False
+        with patch.object(nscurl, "usable", return_value=usable), patch.object(time, "monotonic", lambda: clock[0]), \
+                patch.object(tempfile, "mkstemp", slow_file), patch.object(nscurl.subprocess, "run", run):
+            self.assertEqual(request(1000.0 + deadline), (False, None, "", "timeout"))
+        return started
+
+    def put(self, deadline):
+        return _curl_put_to_s3(self.url, "{}", min(180, int(deadline - 1000)), kill_grace=1, deadline=deadline)
+
+    def post(self, deadline):
+        return _curl_post_json(self.url, "key", {}, min(30, int(deadline - 1000)), kill_grace=1,
+                               retry_with_curl=True, deadline=deadline)
+
+    def test_nothing_starts_once_writing_the_file_has_used_up_the_deadline(self):
+        for request, usable in ((self.put, True), (self.put, False), (self.post, True)):
+            for deadline in (1, 2, 2.9):
+                with self.subTest(request=request.__name__, usable=usable, deadline=deadline):
+                    self.assertEqual(self.sends_after_a_slow_file(deadline, usable, request), [])
+
+    def test_what_starts_after_a_slow_file_ends_by_the_deadline(self):
+        for request in (self.put, self.post):
+            # A hung nscurl is stopped at the deadline, its grace included, which leaves curl nothing.
+            self.assertEqual(self.sends_after_a_slow_file(5, True, request), [("nscurl", 3, 3)])
+        self.assertEqual(self.sends_after_a_slow_file(5, False, self.put), [("curl", 3, 4)])
+
+    def test_curl_after_a_hung_nscurl_gets_only_what_the_deadline_leaves(self):
+        self.assertEqual(self.sends_after_a_slow_file(300, True, self.put),
+                         [("nscurl", 180, 181), ("curl", 117, 118)])
+
+    def test_requests_that_hide_the_token_from_the_process_list_still_do(self):
+        real, seen = nscurl.subprocess.run, []
+
+        def run(args, **kwargs):
+            seen.append(args)
+            return real(args, **kwargs)
+
+        # Every copy of the transport these could be given: one is a script, which imports by another name.
+        copies = [module for name, module in list(sys.modules.items()) if name.endswith("tools.nscurl_transport")]
+        for copy in copies:
+            for name, value in (("usable", lambda url: True), ("_failed", False), ("_enabled", True),
+                                ("NSCURL_PATH", nscurl.NSCURL_PATH)):
+                patcher = patch.object(copy, name, value)
+                patcher.start()
+                self.addCleanup(patcher.stop)
+        # A discovery run hands the sweep whatever it sends with, so the sweep must not take anything.
+        self.assertNotIn("send", inspect.signature(sweep.run_sweep).parameters)
+        self.server.replies = [(200, b'{"uuids": ["uuid-1"]}')]
+        with patch.object(nscurl.subprocess, "run", run), \
+                patch.object(sweep, "read_local_connectors", return_value={"uuid-1": {"name": "A", "tools": []}}):
+            self.assertEqual(sweep.run_sweep(self.url, "s3cret"), (1, 0, 1))
+            single_scan.report(self.url, "s3cret", {"name": "A"})
+        self.assertEqual([args[0] for args in seen], ["curl"] * 3)
+        self.assertNotIn("s3cret", str(seen))
+        self.assertEqual([auth for _, auth, _, _ in self.server.seen], ["Bearer s3cret"] * 3)
+
+    def test_a_body_left_by_a_killed_run_is_removed(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(tempfile, "tempdir", folder):
+            old = time.time() - 2 * nscurl._LEFTOVER_SECONDS
+            for name, age in (("ai-discovery-nscurl-killed", old), ("ai-discovery-nscurl-sending", None), ("other", old)):
+                Path(folder, name).write_text("{}")
+                if age:
+                    os.utime(Path(folder, name), (age, age))
+            self.assertTrue(_curl_post_json(self.url, "key", {"a": 1}, 10)[0])
+            self.assertEqual(sorted(os.listdir(folder)), ["ai-discovery-nscurl-sending", "other"])
+
+    def test_after_one_failure_the_rest_of_the_run_uses_curl(self):
+        with patch.dict(os.environ, {"STAND_IN_MODE": "-1004"}):
+            for _ in range(3):
+                self.assertEqual(self.report(), (True, False))
+        self.assertEqual((self.nscurl_runs(), len(self.server.seen)), (1, 3))
+
+    def test_a_hung_or_broken_nscurl_still_delivers(self):
+        for error in (nscurl.subprocess.TimeoutExpired("nscurl", 1), RuntimeError("unexpected")):
+            with self.subTest(error=error), patch.object(nscurl, "_send", side_effect=error):
+                self.server.seen.clear()
+                nscurl._failed = False
+                self.assertEqual(self.report(), (True, False))
+                self.assertEqual(len(self.server.seen), 1)
+
+    def test_a_refused_report_is_checked_once_with_curl_whose_answer_stands(self):
+        pages = [(status, b'{"error": "refused"}') for status in (400, 401, 403, 404, 405, 413, 422)]
+        pages += [(status, b"<html>Blocked</html>") for status in (400, 403, 451)] + [(403, b"")]
+        for status, page in pages:
+            for usable in (True, False):
+                with self.subTest(status=status, page=page, usable=usable), \
+                        patch.object(nscurl, "usable", return_value=usable), \
+                        patch.object(utils_mod, "_backoff", side_effect=AssertionError("waited")):
+                    if usable:  # only nscurl is refused
+                        nscurl._failed = False
+                        self.server.seen.clear()
+                        self.server.replies = [(status, page)]
+                        self.assertEqual(self.report(), (True, False))
+                        self.assertEqual(len(self.server.seen), 2)
+                    if status == 451:
+                        continue  # curl itself retries this one
+                    nscurl._failed, failure = False, {}
+                    self.server.seen.clear()
+                    self.server.replies = [(status, page)] * (1 + usable)
+                    # Too large stays queued; the rest are given up for good.
+                    self.assertEqual(self.report(failure=failure), (False, status == 413))
+                    self.assertEqual((len(self.server.seen), failure["kind"]), (1 + usable, "rejected"))
+
+    def test_an_upload_step_that_refuses_nscurl_is_done_by_curl(self):
+        link = (200, json.dumps({"upload_url": self.url + "/s3", "object_key": "k"}).encode())
+        for step, replies in enumerate(([(403, b"no"), link], [link, (400, b"no")], [link, (200, b""), (502, b"no")])):
+            with self.subTest(step=step + 1):
+                nscurl._failed = False
+                self.log.unlink(missing_ok=True)
+                self.server.seen.clear()
+                self.server.replies = replies
+                self.assertEqual(s3.try_s3_upload(self.url, "key", {"device_id": "d", "tools": [{}]}), (True, False))
+                self.assertEqual((self.nscurl_runs(), len(self.server.seen)), (step + 1, 4))
+
+    def test_a_late_refusal_still_gives_curl_its_full_time(self):
+        """A big body can take most of the limit to send before something refuses it."""
+        real, limits = nscurl.subprocess.run, []
+
+        def run(args, **kwargs):
+            if args[0] == "curl":
+                limits.append(int(args[args.index("--max-time") + 1]))
+            return real(args, **kwargs)
+
+        self.server.delay, self.server.replies = 1.2, [(403, b"no")]
+        with patch.object(nscurl.subprocess, "run", run):
+            self.assertEqual(_curl_put_to_s3(self.url, "{}", 60)[:2], (True, 202))
+            nscurl._failed, self.server.replies = False, [(502, b"no")]
+            with patch.object(utils_mod, "REQUEST_TIMEOUT_SECONDS", 2):
+                self.assertEqual(self.report(), (True, False))
+        self.assertEqual((limits, len(self.server.seen)), ([60, 2], 4))
+
+    def test_a_plain_text_success_is_delivered(self):
+        for text in (b"OK", b"[accepted]"):
+            with self.subTest(text=text):
+                self.server.seen.clear()
+                self.server.replies = [(200, text)]
+                self.assertEqual(self.report(), (True, False))
+                self.assertEqual(len(self.server.seen), 1)
+
+    def test_a_cut_off_refusal_is_asked_for_again_with_curl(self):
+        self.server.replies = [(403, b"error code: 1010")]
+        with patch.dict(os.environ, {"STAND_IN_MODE": "cut off"}):
+            self.assertEqual(self.report(), (True, False))
+        self.assertEqual((self.nscurl_runs(), len(self.server.seen)), (1, 2))
+
+    def test_a_refusal_that_lost_its_whole_body_is_asked_for_again_with_curl(self):
+        self.server.replies = [(400, b'{"error": "try later"}')]
+        with patch.dict(os.environ, {"STAND_IN_MODE": "empty, cut off"}):
+            self.assertEqual(self.report(), (True, False))
+        self.assertEqual((self.nscurl_runs(), len(self.server.seen)), (1, 2))
+
+    def test_a_cut_off_refusal_near_the_deadline_still_ends_the_scan(self):
+        """Waiting before the retry would use up the time left, and the backend would never hear of the end."""
+        for mode in ("cut off", "chunked, cut off", "empty, cut off"):
+            with self.subTest(mode=mode), patch.dict(os.environ, {"STAND_IN_MODE": mode}):
+                nscurl._failed = False
+                self.server.seen.clear()
+                self.server.replies = [(403, b'{"error": "blocked"}')]
+                self.assertEqual(send_scan_event(self.url, "key", "d", "r", "completed", manifest=[],
+                                                 covered_home_users=[], deadline=time.monotonic() + 5), (True, False))
+                self.assertEqual(len(self.server.seen), 2)
+
+    def test_a_server_error_is_retried_with_curl(self):
+        self.server.replies = [(500, b"")]
+        self.assertEqual(self.report(), (True, False))
+        self.assertEqual((self.nscurl_runs(), len(self.server.seen)), (1, 2))
+
+    def test_after_a_refusal_the_rest_of_the_run_uses_curl(self):
+        for status in (502, 403, 413):
+            with self.subTest(status=status):
+                nscurl._failed = False
+                self.server.seen.clear()
+                self.log.unlink(missing_ok=True)
+                self.server.replies = [(status, b"no")]
+                for _ in range(2):
+                    self.assertEqual(_curl_post_json(self.url, "key", {}, 10)[:2], (True, 202))
+                self.assertEqual((self.nscurl_runs(), len(self.server.seen)), (1, 3))
+
+    def test_only_a_scan_start_reply_that_says_so_turns_it_on(self):
+        for reply, expected in ((b'{"nscurl_enabled": true}', 1), (b'{"nscurl_enabled": false}', 0),
+                                (b'{"nscurl_enabled": "true"}', 0), (b'{"status": "heartbeat_updated"}', 0),
+                                (b"[true]", 0), (b"not json", 0)):
+            with self.subTest(reply=reply):
+                self.log.unlink(missing_ok=True)
+                nscurl._failed, nscurl._enabled, start = False, False, {}
+                self.server.replies = [(200, reply)]
+                self.assertEqual(send_scan_event(self.url, "key", "d", "r", "in_progress", response=start), (True, False))
+                self.assertEqual(self.nscurl_runs(), 0)  # the first message itself always goes with curl
+                nscurl.follow_switch(start)
+                self.assertEqual(self.report(), (True, False))
+                self.assertEqual(self.nscurl_runs(), expected)
+
+    def test_a_reply_that_lost_its_whole_body_is_asked_for_again_with_curl(self):
+        response = {}
+        with patch.dict(os.environ, {"STAND_IN_MODE": "headers only"}):
+            self.assertEqual(self.report(response=response), (True, False))
+        self.assertEqual(json.loads(response["body"]), {"ok": True})
+        self.assertEqual((self.nscurl_runs(), len(self.server.seen)), (1, 2))
+
+    def test_the_upload_and_metrics_use_it(self):
+        body = json.dumps({"a": "x" * 300_000})
+        self.server.replies = [(200, b"")]
+        self.assertEqual(_curl_put_to_s3(self.url, body)[:2], (True, 200))
+        self.assertEqual(self.server.seen[0][0], "PUT")
+        self.assertEqual(self.server.seen[0][1], None)
+        self.assertEqual(self.server.seen[0][3], body.encode())
+        self.assertTrue(send_discovery_metrics(self.url, "key", "d", {"m": 1}))
+        self.assertEqual(self.nscurl_runs(), 2)
+
+    def test_a_hung_nscurl_does_not_put_the_api_key_in_its_error(self):
+        hung = nscurl.subprocess.TimeoutExpired(["nscurl", "-H", "Authorization: Bearer s3cret"], 1)
+        with patch.object(nscurl, "_send", side_effect=hung), \
+                self.assertRaises(nscurl.subprocess.TimeoutExpired) as raised:
+            nscurl.send("GET", self.url, {}, "", 1, 1)
+        self.assertNotIn("s3cret", f"{raised.exception} {raised.exception.__context__!r}")
+
+    def test_no_request_body_is_left_on_disk(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(tempfile, "tempdir", folder):
+            for mode in ("", "-1004", "lost"):
+                nscurl._failed = False
+                with patch.dict(os.environ, {"STAND_IN_MODE": mode}):
+                    self.report()
+            self.assertEqual(os.listdir(folder), [])
+
+
+@unittest.skipIf(os.name == "nt", "nscurl is macOS only")
+class TestAScanFollowsTheSwitch(_DrivesMain, unittest.TestCase):
+    """main() against a real localhost backend: what it sends with nscurl is what the scan-start reply allows."""
+
+    def test_a_scan_uses_nscurl_only_after_a_reply_that_allows_it(self):
+        for reply, used in ((b'{"nscurl_enabled": true}', True), (b'{"status": "heartbeat_updated"}', False)):
+            with self.subTest(reply=reply):
+                backend, asked = _Server(reply), []
+
+                def usable(url):
+                    asked.append([body.get("scan_event") for body in backend.bodies()])
+                    return False  # curl still sends everything, so the run ends as it does today
+
+                with patch.object(nscurl, "_failed", False), patch.object(nscurl, "_enabled", False), \
+                        patch.object(nscurl, "usable", usable):
+                    self.seed_queue([{"device_id": "QUEUED", "tools": []}])
+                    self.run_main(backend=backend)
+                backend.close()
+                events = [body.get("scan_event") for body in backend.bodies()]
+                self.assertEqual(events[:2], [None, "in_progress"])  # the queue goes out first, with curl
+                self.assertIn("completed", events)
+                self.assertEqual(asked[:1], [[None, "in_progress"]] if used else [])
+
+
+@unittest.skipIf(platform.system() == "Windows", "os.uname does not exist there")
+class TestWhichMacsUseIt(unittest.TestCase):
+    def setUp(self):
+        self.home = tempfile.TemporaryDirectory()
+        self.addCleanup(self.home.cleanup)
+        env = {"HOME": self.home.name, "PATH": os.environ["PATH"]}
+        for patcher in (patch.dict(os.environ, env, clear=True), patch.object(nscurl.sys, "platform", "darwin"),
+                        patch.object(nscurl, "NSCURL_PATH", sys.executable),
+                        patch.object(nscurl, "_system_proxy_configured", return_value=False)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def usable(self, release="25.0.0", url="https://backend.example"):
+        with patch.object(nscurl.os, "uname", return_value=os.uname_result(("Darwin", "", release, "", ""))):
+            return nscurl.usable(url)
+
+    def test_macos_26_over_https_only(self):
+        self.assertTrue(self.usable())
+        self.assertFalse(self.usable(release="24.6.0"))
+        self.assertFalse(self.usable(url="http://backend.example"))
+        with patch.object(nscurl.sys, "platform", "linux"):
+            self.assertFalse(self.usable())
+
+    def test_custom_curl_or_proxy_settings_stay_on_curl(self):
+        for name in nscurl.CURL_ENV_NAMES:
+            with self.subTest(name=name), patch.dict(os.environ, {name: "custom"}):
+                self.assertFalse(self.usable())
+        with patch.object(nscurl, "_system_proxy_configured", return_value=True):
+            self.assertFalse(self.usable())
+        Path(self.home.name, ".curlrc").write_text("proxy = proxy.example")
+        self.assertFalse(self.usable())
+        with tempfile.TemporaryDirectory() as other, patch.dict(os.environ, {"HOME": other}):
+            self.assertTrue(self.usable())
+            account = type("Account", (), {"pw_dir": self.home.name})
+            with patch("pwd.getpwuid", return_value=account):
+                self.assertFalse(self.usable())
+
+    def test_macos_proxy_settings_are_read(self):
+        for output, expected in ((b"  FTPPassive : 1", False), (b"  HTTPSEnable : 0", False),
+                                 (b"  HTTPSEnable : 1", True), (b"  ProxyAutoConfigEnable : 1", True)):
+            done = nscurl.subprocess.CompletedProcess([], 0, output, b"")
+            with self.subTest(output=output), patch.object(nscurl.subprocess, "run", return_value=done):
+                self.assertEqual(REAL_PROXY_CHECK(), expected)
+        with patch.object(nscurl.subprocess, "run", side_effect=FileNotFoundError):
+            self.assertTrue(REAL_PROXY_CHECK())
+
+
+REAL_PROXY_CHECK = nscurl._system_proxy_configured
+
+
+@unittest.skipUnless(platform.system() == "Darwin" and int(platform.release().split(".")[0]) >= 25,
+                     "needs the nscurl of macOS 26")
+class TestRealNscurl(_ServerCase):
+    def test_a_large_body_and_a_refused_connection(self):
+        body = json.dumps({"a": "x" * 3_000_000})
+        with patch.object(nscurl, "usable", return_value=True), patch.object(nscurl, "_failed", False), \
+                patch.object(nscurl, "_enabled", True):
+            result = nscurl.send("POST", self.url, {"Authorization": "Bearer key"}, body, 10, 15, connects=True)
+            self.assertEqual((result.returncode, result.stdout), (0, '{"ok": true}\n1 202'))
+            self.assertEqual(self.server.seen[0][3], body.encode())
+            with tempfile.NamedTemporaryFile("w") as handle:
+                handle.write(body)
+                handle.flush()
+                self.assertEqual(nscurl.send("PUT", self.url, {}, body, 10, 15, body_path=handle.name).returncode, 0)
+            self.assertEqual((self.server.seen[1][0], self.server.seen[1][3]), ("PUT", body.encode()))
+            self.assertFalse(nscurl._failed)
+            self.assertIsNone(nscurl.send("POST", "http://127.0.0.1:1/", {}, "{}", 5, 10))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -284,8 +284,14 @@ def _curl_post_json(url: str, api_key: str, body: Dict, timeout: int,
         return False, None, "", f"serialize: {e}"
 
     try:
-        result, timeout = _nscurl_first("POST", url, _report_headers(api_key), body_json, timeout, kill_grace,
-                                        retry_with_curl, deadline)
+        result = None
+        if body_on_stdin:
+            timeout = clip_to_deadline(timeout, deadline)
+            if timeout is None:
+                return False, None, "", "timeout"
+        else:
+            result, timeout = _nscurl_first("POST", url, _report_headers(api_key), body_json, timeout, kill_grace,
+                                            retry_with_curl, deadline)
         if result is None:
             result = subprocess.run(
                 [

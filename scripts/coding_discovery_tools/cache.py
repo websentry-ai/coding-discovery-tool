@@ -397,6 +397,18 @@ def mark_run_completed() -> None:
         atomic_write_cache(cache)
 
 
+def nscurl_enabled() -> bool:
+    """The org's nscurl switch as the backend last gave it to a scan on this machine; off before the first one."""
+    return read_cache().get("nscurl_enabled") is True
+
+
+def remember_nscurl_enabled(enabled: bool) -> None:
+    cache = read_cache()
+    if (cache.get("nscurl_enabled") is True) != enabled:
+        cache["nscurl_enabled"] = enabled
+        atomic_write_cache(cache)
+
+
 def resumable_done() -> set:
     """The ``{(tool_key, home_user)}`` already reported by a recent *interrupted*
     run (status still ``in_progress`` and touched within RESUME_WINDOW_SECONDS),

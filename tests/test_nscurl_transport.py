@@ -598,6 +598,13 @@ class TestAScanFollowsTheSwitch(_DrivesMain, unittest.TestCase):
         self.assertEqual(scan(off), [0, 1])  # switched off: this scan learns it from its own start
         self.assertEqual(scan(on), [])
 
+    def test_a_damaged_cache_file_does_not_stop_the_scan(self):
+        cache.CACHE_PATH.write_bytes(b'{"nscurl_enabled": "\xff"}')
+        backend = _Server(b'{"status": "heartbeat_updated"}')
+        self.run_main(backend=backend)
+        backend.close()
+        self.assertIn("completed", [body.get("scan_event") for body in backend.bodies()])
+
 
 @unittest.skipIf(platform.system() == "Windows", "os.uname does not exist there")
 class TestWhichMacsUseIt(unittest.TestCase):

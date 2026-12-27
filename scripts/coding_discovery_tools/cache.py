@@ -209,7 +209,7 @@ def read_cache() -> dict:
         with CACHE_PATH.open("r", encoding="utf-8") as f:
             data = json.load(f)
         return data if isinstance(data, dict) else {}
-    except (OSError, json.JSONDecodeError) as e:
+    except (OSError, ValueError) as e:
         logger.warning(f"discovery-cache read failed, treating as empty: {e}")
         report_to_sentry(e, {"phase": "cache"}, level="warning")
         return {}

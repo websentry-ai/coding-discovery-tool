@@ -5484,6 +5484,7 @@ def main():
                 args.domain, args.api_key,
                 deadline=(run_deadline - tail_grace
                           if run_deadline is not None else None),
+                send_hiding_key=nscurl_transport.send_hiding_key,
             )
             logger.info(f"Connector UUID sweep: resolved {sent}, failed {failed}, matched {matched}")
         except Exception as sweep_err:

@@ -15,11 +15,11 @@ from pathlib import Path
 
 try:
     from coding_discovery_tools.mcp_extraction_helpers import transform_mcp_servers_to_array
-    from coding_discovery_tools import mcp_tools_cache
+    from coding_discovery_tools import cache, mcp_tools_cache, nscurl_transport
 except ImportError:
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     from coding_discovery_tools.mcp_extraction_helpers import transform_mcp_servers_to_array
-    from coding_discovery_tools import mcp_tools_cache
+    from coding_discovery_tools import cache, mcp_tools_cache, nscurl_transport
 
 REPORT_PATH = "/api/v1/ai-tools/mcp-server-scan/"
 
@@ -92,7 +92,9 @@ def report(domain, api_key, server_obj):
         'header = "User-Agent: AI-Tools-Discovery/1.0"\n'
         f'data = "{_curl_config_quote(payload)}"\n'
     )
-    return subprocess.run(
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json",
+               "User-Agent": "AI-Tools-Discovery/1.0"}
+    return nscurl_transport.send_hiding_key("POST", url, headers, payload, 60, 90) or subprocess.run(
         [
             "curl", "-s", "-X", "POST", "--config", "-",
             "--max-time", "60",
@@ -144,6 +146,8 @@ def main():
         return 1
 
     update_local_tools_cache(server_obj)
+    # No scan start here to answer it, so the last scan's answer counts.
+    nscurl_transport.start_with(cache.nscurl_enabled())
 
     try:
         result = report(args.domain, args.api_key, server_obj)

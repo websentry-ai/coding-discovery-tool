@@ -700,6 +700,24 @@ class TestWhichMacsUseIt(unittest.TestCase):
         with patch.object(nscurl.subprocess, "run", side_effect=FileNotFoundError):
             self.assertTrue(REAL_PROXY_CHECK())
 
+    @unittest.skipUnless(platform.system() == "Darwin" and os.path.exists("/usr/bin/nscurl"), "needs macOS tools")
+    def test_install_sh_reads_the_switch_the_scan_saved(self):
+        root = Path(__file__).resolve().parents[1]
+        os.environ.update(AI_DISCOVERY_QUEUE_FILE=str(Path(self.home.name, "queue.json")), AI_DISCOVERY_SENTRY_DSN="")
+        save = ("import sys; from scripts.coding_discovery_tools import cache; "
+                "cache.remember_nscurl_enabled(sys.argv[1] == 'on')")
+        # Only the saved switch decides: not this Mac's version, proxy, real curlrc (echo ~) or /var/tmp folder (id).
+        ask = """eval "$(sed -n '/^nscurl_usable() {$/,/^}$/p' install.sh)"
+                 uname() { [ "$1" = -s ] && printf Darwin || printf 25.0.0; }
+                 run_for() { :; }; echo() { :; }; id() { printf none; }
+                 nscurl_usable && printf yes || printf no"""
+        for saved, expected in ((None, "no"), ("on", "yes"), ("off", "no")):
+            with self.subTest(saved=saved):
+                if saved:
+                    nscurl.subprocess.run([sys.executable, "-c", save, saved], cwd=root, check=True)
+                answer = nscurl.subprocess.run(["/bin/bash", "-c", ask], cwd=root, capture_output=True, text=True)
+                self.assertEqual(answer.stdout, expected, answer.stderr)
+
 
 REAL_PROXY_CHECK = nscurl._system_proxy_configured
 

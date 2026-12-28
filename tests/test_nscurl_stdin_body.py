@@ -1,4 +1,4 @@
-"""A request that keeps its body off the process list never goes through nscurl."""
+"""A request that keeps its body off the process list does so with nscurl too."""
 import os
 import platform
 import sys
@@ -30,10 +30,17 @@ class TestStdinBody(_ServerCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def test_a_body_sent_on_stdin_never_goes_through_nscurl(self):
-        self.assertEqual(_curl_post_json(self.url, "s3cret", {"a": 1}, 10, body_on_stdin=True)[:2], (True, 202))
-        self.assertFalse(self.log.exists())
-        self.assertEqual(len(self.server.seen), 1)
+    def test_the_body_is_never_an_argument(self):
+        for mode, sent, clients in (("", 1, 1), ("-1004", 1, 2), ("lost", 2, 2)):
+            with self.subTest(mode=mode), patch.dict(os.environ, {"STAND_IN_MODE": mode}), \
+                    patch.object(nscurl, "_failed", False), \
+                    patch.object(nscurl.subprocess, "run", wraps=nscurl.subprocess.run) as run:
+                self.server.seen.clear()
+                reply = _curl_post_json(self.url, "key", {"a": "b0dy"}, 10, body_on_stdin=True, retry_with_curl=True)
+                self.assertEqual(reply[:2], (True, 202))
+                self.assertEqual([body for *_, body in self.server.seen], [b'{"a": "b0dy"}'] * sent)
+                self.assertEqual(run.call_count, clients)
+                self.assertNotIn("b0dy", str([call.args for call in run.call_args_list]))
 
     def test_nothing_is_sent_past_the_deadline(self):
         past = time.monotonic() - 1

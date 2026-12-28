@@ -4355,6 +4355,7 @@ def main():
     # Heartbeat thread keeps the lock mtime fresh so other hooks can detect a
     # zombie (>STALE_LOCK_SECONDS without a tick).
     _lock_status = discovery_cache.acquire_lock()
+    nscurl_transport.start_with(discovery_cache.nscurl_enabled())
     if _lock_status == "contended":
         logger.info("Another discovery process is running (lock held); exiting.")
         print(f"Scan skipped: {SCAN_SKIPPED_REASON}", flush=True)
@@ -4805,6 +4806,8 @@ def main():
                 capabilities=[memory_fix.CAPABILITY] if can_fix_memory else None,
             )
         nscurl_transport.follow_switch(scan_start_response)
+        if success:
+            discovery_cache.remember_nscurl_enabled(nscurl_transport.is_enabled())
         scan_memory = memory_scan_enabled(scan_start_response)
         memory_fixes_pending = can_fix_memory and memory_fix.fixes_pending(scan_start_response)
         memory_fix_files: List[Dict] = []
@@ -5481,6 +5484,7 @@ def main():
                 args.domain, args.api_key,
                 deadline=(run_deadline - tail_grace
                           if run_deadline is not None else None),
+                send_hiding_key=nscurl_transport.send_hiding_key,
             )
             logger.info(f"Connector UUID sweep: resolved {sent}, failed {failed}, matched {matched}")
         except Exception as sweep_err:

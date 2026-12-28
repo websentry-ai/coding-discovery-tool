@@ -2,7 +2,6 @@
 
 CI has no nscurl that negotiates post-quantum key exchange, so a stand-in executable takes its
 arguments, makes the same request and prints what nscurl prints. The last class runs the real one."""
-import inspect
 import json
 import os
 import platform
@@ -15,17 +14,18 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
+import scripts.coding_discovery_tools.cache as cache
 import scripts.coding_discovery_tools.nscurl_transport as nscurl
 import scripts.coding_discovery_tools.scan_single_mcp_server as single_scan
 import scripts.coding_discovery_tools.sweep_connectors as sweep
 import scripts.coding_discovery_tools.utils as utils_mod
 import scripts.coding_discovery_tools.s3_uploader as s3
 from scripts.coding_discovery_tools.s3_uploader import _curl_post_json, _curl_put_to_s3
-from tests.test_queue_drain_budget import _DrivesMain
+from tests.test_queue_drain_budget import _DrivesMain, adm
 from scripts.coding_discovery_tools.utils import send_discovery_metrics, send_report_to_backend, send_scan_event
 
 STAND_IN = r'''#!%s
-import http.client, os, sys, time, urllib.parse
+import http.client, os, plistlib, sys, time, urllib.parse
 args = sys.argv[1:]
 with open(os.environ["STAND_IN_LOG"], "a") as log:
     log.write("nscurl\n")
@@ -43,7 +43,10 @@ if mode.startswith("-"):
     sys.exit(0)
 url = urllib.parse.urlsplit(args[-1])
 headers = dict(args[i + 1].split(": ", 1) for i, arg in enumerate(args) if arg == "-H")
-body = open(args[args.index("-T") + 1], "rb").read()
+body = open(args[args.index("-T") + 1], "rb").read() if "-T" in args else None
+if "--effective-configuration-read" in args:
+    with open(args[args.index("--effective-configuration-read") + 1], "rb") as config:
+        headers.update([plistlib.load(config)["$objects"][3:5]])
 connection = http.client.HTTPConnection(url.netloc)
 connection.request(args[args.index("-M") + 1], url.path, body, headers)
 reply = connection.getresponse()
@@ -354,7 +357,8 @@ class TestSendingWithNscurl(_ServerCase):
         self.assertEqual(self.sends_after_a_slow_file(300, True, self.put),
                          [("nscurl", 180, 181), ("curl", 117, 118)])
 
-    def test_requests_that_hide_the_token_from_the_process_list_still_do(self):
+    def hiding_requests(self):
+        """The commands behind a connector sweep and a single check, which keep the token off the process list."""
         real, seen = nscurl.subprocess.run, []
 
         def run(args, **kwargs):
@@ -369,16 +373,54 @@ class TestSendingWithNscurl(_ServerCase):
                 patcher = patch.object(copy, name, value)
                 patcher.start()
                 self.addCleanup(patcher.stop)
-        # A discovery run hands the sweep whatever it sends with, so the sweep must not take anything.
-        self.assertNotIn("send", inspect.signature(sweep.run_sweep).parameters)
-        self.server.replies = [(200, b'{"uuids": ["uuid-1"]}')]
+        self.server.replies = [(200, b'{"uuids": ["uuid-1"]}')] * 2  # curl asks again after a lost reply
         with patch.object(nscurl.subprocess, "run", run), \
                 patch.object(sweep, "read_local_connectors", return_value={"uuid-1": {"name": "A", "tools": []}}):
-            self.assertEqual(sweep.run_sweep(self.url, "s3cret"), (1, 0, 1))
+            self.assertEqual(sweep.run_sweep(self.url, "s3cret", send_hiding_key=nscurl.send_hiding_key), (1, 0, 1))
             single_scan.report(self.url, "s3cret", {"name": "A"})
-        self.assertEqual([args[0] for args in seen], ["curl"] * 3)
         self.assertNotIn("s3cret", str(seen))
-        self.assertEqual([auth for _, auth, _, _ in self.server.seen], ["Bearer s3cret"] * 3)
+        self.assertEqual({auth for _, auth, _, _ in self.server.seen}, {"Bearer s3cret"})
+        return ["curl" if args[0] == "curl" else "nscurl" for args in seen]
+
+    def test_requests_that_hide_the_token_from_the_process_list_still_do(self):
+        self.assertEqual(self.hiding_requests(), ["nscurl"] * 3)
+        self.assertEqual([(command, body[:1]) for command, _, _, body in self.server.seen],
+                         [("GET", b""), ("POST", b"{"), ("POST", b"{")])
+
+    def test_the_token_stays_hidden_when_curl_takes_over(self):
+        for mode in ("-1004", "lost"):
+            with self.subTest(mode=mode), patch.dict(os.environ, {"STAND_IN_MODE": mode}):
+                self.server.seen.clear()
+                # The single check has a copy of the transport of its own, so it finds out for itself.
+                self.assertEqual(self.hiding_requests(), ["nscurl", "curl", "curl", "nscurl", "curl"])
+
+    def test_a_sweep_nscurl_hung_on_ends_by_its_deadline(self):
+        def hang(*args, **kwargs):
+            now[0] += 20
+            raise nscurl.subprocess.TimeoutExpired("nscurl", 20)
+
+        now = [1000.0]
+        with patch.object(nscurl, "_send", hang), patch.object(sweep.time, "monotonic", lambda: now[0]), \
+                patch.object(sweep, "_run_curl", return_value=("200", "{}")) as curl:
+            sweep.fetch_unresolved_uuids(self.url, "key", max_time=30, deadline=1032.0,
+                                         send_hiding_key=nscurl.send_hiding_key)
+            self.assertEqual(curl.call_args.kwargs["timeout"], 12 + sweep.CURL_KILL_GRACE)
+            nscurl._failed = False
+            with self.assertRaises(RuntimeError):
+                sweep.fetch_unresolved_uuids(self.url, "key", max_time=30, deadline=now[0] + 20,
+                                             send_hiding_key=nscurl.send_hiding_key)
+        self.assertEqual(curl.call_count, 1)
+
+    def test_a_single_check_follows_the_last_scans_answer(self):
+        for answer in (True, False):
+            with self.subTest(answer=answer), patch.object(single_scan.cache, "nscurl_enabled", return_value=answer), \
+                    patch.object(single_scan.nscurl_transport, "_enabled", not answer), \
+                    patch.object(single_scan, "scan_one", return_value={"name": "A"}), \
+                    patch.object(single_scan, "report", side_effect=RuntimeError) as report, \
+                    patch.object(sys, "argv", ["x", "--name", "A", "--server-json", "{}", "--domain", self.url,
+                                               "--api-key", "key"]):
+                single_scan.main()
+                self.assertEqual((report.call_count, single_scan.nscurl_transport.is_enabled()), (1, answer))
 
     def test_a_body_left_by_a_killed_run_is_removed(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(tempfile, "tempdir", folder):
@@ -511,7 +553,7 @@ class TestSendingWithNscurl(_ServerCase):
                 nscurl._failed, nscurl._enabled, start = False, False, {}
                 self.server.replies = [(200, reply)]
                 self.assertEqual(send_scan_event(self.url, "key", "d", "r", "in_progress", response=start), (True, False))
-                self.assertEqual(self.nscurl_runs(), 0)  # the first message itself always goes with curl
+                self.assertEqual(self.nscurl_runs(), 0)  # nothing has said yes before this reply
                 nscurl.follow_switch(start)
                 self.assertEqual(self.report(), (True, False))
                 self.assertEqual(self.nscurl_runs(), expected)
@@ -556,6 +598,7 @@ class TestAScanFollowsTheSwitch(_DrivesMain, unittest.TestCase):
     def test_a_scan_uses_nscurl_only_after_a_reply_that_allows_it(self):
         for reply, used in ((b'{"nscurl_enabled": true}', True), (b'{"status": "heartbeat_updated"}', False)):
             with self.subTest(reply=reply):
+                cache.remember_nscurl_enabled(False)  # as on a machine's first scan
                 backend, asked = _Server(reply), []
 
                 def usable(url):
@@ -571,6 +614,44 @@ class TestAScanFollowsTheSwitch(_DrivesMain, unittest.TestCase):
                 self.assertEqual(events[:2], [None, "in_progress"])  # the queue goes out first, with curl
                 self.assertIn("completed", events)
                 self.assertEqual(asked[:1], [[None, "in_progress"]] if used else [])
+
+    def test_a_scan_lets_the_connector_sweep_use_it(self):
+        backend = _Server(b'{"nscurl_enabled": true}')
+        self.addCleanup(backend.close)
+        with patch.object(adm, "run_sweep", return_value=(0, 0, 0)) as run_sweep:
+            self.run_main(backend=backend)
+        self.assertIs(run_sweep.call_args.kwargs["send_hiding_key"], nscurl.send_hiding_key)
+
+    def test_the_next_scan_starts_with_the_last_answer(self):
+        def scan(reply):
+            """Which of the messages sent before the backend's answer were offered to nscurl."""
+            backend, asked = _Server(reply), []
+
+            def usable(url):
+                asked.append(len(backend.bodies()))
+                nscurl._failed = False  # as after a send that worked, so each message is asked about
+                return False
+
+            with patch.object(nscurl, "_failed", False), patch.object(nscurl, "_enabled", False), \
+                    patch.object(nscurl, "usable", usable):
+                self.seed_queue([{"device_id": "QUEUED", "tools": []}])
+                self.run_main(backend=backend)
+            backend.close()
+            return [n for n in (0, 1) if n in asked]  # 0: the queued report, 1: the scan start
+
+        cache.remember_nscurl_enabled(False)
+        on, off = b'{"nscurl_enabled": true}', b'{"status": "heartbeat_updated"}'
+        self.assertEqual(scan(on), [])  # the first scan on this machine
+        self.assertEqual(scan(on), [0, 1])
+        self.assertEqual(scan(off), [0, 1])  # switched off: this scan learns it from its own start
+        self.assertEqual(scan(on), [])
+
+    def test_a_damaged_cache_file_does_not_stop_the_scan(self):
+        cache.CACHE_PATH.write_bytes(b'{"nscurl_enabled": "\xff"}')
+        backend = _Server(b'{"status": "heartbeat_updated"}')
+        self.run_main(backend=backend)
+        backend.close()
+        self.assertIn("completed", [body.get("scan_event") for body in backend.bodies()])
 
 
 @unittest.skipIf(platform.system() == "Windows", "os.uname does not exist there")
@@ -640,6 +721,17 @@ class TestRealNscurl(_ServerCase):
             self.assertEqual((self.server.seen[1][0], self.server.seen[1][3]), ("PUT", body.encode()))
             self.assertFalse(nscurl._failed)
             self.assertIsNone(nscurl.send("POST", "http://127.0.0.1:1/", {}, "{}", 5, 10))
+
+    def test_the_key_arrives_from_its_file(self):
+        with patch.object(nscurl, "usable", return_value=True), patch.object(nscurl, "_failed", False), \
+                patch.object(nscurl, "_enabled", True), \
+                patch.object(nscurl.subprocess, "run", wraps=nscurl.subprocess.run) as run:
+            for method, body in (("GET", None), ("POST", '{"a": 1}')):
+                result = nscurl.send_hiding_key(method, self.url, {"Authorization": "Bearer s3cret"}, body, 10, 15)
+                self.assertEqual(result.stdout, '{"ok": true}\n202')
+        self.assertNotIn("s3cret", str(run.call_args_list))
+        self.assertEqual([(command, auth, body) for command, auth, _, body in self.server.seen],
+                         [("GET", "Bearer s3cret", b""), ("POST", "Bearer s3cret", b'{"a": 1}')])
 
 
 if __name__ == "__main__":

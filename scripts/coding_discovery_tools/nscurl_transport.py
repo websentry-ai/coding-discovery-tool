@@ -4,11 +4,12 @@ Callers try `send` once and run their own curl command whenever it returns None,
 request it does not suit keeps today's behaviour. nscurl trusts the system keychain, so a customer's
 own root CA (Zscaler) works as it does with curl.
 
-nscurl takes headers only as arguments, which every local user can read. The reports sent here pass
-the API key to curl that way too; a request that keeps it out of curl's arguments must stay on curl."""
+nscurl takes headers as arguments, which every local user can read. The reports sent here pass the API key
+to curl that way too; a request that keeps it out of curl's arguments must use `send_hiding_key`."""
 import glob
 import json
 import os
+import plistlib
 import re
 import subprocess
 import sys
@@ -35,8 +36,18 @@ _CURL_CUT_OFF, _CURL_NO_REPLY = 18, 52
 
 # Set by the first failure or ineligible check, so a Mac pays for either once per run.
 _failed = False
-# The org's switch, the one its hooks follow. Off until the backend's reply to this scan's start says otherwise.
+# The org's switch, the one its hooks follow. A scan starts with the last scan's answer, off before the first,
+# and follows the backend's reply to its own start from then on.
 _enabled = False
+
+
+def start_with(enabled: bool) -> None:
+    global _enabled
+    _enabled = enabled
+
+
+def is_enabled() -> bool:
+    return _enabled
 
 
 def follow_switch(scan_start_response: Dict) -> None:
@@ -78,9 +89,9 @@ def usable(url: str) -> bool:
         return False
 
 
-def send(method: str, url: str, headers: Dict[str, str], body: str, max_time: int, timeout: int,
-         connects: bool = False, body_path: Optional[str] = None,
-         deadline: Optional[float] = None) -> Optional[subprocess.CompletedProcess]:
+def send(method: str, url: str, headers: Dict[str, str], body: Optional[str], max_time: int, timeout: int,
+         connects: bool = False, body_path: Optional[str] = None, deadline: Optional[float] = None,
+         key_in_file: bool = False) -> Optional[subprocess.CompletedProcess]:
     """The reply as curl prints it with `-w "\\n%{http_code}"` (`"\\n%{num_connects} %{http_code}"` with
     `connects`), or None when nothing was sent, or it was refused, and the caller should use curl for `time_left`.
     `body_path` is a file that already holds `body`. nscurl neither starts nor runs past `deadline`.
@@ -98,7 +109,7 @@ def send(method: str, url: str, headers: Dict[str, str], body: str, max_time: in
         max_time, timeout = min(max_time, deadline - started), min(timeout, deadline - started)
     timed_out = False
     try:
-        result = _send(method, url, headers, body, max_time, timeout, started, connects, body_path)
+        result = _send(method, url, headers, body, max_time, timeout, started, connects, body_path, key_in_file)
     except subprocess.TimeoutExpired:
         timed_out = True
     except Exception:
@@ -108,6 +119,16 @@ def send(method: str, url: str, headers: Dict[str, str], body: str, max_time: in
         raise subprocess.TimeoutExpired([NSCURL_PATH], timeout)
     _failed = result is None or result.returncode != 0
     return result
+
+
+def send_hiding_key(method: str, url: str, headers: Dict[str, str], body: Optional[str], max_time: int,
+                    timeout: int, deadline: Optional[float] = None) -> Optional[subprocess.CompletedProcess]:
+    """`send` with the API key off the arguments, for a request that is safe to repeat: None after any failure."""
+    try:
+        result = send(method, url, headers, body, max_time, timeout, deadline=deadline, key_in_file=True)
+    except subprocess.TimeoutExpired:
+        return None
+    return result if result is not None and result.returncode == 0 else None
 
 
 def time_left(seconds: float, started: float) -> int:
@@ -126,22 +147,52 @@ def _remove_leftover_bodies() -> None:
             continue
 
 
-def _send(method: str, url: str, headers: Dict[str, str], body: str, max_time: float, timeout: float,
-          started: float, connects: bool, body_path: Optional[str] = None) -> Optional[subprocess.CompletedProcess]:
-    own_path = None
+def _key_config(authorization: str) -> bytes:
+    """An nscurl configuration that adds the auth header. The other settings are nscurl's own defaults,
+    which a configuration without them would turn off."""
+    uid = plistlib.UID
+    return plistlib.dumps({
+        "$version": 100000, "$archiver": "NSKeyedArchiver", "$top": {"root": uid(1)},
+        "$objects": [
+            "$null",
+            {"$class": uid(6), "HTTPAdditionalHeaders": uid(2), "TLSMinimumSupportedProtocol": 8,
+             "HTTPMaximumConnectionsPerHost": 6, "timeoutIntervalForRequest": 60.0,
+             "allowsCellularAccess": True, "allowsConstrainedNetworkAccess": True, "_allowsVirtualInterfaces": True,
+             "_allowsTLSSessionResumption": True, "_allowsTLSFallback": True, "usesClassicLoadingMode": True},
+            {"$class": uid(5), "NS.keys": [uid(3)], "NS.objects": [uid(4)]},
+            "Authorization", authorization,
+            {"$classname": "NSDictionary", "$classes": ["NSDictionary", "NSObject"]},
+            {"$classname": "NSURLSessionConfiguration", "$classes": ["NSURLSessionConfiguration", "NSObject"]},
+        ]}, fmt=plistlib.FMT_BINARY)
+
+
+def _send(method: str, url: str, headers: Dict[str, str], body: Optional[str], max_time: float, timeout: float,
+          started: float, connects: bool, body_path: Optional[str] = None,
+          key_in_file: bool = False) -> Optional[subprocess.CompletedProcess]:
+    own_paths = []
+
+    def private_file(data: bytes) -> str:
+        fd, path = tempfile.mkstemp(prefix=_BODY_PREFIX, suffix=".json")
+        own_paths.append(path)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        return path
+
     try:
         if body_path is None:
-            # From a file: nscurl cuts a body on stdin at 64 KB.
             _remove_leftover_bodies()
-            fd, own_path = tempfile.mkstemp(prefix=_BODY_PREFIX, suffix=".json")
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(body.encode("utf-8"))
+            # From a file: nscurl cuts a body on stdin at 64 KB.
+            body_path = private_file(body.encode("utf-8")) if body is not None else None
+        config = []
+        if key_in_file:
+            headers = dict(headers)
+            config = ["--effective-configuration-read", private_file(_key_config(headers.pop("Authorization")))]
         # The proxy check and writing the body can take seconds, which count against the caller's limits.
         left = time_left(max_time, started)
         if not left:
             return None
         args = [NSCURL_PATH, "-i", "--ignore-location", "--fast-connect-timeout",
-                "-m", str(left), "-M", method, "-T", body_path or own_path,
+                "-m", str(left), "-M", method, *(("-T", body_path) if body_path else ()), *config,
                 # As curl asks. nscurl can print nothing at all of a compressed reply that was cut off.
                 "-H", "Accept-Encoding: identity"]
         for name, value in headers.items():
@@ -151,9 +202,9 @@ def _send(method: str, url: str, headers: Dict[str, str], body: str, max_time: f
     except OSError:
         return None
     finally:
-        if own_path:
+        for path in own_paths:
             try:
-                os.unlink(own_path)
+                os.unlink(path)
             except OSError:
                 pass
 

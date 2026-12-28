@@ -16,7 +16,7 @@ This sweep:
      UUID-named row into that keeper.
 
 Only UUIDs the backend explicitly asked for are sent; nothing else from the
-session files leaves the device. HTTP uses curl per the Zscaler constraint.
+session files leaves the device. HTTP uses curl, or macOS's nscurl, per the Zscaler constraint.
 
 Stdlib only, which is why a few small helpers here also exist in utils.py: this
 module is run directly as a script too, where a package-relative import of them
@@ -135,9 +135,12 @@ def _run_curl(args, curl_config, timeout):
     Raises RuntimeError when curl itself fails (DNS/TLS/proxy/timeout) so the
     real reason surfaces instead of an empty status or a bare `000`.
     """
-    result = subprocess.run(
+    return _split_reply(subprocess.run(
         args, input=curl_config, capture_output=True, text=True, timeout=timeout,
-    )
+    ))
+
+
+def _split_reply(result):
     if result.returncode != 0:
         stderr = (result.stderr or "").strip()
         raise RuntimeError(f"curl exit {result.returncode}: {stderr[:200]}")
@@ -171,11 +174,28 @@ def _budget(ceiling, deadline):
     return min(ceiling, remaining) if remaining >= 1 else None
 
 
+def _nscurl_first(send_hiding_key, method, url, api_key, payload, max_time, kill_grace, deadline):
+    """Returns (nscurl's (http_code, body), None), or (None, the seconds curl may use)."""
+    if not send_hiding_key:
+        return None, max_time
+    headers = {"Authorization": f"Bearer {api_key}", "User-Agent": "AI-Tools-Discovery/1.0"}
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+    result = send_hiding_key(method, url, headers, payload, max_time, max_time + kill_grace, deadline=deadline)
+    if result:
+        return _split_reply(result), None
+    left = _budget(max_time, deadline)
+    if left is None:
+        raise RuntimeError("out of run budget")
+    return None, left
+
+
 def fetch_unresolved_uuids(domain, api_key, max_time=LIST_MAX_TIME,
-                           kill_grace=CURL_KILL_GRACE):
+                           kill_grace=CURL_KILL_GRACE, deadline=None, send_hiding_key=None):
     """GET the opaque list of UUIDs the backend still needs resolved."""
     url = f"{_normalize_url(domain)}{LIST_PATH}"
-    http_code, body = _run_curl(
+    reply, max_time = _nscurl_first(send_hiding_key, "GET", url, api_key, None, max_time, kill_grace, deadline)
+    http_code, body = reply or _run_curl(
         ["curl", "-s", "--config", "-", "--max-time", str(max_time),
          "-w", "\n%{http_code}", url],
         _auth_header(api_key), timeout=max_time + kill_grace,
@@ -187,7 +207,7 @@ def fetch_unresolved_uuids(domain, api_key, max_time=LIST_MAX_TIME,
 
 
 def report_connector(domain, api_key, connector_uuid, name, tools,
-                     max_time=REPORT_MAX_TIME, kill_grace=CURL_KILL_GRACE):
+                     max_time=REPORT_MAX_TIME, kill_grace=CURL_KILL_GRACE, deadline=None, send_hiding_key=None):
     """POST one resolved connector to the single-server scan endpoint.
     Returns (http_code, body)."""
     endpoint = f"{_normalize_url(domain)}{REPORT_PATH}"
@@ -200,6 +220,10 @@ def report_connector(domain, api_key, connector_uuid, name, tools,
         },
     }
     payload = json.dumps({"mcp_server": mcp_server, "connector_uuid": connector_uuid})
+    reply, max_time = _nscurl_first(send_hiding_key, "POST", endpoint, api_key, payload, max_time, kill_grace,
+                                    deadline)
+    if reply:
+        return reply
     curl_config = (
         _auth_header(api_key)
         + 'header = "Content-Type: application/json"\n'
@@ -212,7 +236,7 @@ def report_connector(domain, api_key, connector_uuid, name, tools,
     )
 
 
-def run_sweep(domain, api_key, deadline=None):
+def run_sweep(domain, api_key, deadline=None, send_hiding_key=None):
     """Fetch the backend's unresolved-UUID worklist, match it against the local
     Claude session connectors, and report each resolution. Best-effort and
     side-effect-light: logs progress to stderr and returns (sent, failed, matched).
@@ -221,14 +245,17 @@ def run_sweep(domain, api_key, deadline=None):
     `deadline` is a time.monotonic() value the whole sweep stays inside: each
     request is clipped to what it leaves and the worklist stops when it is spent,
     so a long list cannot keep the calling run alive past its budget. What is
-    left over is picked up by the next run."""
+    left over is picked up by the next run.
+
+    `send_hiding_key` is nscurl_transport's, handed over because this script imports nothing from the package."""
     list_budget = _budget(LIST_MAX_TIME, deadline)
     if list_budget is None:
         print("info: connector sweep — no run budget left", file=sys.stderr)
         return (0, 0, 0)
     needed = {u.strip().lower()
               for u in fetch_unresolved_uuids(domain, api_key, max_time=list_budget,
-                                              kill_grace=_kill_grace(deadline))
+                                              kill_grace=_kill_grace(deadline), deadline=deadline,
+                                              send_hiding_key=send_hiding_key)
               if u}
     if not needed:
         print("info: connector sweep — nothing to resolve", file=sys.stderr)
@@ -251,7 +278,8 @@ def run_sweep(domain, api_key, deadline=None):
         try:
             http_code, body = report_connector(
                 domain, api_key, uuid, info["name"], info.get("tools"),
-                max_time=report_budget, kill_grace=_kill_grace(deadline),
+                max_time=report_budget, kill_grace=_kill_grace(deadline), deadline=deadline,
+                send_hiding_key=send_hiding_key,
             )
         except Exception as e:
             failed += 1

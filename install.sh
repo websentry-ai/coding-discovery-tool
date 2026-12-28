@@ -19,6 +19,65 @@ set -e  # Exit on any error
 
 REPO_URL="https://github.com/websentry-ai/coding-discovery-tool.git"
 
+# The rules of nscurl_transport.py, with the org's switch as the last scan saved it.
+nscurl_usable() {
+    [ "$(uname -s)" = "Darwin" ] && [ "$(uname -r | cut -d. -f1)" -ge 25 ] && [ -x /usr/bin/nscurl ] || return 1
+    [ -z "$https_proxy$HTTPS_PROXY$all_proxy$ALL_PROXY$CURL_CA_BUNDLE$SSL_CERT_FILE$SSL_CERT_DIR" ] || return 1
+    local folder file state=~/.unbound proxies
+    # curl also looks in the account's own home, whatever HOME says.
+    for folder in "$CURL_HOME" "$XDG_CONFIG_HOME" "$HOME" "$(unset HOME; echo ~)"; do
+        for file in .curlrc curlrc .config/curlrc; do
+            [ ! -f "$folder/$file" ] || return 1
+        done
+    done
+    if [ ! -w "$state" ] || [ ! -x "$state" ]; then
+        state="/var/tmp/unbound-$(id -u)"
+        [ -O "$state" ] && [ ! -L "$state" ] || return 1
+    fi
+    [ -f "$state/discovery-cache.json" ] || return 1
+    [ "$(plutil -extract nscurl_enabled raw -expect bool -o - "$state/discovery-cache.json")" = "true" ] || return 1
+    proxies=$(run_for 2 /usr/sbin/scutil --proxy) || return 1
+    ! printf '%s' "$proxies" | grep -qE '(HTTPEnable|HTTPSEnable|SOCKSEnable|ProxyAutoConfigEnable|ProxyAutoDiscoveryEnable) : 1$'
+}
+
+# macOS has no timeout command. The alarm outlives the exec, and so would a caller's block on it.
+run_for() { /usr/bin/perl -MPOSIX -e 'sigprocmask(SIG_UNBLOCK, POSIX::SigSet->new(SIGALRM)); $SIG{ALRM} = "DEFAULT"; alarm shift; exec @ARGV or exit 127' "$@"; }
+
+# Post-quantum, unlike macOS's curl. The key goes in a configuration, as any local user can read arguments.
+branch_from_nscurl() {
+    local url="$1" key="$2" reply
+    local BASH_COMPAT=50 # newer bash would send the configuration through a pipe, which nscurl cannot read
+    case "$key" in *[!A-Za-z0-9._~+/=-]*) return 1 ;; esac
+    nscurl_usable || return 1
+    reply=$(run_for 3 /usr/bin/nscurl -i --ignore-location -H 'Accept-Encoding: identity' \
+        --effective-configuration-read /dev/fd/3 "$url" 3<<EOF
+<plist version="1.0"><dict>
+<key>\$version</key><integer>100000</integer><key>\$archiver</key><string>NSKeyedArchiver</string>
+<key>\$top</key><dict><key>root</key><dict><key>CF\$UID</key><integer>1</integer></dict></dict>
+<key>\$objects</key><array><string>\$null</string>
+<dict><key>\$class</key><dict><key>CF\$UID</key><integer>6</integer></dict>
+<key>HTTPAdditionalHeaders</key><dict><key>CF\$UID</key><integer>2</integer></dict>
+<key>TLSMinimumSupportedProtocol</key><integer>8</integer><key>HTTPMaximumConnectionsPerHost</key><integer>6</integer>
+<key>timeoutIntervalForRequest</key><real>60</real><key>allowsCellularAccess</key><true/>
+<key>allowsConstrainedNetworkAccess</key><true/><key>_allowsVirtualInterfaces</key><true/>
+<key>_allowsTLSSessionResumption</key><true/><key>_allowsTLSFallback</key><true/>
+<key>usesClassicLoadingMode</key><true/></dict>
+<dict><key>\$class</key><dict><key>CF\$UID</key><integer>5</integer></dict>
+<key>NS.keys</key><array><dict><key>CF\$UID</key><integer>3</integer></dict></array>
+<key>NS.objects</key><array><dict><key>CF\$UID</key><integer>4</integer></dict></array></dict>
+<string>Authorization</string><string>Bearer $key</string>
+<dict><key>\$classname</key><string>NSDictionary</string>
+<key>\$classes</key><array><string>NSDictionary</string><string>NSObject</string></array></dict>
+<dict><key>\$classname</key><string>NSURLSessionConfiguration</string>
+<key>\$classes</key><array><string>NSURLSessionConfiguration</string><string>NSObject</string></array></dict>
+</array></dict></plist>
+EOF
+    ) || return 1
+    # nscurl exits 0 whatever happened, and prints the 200 of a reply it lost part of: only whole JSON has a branch.
+    [[ "$reply" =~ ^HTTP/[0-9.]+\ 2[0-9][0-9] ]] || return 1
+    printf '%s\n' "$reply" | sed $'1,/^\r*$/d' | plutil -extract branch raw -expect string -o - -
+}
+
 # Ask the backend which branch to run: staging only when it replies "staging",
 # otherwise main. Reads the domain from --domain / --domain= or UNBOUND_DOMAIN.
 resolve_branch() {
@@ -41,9 +100,12 @@ resolve_branch() {
         ?*)        domain="https://$domain" ;;
     esac
     if [ -n "$domain" ] && [ -n "$key" ] && command -v curl >/dev/null 2>&1; then
-        local resp b
-        resp=$(printf 'Authorization: Bearer %s\n' "$key" | curl -fsS --connect-timeout 2 -m 5 -H @- -- "${domain%/}/api/v1/ai-tools/discovery-branch/" 2>/dev/null) || resp=""
-        b=$(printf '%s' "$resp" | sed -n 's/.*"branch"[[:space:]]*:[[:space:]]*"\([A-Za-z]*\)".*/\1/p')
+        local url="${domain%/}/api/v1/ai-tools/discovery-branch/" resp b
+        # This script can itself be on stdin, so nscurl gets none.
+        if ! { b=$(branch_from_nscurl "$url" "$key"); } </dev/null 2>/dev/null; then
+            resp=$(printf 'Authorization: Bearer %s\n' "$key" | curl -fsS --connect-timeout 2 -m 5 -H @- -- "$url" 2>/dev/null) || resp=""
+            b=$(printf '%s' "$resp" | sed -n 's/.*"branch"[[:space:]]*:[[:space:]]*"\([A-Za-z]*\)".*/\1/p')
+        fi
         [ "$b" = "staging" ] && { printf 'staging'; return; }
     fi
 

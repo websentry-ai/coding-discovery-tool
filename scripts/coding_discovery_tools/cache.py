@@ -209,7 +209,7 @@ def read_cache() -> dict:
         with CACHE_PATH.open("r", encoding="utf-8") as f:
             data = json.load(f)
         return data if isinstance(data, dict) else {}
-    except (OSError, json.JSONDecodeError) as e:
+    except (OSError, ValueError) as e:
         logger.warning(f"discovery-cache read failed, treating as empty: {e}")
         report_to_sentry(e, {"phase": "cache"}, level="warning")
         return {}
@@ -394,6 +394,18 @@ def mark_run_completed() -> None:
         run["status"] = "completed"
         run["updated_at"] = _now_iso()
         cache["run"] = run
+        atomic_write_cache(cache)
+
+
+def nscurl_enabled() -> bool:
+    """The org's nscurl switch as the backend last gave it to a scan on this machine; off before the first one."""
+    return read_cache().get("nscurl_enabled") is True
+
+
+def remember_nscurl_enabled(enabled: bool) -> None:
+    cache = read_cache()
+    if (cache.get("nscurl_enabled") is True) != enabled:
+        cache["nscurl_enabled"] = enabled
         atomic_write_cache(cache)
 
 

@@ -15,6 +15,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
+import scripts.coding_discovery_tools.cache as cache
 import scripts.coding_discovery_tools.nscurl_transport as nscurl
 import scripts.coding_discovery_tools.scan_single_mcp_server as single_scan
 import scripts.coding_discovery_tools.sweep_connectors as sweep
@@ -511,7 +512,7 @@ class TestSendingWithNscurl(_ServerCase):
                 nscurl._failed, nscurl._enabled, start = False, False, {}
                 self.server.replies = [(200, reply)]
                 self.assertEqual(send_scan_event(self.url, "key", "d", "r", "in_progress", response=start), (True, False))
-                self.assertEqual(self.nscurl_runs(), 0)  # the first message itself always goes with curl
+                self.assertEqual(self.nscurl_runs(), 0)  # nothing has said yes before this reply
                 nscurl.follow_switch(start)
                 self.assertEqual(self.report(), (True, False))
                 self.assertEqual(self.nscurl_runs(), expected)
@@ -556,6 +557,7 @@ class TestAScanFollowsTheSwitch(_DrivesMain, unittest.TestCase):
     def test_a_scan_uses_nscurl_only_after_a_reply_that_allows_it(self):
         for reply, used in ((b'{"nscurl_enabled": true}', True), (b'{"status": "heartbeat_updated"}', False)):
             with self.subTest(reply=reply):
+                cache.remember_nscurl_enabled(False)  # as on a machine's first scan
                 backend, asked = _Server(reply), []
 
                 def usable(url):
@@ -571,6 +573,37 @@ class TestAScanFollowsTheSwitch(_DrivesMain, unittest.TestCase):
                 self.assertEqual(events[:2], [None, "in_progress"])  # the queue goes out first, with curl
                 self.assertIn("completed", events)
                 self.assertEqual(asked[:1], [[None, "in_progress"]] if used else [])
+
+    def test_the_next_scan_starts_with_the_last_answer(self):
+        def scan(reply):
+            """Which of the messages sent before the backend's answer were offered to nscurl."""
+            backend, asked = _Server(reply), []
+
+            def usable(url):
+                asked.append(len(backend.bodies()))
+                nscurl._failed = False  # as after a send that worked, so each message is asked about
+                return False
+
+            with patch.object(nscurl, "_failed", False), patch.object(nscurl, "_enabled", False), \
+                    patch.object(nscurl, "usable", usable):
+                self.seed_queue([{"device_id": "QUEUED", "tools": []}])
+                self.run_main(backend=backend)
+            backend.close()
+            return [n for n in (0, 1) if n in asked]  # 0: the queued report, 1: the scan start
+
+        cache.remember_nscurl_enabled(False)
+        on, off = b'{"nscurl_enabled": true}', b'{"status": "heartbeat_updated"}'
+        self.assertEqual(scan(on), [])  # the first scan on this machine
+        self.assertEqual(scan(on), [0, 1])
+        self.assertEqual(scan(off), [0, 1])  # switched off: this scan learns it from its own start
+        self.assertEqual(scan(on), [])
+
+    def test_a_damaged_cache_file_does_not_stop_the_scan(self):
+        cache.CACHE_PATH.write_bytes(b'{"nscurl_enabled": "\xff"}')
+        backend = _Server(b'{"status": "heartbeat_updated"}')
+        self.run_main(backend=backend)
+        backend.close()
+        self.assertIn("completed", [body.get("scan_event") for body in backend.bodies()])
 
 
 @unittest.skipIf(platform.system() == "Windows", "os.uname does not exist there")

@@ -40,8 +40,8 @@ nscurl_usable() {
     ! printf '%s' "$proxies" | grep -qE '(HTTPEnable|HTTPSEnable|SOCKSEnable|ProxyAutoConfigEnable|ProxyAutoDiscoveryEnable) : 1$'
 }
 
-# macOS has no timeout command; the alarm outlives the exec.
-run_for() { /usr/bin/perl -e '$SIG{ALRM} = "DEFAULT"; alarm shift; exec @ARGV' "$@"; }
+# macOS has no timeout command. The alarm outlives the exec, and so would a caller's block on it.
+run_for() { /usr/bin/perl -MPOSIX -e 'sigprocmask(SIG_UNBLOCK, POSIX::SigSet->new(SIGALRM)); $SIG{ALRM} = "DEFAULT"; alarm shift; exec @ARGV or exit 127' "$@"; }
 
 # Post-quantum, unlike macOS's curl. The key goes in a configuration, as any local user can read arguments.
 branch_from_nscurl() {

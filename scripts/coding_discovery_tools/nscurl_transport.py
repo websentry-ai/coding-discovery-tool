@@ -37,8 +37,10 @@ _CURL_CUT_OFF, _CURL_NO_REPLY = 18, 52
 
 # Set by the first failure or ineligible check, so a Mac pays for either once per run.
 _failed = False
-# What nscurl's first failure was; None while there was none, or when it was never run.
+# Why curl took over, as said by whichever failure or check came first. None on a Mac too old for nscurl.
 failure_reason: Optional[str] = None
+# What the last check found that keeps a new enough Mac on curl.
+_unsuitable: Optional[str] = None
 # One entry per request being sent.
 _under_way = set()
 # The org's switch, the one its hooks follow. A scan starts with the last scan's answer, on before the first,
@@ -81,29 +83,32 @@ def _curl_configured() -> bool:
 
 
 def _system_proxy_configured() -> bool:
-    """Whether macOS settings name a proxy, which nscurl follows and curl does not; True when unknown."""
-    try:
-        result = subprocess.run(["/usr/sbin/scutil", "--proxy"], capture_output=True, timeout=2)
-    except Exception:
-        return True
-    return result.returncode != 0 or bool(re.search(
+    """Whether macOS settings name a proxy, which nscurl follows and curl does not. Raises when unknown."""
+    result = subprocess.run(["/usr/sbin/scutil", "--proxy"], capture_output=True, timeout=2, check=True)
+    return bool(re.search(
         rb"\b(HTTPEnable|HTTPSEnable|SOCKSEnable|ProxyAutoConfigEnable|ProxyAutoDiscoveryEnable) : 1\b",
         result.stdout))
 
 
 def usable(url: str) -> bool:
+    global _unsuitable
     try:
-        return (sys.platform == "darwin" and int(os.uname().release.split(".")[0]) >= 25
-                and url.startswith("https://") and os.access(NSCURL_PATH, os.X_OK)
-                and not _curl_configured() and not _system_proxy_configured())
-    except Exception:
-        return False
+        if not (sys.platform == "darwin" and int(os.uname().release.split(".")[0]) >= 25
+                and url.startswith("https://")):
+            return False
+        _unsuitable = ("nscurl is missing" if not os.access(NSCURL_PATH, os.X_OK)
+                       else "curl has its own settings" if _curl_configured()
+                       else "a system proxy is set" if _system_proxy_configured() else None)
+    except Exception as error:
+        _unsuitable = f"the check failed ({type(error).__name__})"
+    return _unsuitable is None
 
 
 def leave_the_rest_to_curl_if_busy() -> None:
     """For a run being stopped: what is still being sent may be hung, and its last message cannot wait to find out."""
     global _failed
-    _failed = _failed or bool(_under_way)
+    if _under_way:
+        _failed = True
 
 
 def send(method: str, url: str, headers: Dict[str, str], body: Optional[str], max_time: int, timeout: int,
@@ -120,7 +125,7 @@ def send(method: str, url: str, headers: Dict[str, str], body: Optional[str], ma
         return None
     started = time.monotonic()
     if not usable(url):
-        _failed = True
+        _failed, failure_reason = True, failure_reason or _unsuitable
         return None
     if deadline is not None:
         max_time, timeout = min(max_time, deadline - started), min(timeout, deadline - started)
@@ -135,11 +140,11 @@ def send(method: str, url: str, headers: Dict[str, str], body: Optional[str], ma
         reason = str(error)
     except Exception as error:
         reason = type(error).__name__
-    finally:
-        _under_way.discard(request)
     if reason:
         # Only a failure sets these: requests can overlap, and one that worked must not undo it.
         _failed, failure_reason = True, failure_reason or reason
+    # After the failure is marked, so a run being stopped sees one or the other.
+    _under_way.discard(request)
     if timed_out:
         # A new one, raised out here: the original carries the command, and so the API key, into logs.
         raise subprocess.TimeoutExpired([NSCURL_PATH], timeout)

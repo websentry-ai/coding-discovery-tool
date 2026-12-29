@@ -4545,7 +4545,8 @@ def main():
             try:
                 report_to_sentry(
                     RuntimeError(message),
-                    {**sentry_ctx, "phase": "abort", "abort_reason": error_type},
+                    {**sentry_ctx, "phase": "abort", "abort_reason": error_type,
+                     "why_curl": nscurl_transport.failure_reason},
                     level="warning",
                 )
             except Exception:
@@ -5503,7 +5504,7 @@ def main():
 
         if nscurl_transport.failure_reason:
             report_to_sentry(
-                RuntimeError(f"nscurl failed, so curl sent the rest: {nscurl_transport.failure_reason}"),
+                RuntimeError(f"The scan used curl instead of nscurl: {nscurl_transport.failure_reason}"),
                 {**sentry_ctx, "phase": "nscurl"}, level="warning",
                 max_seconds=None if run_deadline is None else run_deadline - time.monotonic(),
             )
@@ -5519,7 +5520,7 @@ def main():
         else:
             logger.warning("Skipping scan failed event - device_id or run_id not initialized")
 
-        report_to_sentry(e, {**sentry_ctx, "phase": "main"})
+        report_to_sentry(e, {**sentry_ctx, "phase": "main", "why_curl": nscurl_transport.failure_reason})
         logger.error(f"Error: {e}", exc_info=True)
         sys.exit(1)
     finally:

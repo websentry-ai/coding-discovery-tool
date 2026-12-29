@@ -527,6 +527,28 @@ class TestSendingWithNscurl(_ServerCase):
             upload.join()
         self.assertEqual((send.call_count, len(self.server.seen)), (1, 1))
 
+    def test_a_failure_while_a_run_is_being_stopped_is_not_lost(self):
+        class FailsWhenAsked(set):
+            def __len__(self):  # another thread's request fails right here
+                nscurl._failed = True
+                return 0
+
+        with patch.object(nscurl, "_under_way", FailsWhenAsked()):
+            nscurl.leave_the_rest_to_curl_if_busy()
+        self.assertTrue(nscurl._failed)
+
+    def test_a_failed_request_is_marked_before_it_stops_being_under_way(self):
+        marked = []
+
+        class Watched(set):
+            def discard(self, request):
+                marked.append(nscurl._failed)
+                super().discard(request)
+
+        with patch.object(nscurl, "_under_way", Watched()), patch.dict(os.environ, {"STAND_IN_MODE": "-1004"}):
+            self.report()
+            self.assertEqual((marked, len(nscurl._under_way)), ([True], 0))
+
     def test_the_reason_of_the_first_failure_is_kept(self):
         hung = nscurl.subprocess.TimeoutExpired("nscurl", 1)
         for trouble, reason in (("-1004", "not sent (-1004)"), ("lost", "nscurl: no reply (-1005)"),
@@ -721,7 +743,7 @@ class TestAScanFollowsTheSwitch(_DrivesMain, unittest.TestCase):
     def test_a_scan_reports_once_why_nscurl_failed(self):
         refused = nscurl._NotAccepted("HTTP 502")
         worked = nscurl.subprocess.CompletedProcess([], 0, '{"nscurl_enabled": true}\n1 200', "")
-        for answer, reasons in ((refused, ["nscurl failed, so curl sent the rest: HTTP 502"]), (worked, [])):
+        for answer, reasons in ((refused, ["The scan used curl instead of nscurl: HTTP 502"]), (worked, [])):
             backend, report = _Server(b'{"nscurl_enabled": true}'), Mock()
             with self.subTest(answer=answer), patch.object(nscurl, "failure_reason", None), \
                     patch.object(nscurl, "_failed", False), patch.object(nscurl, "usable", return_value=True), \
@@ -730,6 +752,24 @@ class TestAScanFollowsTheSwitch(_DrivesMain, unittest.TestCase):
             backend.close()
             told = [str(call.args[0]) for call in report.call_args_list if "nscurl" in str(call.args[0])]
             self.assertEqual(told, reasons)
+
+    def test_a_crashed_or_stopped_scan_also_says_why_it_used_curl(self):
+        def fail(*args):
+            raise RuntimeError("made up")
+
+        def stop(*args):
+            adm.signal.raise_signal(adm.signal.SIGTERM)
+
+        for how, phase in ((fail, "main"), (stop, "abort")):
+            backend, report = _Server(b'{"nscurl_enabled": true}'), Mock()
+            with self.subTest(phase=phase), patch.object(nscurl, "failure_reason", None), \
+                    patch.object(nscurl, "_failed", False), patch.object(nscurl, "usable", return_value=True), \
+                    patch.object(nscurl, "_send", side_effect=nscurl._NotAccepted("HTTP 502")):
+                self.run_main(backend=backend, patches=(patch.object(adm, "report_to_sentry", report),
+                                                        patch.object(adm, "_drop_superseded", how)))
+                contexts = {call.args[1]["phase"]: call.args[1].get("why_curl") for call in report.call_args_list}
+                self.assertEqual(contexts.get(phase), "HTTP 502")
+            backend.close()
 
     def test_a_scan_that_fails_during_a_send_reports_it_with_curl(self):
         backend = _Server(b'{"nscurl_enabled": true}')
@@ -832,8 +872,28 @@ class TestWhichMacsUseIt(unittest.TestCase):
             done = nscurl.subprocess.CompletedProcess([], 0, output, b"")
             with self.subTest(output=output), patch.object(nscurl.subprocess, "run", return_value=done):
                 self.assertEqual(REAL_PROXY_CHECK(), expected)
-        with patch.object(nscurl.subprocess, "run", side_effect=FileNotFoundError):
-            self.assertTrue(REAL_PROXY_CHECK())
+
+    def test_a_mac_kept_on_curl_says_which_check_did_it(self):
+        def reason(**kwargs):
+            with patch.object(nscurl, "_failed", False), patch.object(nscurl, "failure_reason", None), \
+                    patch.object(nscurl, "_unsuitable", None), patch.object(nscurl, "_enabled", True), \
+                    patch.object(nscurl.os, "uname", return_value=os.uname_result(
+                        ("Darwin", "", kwargs.get("release", "25.0.0"), "", ""))), \
+                    patch.object(nscurl, "_send", side_effect=AssertionError("sent")):
+                self.assertIsNone(nscurl.send("POST", "https://backend.example", {}, "", 1, 1))
+                self.assertTrue(nscurl._failed)
+                return nscurl.failure_reason
+
+        self.assertIsNone(reason(release="24.6.0"))
+        with patch.object(nscurl, "_system_proxy_configured", return_value=True):
+            self.assertEqual(reason(), "a system proxy is set")
+        with patch.object(nscurl, "_system_proxy_configured", REAL_PROXY_CHECK), \
+                patch.object(nscurl.subprocess, "run", side_effect=nscurl.subprocess.TimeoutExpired("scutil", 2)):
+            self.assertEqual(reason(), "the check failed (TimeoutExpired)")
+        with patch.dict(os.environ, {nscurl.CURL_ENV_NAMES[0]: "http://user:s3cret@proxy.example"}):
+            self.assertEqual(reason(), "curl has its own settings")
+        with patch.object(nscurl, "NSCURL_PATH", "/does/not/exist"):
+            self.assertEqual(reason(), "nscurl is missing")
 
 
 REAL_PROXY_CHECK = nscurl._system_proxy_configured

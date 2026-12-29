@@ -4435,6 +4435,7 @@ def main():
         _stop_scan_heartbeat(_scan_heartbeat[0], wait=False)
         if not (device_id and run_id):
             return
+        nscurl_transport.leave_the_rest_to_curl_if_busy()
         try:
             send_scan_event(
                 args.domain, args.api_key, device_id, run_id, "failed",
@@ -4544,7 +4545,8 @@ def main():
             try:
                 report_to_sentry(
                     RuntimeError(message),
-                    {**sentry_ctx, "phase": "abort", "abort_reason": error_type},
+                    {**sentry_ctx, "phase": "abort", "abort_reason": error_type,
+                     "why_curl": nscurl_transport.failure_reason},
                     level="warning",
                 )
             except Exception:
@@ -5500,6 +5502,13 @@ def main():
             except Exception as fix_err:
                 logger.warning(f"Memory file fixes failed: {fix_err}")
 
+        if nscurl_transport.is_enabled() and nscurl_transport.failure_reason:
+            report_to_sentry(
+                RuntimeError(f"The scan used curl instead of nscurl: {nscurl_transport.failure_reason}"),
+                {**sentry_ctx, "phase": "nscurl"}, level="warning",
+                max_seconds=None if run_deadline is None else run_deadline - time.monotonic(),
+            )
+
     except Exception as e:
         # Report the crash as a failed run (idempotent — the watchdog/signal
         # paths may have already reported, in which case this is a no-op).
@@ -5511,7 +5520,7 @@ def main():
         else:
             logger.warning("Skipping scan failed event - device_id or run_id not initialized")
 
-        report_to_sentry(e, {**sentry_ctx, "phase": "main"})
+        report_to_sentry(e, {**sentry_ctx, "phase": "main", "why_curl": nscurl_transport.failure_reason})
         logger.error(f"Error: {e}", exc_info=True)
         sys.exit(1)
     finally:

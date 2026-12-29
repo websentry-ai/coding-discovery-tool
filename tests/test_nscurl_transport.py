@@ -158,6 +158,45 @@ class TestSendingWithNscurl(_ServerCase):
         self.assertEqual(json.loads(body)["device_id"], "d")
         self.assertEqual(json.loads(response["body"]), {"ok": True})
 
+    def error_report(self):
+        """Sends one to Sentry and one to GlitchTip, and returns how often each path was asked and by whom."""
+        self.server.paths.clear()
+        self.log.unlink(missing_ok=True)
+        dsn = self.url.replace("//", "//public@")
+        with patch.object(utils_mod, "_SENTRY_DSN", dsn + "/1"), patch.object(utils_mod, "_GLITCHTIP_DSN", dsn + "/2"), \
+                patch.object(utils_mod, "_is_ci_or_local_event", return_value=False), \
+                patch.object(nscurl, "_failed_error_hosts", self.failed_hosts):
+            utils_mod.reset_sentry_run_state()
+            utils_mod.report_to_sentry(RuntimeError("made up"), {"phase": "test"})
+        return self.nscurl_runs(), [path.split("/")[2] for path in self.server.paths]
+
+    def test_error_reports_go_out_once_with_nscurl(self):
+        for status in (200, 429):  # busy, which curl would not be spared either
+            with self.subTest(status=status):
+                self.server.usual, self.failed_hosts = (status, b'{"id": "1"}'), set()
+                self.assertEqual(self.error_report(), (2, ["1", "2"]))
+
+    def test_error_reports_nscurl_cannot_send_go_out_with_curl(self):
+        for mode, paths in (("-1004", ["1", "2"]), ("lost", ["1", "1", "2"])):
+            with self.subTest(mode=mode), patch.dict(os.environ, {"STAND_IN_MODE": mode}):
+                self.failed_hosts = set()
+                self.assertEqual(self.error_report(), (1, paths))
+                self.assertEqual(self.error_report(), (0, ["1", "2"]))
+                self.assertFalse(nscurl._failed)  # the backend's reports still go out with nscurl
+
+    def test_error_reports_follow_the_switch_and_what_the_backend_showed(self):
+        for name, value in (("_enabled", False), ("_failed", True)):
+            with self.subTest(name=name), patch.object(nscurl, name, value):
+                self.failed_hosts = set()
+                self.assertEqual(self.error_report(), (0, ["1", "2"]))
+
+    def test_curl_keeps_a_second_when_nscurl_hangs_on_an_error_report(self):
+        self.failed_hosts = set()
+        started = time.monotonic()
+        with patch.dict(os.environ, {"STAND_IN_MODE": "stalled"}):
+            self.assertEqual(self.error_report(), (1, ["1", "2"]))
+        self.assertLess(time.monotonic() - started, 4)
+
     def test_a_request_that_never_left_goes_to_curl_in_the_same_attempt(self):
         for mode in ("-1003", "-1004", "-1200", "-1202"):
             with self.subTest(mode=mode), patch.dict(os.environ, {"STAND_IN_MODE": mode}):

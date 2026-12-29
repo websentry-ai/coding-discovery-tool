@@ -3825,8 +3825,16 @@ def _is_ci_or_local_event(ctx: Dict) -> bool:
 
 
 def _post_sentry_event(dsn: Dict[str, str], payload_path: str, timeout: int) -> bool:
-    """POST an event file to a Sentry-compatible store endpoint. True when curl exits 0."""
+    """POST an event file to a Sentry-compatible store endpoint, with nscurl first. True when it answered."""
     sentry_auth = f"Sentry sentry_version=7, sentry_key={dsn['key']}, sentry_client=ai-tools-discovery/1.0.0"
+    headers = {"Content-Type": "application/json", "X-Sentry-Auth": sentry_auth}
+    started = time.monotonic()
+    # A second stays for curl.
+    if nscurl_transport.send_error_report(dsn["store_url"], headers, payload_path, timeout - 1):
+        return True
+    timeout = nscurl_transport.time_left(timeout, started)
+    if not timeout:
+        return False
     result = subprocess.run(
         [
             "curl", "-s", "-o", "/dev/null",

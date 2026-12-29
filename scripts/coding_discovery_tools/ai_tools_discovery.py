@@ -4435,6 +4435,7 @@ def main():
         _stop_scan_heartbeat(_scan_heartbeat[0], wait=False)
         if not (device_id and run_id):
             return
+        nscurl_transport.leave_the_rest_to_curl_if_busy()
         try:
             send_scan_event(
                 args.domain, args.api_key, device_id, run_id, "failed",
@@ -5499,6 +5500,13 @@ def main():
                 )
             except Exception as fix_err:
                 logger.warning(f"Memory file fixes failed: {fix_err}")
+
+        if nscurl_transport.failure_reason:
+            report_to_sentry(
+                RuntimeError(f"nscurl failed, so curl sent the rest: {nscurl_transport.failure_reason}"),
+                {**sentry_ctx, "phase": "nscurl"}, level="warning",
+                max_seconds=None if run_deadline is None else run_deadline - time.monotonic(),
+            )
 
     except Exception as e:
         # Report the crash as a failed run (idempotent — the watchdog/signal

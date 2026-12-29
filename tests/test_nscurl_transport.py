@@ -13,7 +13,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import scripts.coding_discovery_tools.cache as cache
 import scripts.coding_discovery_tools.nscurl_transport as nscurl
@@ -139,7 +139,7 @@ class TestSendingWithNscurl(_ServerCase):
         stand_in.chmod(0o755)
         for patcher in (patch.object(nscurl, "NSCURL_PATH", str(stand_in)),
                         patch.object(nscurl, "usable", return_value=True), patch.object(nscurl, "_failed", False),
-                        patch.object(nscurl, "_enabled", True),
+                        patch.object(nscurl, "failure_reason", None), patch.object(nscurl, "_enabled", True),
                         patch.dict(os.environ, {"STAND_IN_LOG": str(self.log), "STAND_IN_MODE": ""})):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -487,6 +487,60 @@ class TestSendingWithNscurl(_ServerCase):
                 self.assertEqual(self.report(), (True, False))
         self.assertEqual((self.nscurl_runs(), len(self.server.seen)), (1, 3))
 
+    def test_a_message_sent_during_an_upload_also_goes_out_with_nscurl(self):
+        self.server.delay = 0.5  # the server answers one request at a time, so these overlap
+        with ThreadPoolExecutor(4) as pool:
+            sent = list(pool.map(lambda _: self.report(), range(4)))
+        self.assertEqual((sent, self.nscurl_runs(), len(self.server.seen)), ([(True, False)] * 4, 4, 4))
+        self.assertIsNone(nscurl.failure_reason)
+
+    def test_a_request_that_worked_does_not_undo_a_failure_during_it(self):
+        def send(method, url, *args):
+            if url == "worked":
+                failing.start()
+                failing.join()
+                return nscurl.subprocess.CompletedProcess([], 0, "{}\n200", "")
+            raise nscurl._NotAccepted("HTTP 502")
+
+        with patch.object(nscurl, "_send", side_effect=send):
+            failing = threading.Thread(target=nscurl.send, args=("POST", "failed", {}, "", 1, 1))
+            self.assertEqual(nscurl.send("POST", "worked", {}, "", 1, 1).returncode, 0)
+        self.assertEqual((nscurl._failed, nscurl.failure_reason), (True, "HTTP 502"))
+
+    def test_the_last_message_of_a_stopped_run_does_not_wait_on_a_hung_nscurl(self):
+        started, release = threading.Event(), threading.Event()
+
+        def hang(*args):
+            started.set()
+            release.wait(10)
+            return nscurl.subprocess.CompletedProcess([], 0, "{}\n200", "")
+
+        nscurl.leave_the_rest_to_curl_if_busy()
+        self.assertFalse(nscurl._failed)  # nothing is being sent
+        with patch.object(nscurl, "_send", side_effect=hang) as send:
+            upload = threading.Thread(target=nscurl.send, args=("PUT", self.url, {}, "", 1, 1))
+            upload.start()
+            started.wait(5)
+            nscurl.leave_the_rest_to_curl_if_busy()
+            self.assertEqual(self.report(), (True, False))
+            release.set()
+            upload.join()
+        self.assertEqual((send.call_count, len(self.server.seen)), (1, 1))
+
+    def test_the_reason_of_the_first_failure_is_kept(self):
+        hung = nscurl.subprocess.TimeoutExpired("nscurl", 1)
+        for trouble, reason in (("-1004", "not sent (-1004)"), ("lost", "nscurl: no reply (-1005)"),
+                                ("headers only", "nscurl: incomplete reply"), (502, "HTTP 502"),
+                                (hung, "no answer in time"), (PermissionError("/a/path"), "PermissionError")):
+            nscurl._failed, nscurl.failure_reason = False, None
+            self.server.replies = [(trouble, b"no")] if isinstance(trouble, int) else []
+            stub = patch.object(nscurl, "_send", side_effect=trouble) if isinstance(trouble, Exception) else \
+                patch.dict(os.environ, {"STAND_IN_MODE": str(trouble) if isinstance(trouble, str) else ""})
+            with self.subTest(reason=reason), stub:
+                self.report()
+                self.report()
+                self.assertEqual(nscurl.failure_reason, reason)
+
     def test_a_hung_or_broken_nscurl_still_delivers(self):
         for error in (nscurl.subprocess.TimeoutExpired("nscurl", 1), RuntimeError("unexpected")):
             with self.subTest(error=error), patch.object(nscurl, "_send", side_effect=error):
@@ -664,6 +718,33 @@ class TestAScanFollowsTheSwitch(_DrivesMain, unittest.TestCase):
                 self.assertIn("completed", events)
                 self.assertEqual(asked[:1], [[None, "in_progress"]] if used else [])
 
+    def test_a_scan_reports_once_why_nscurl_failed(self):
+        refused = nscurl._NotAccepted("HTTP 502")
+        worked = nscurl.subprocess.CompletedProcess([], 0, '{"nscurl_enabled": true}\n1 200', "")
+        for answer, reasons in ((refused, ["nscurl failed, so curl sent the rest: HTTP 502"]), (worked, [])):
+            backend, report = _Server(b'{"nscurl_enabled": true}'), Mock()
+            with self.subTest(answer=answer), patch.object(nscurl, "failure_reason", None), \
+                    patch.object(nscurl, "_failed", False), patch.object(nscurl, "usable", return_value=True), \
+                    patch.object(nscurl, "_send", side_effect=[answer] * 9):
+                self.run_main(backend=backend, patches=(patch.object(adm, "report_to_sentry", report),))
+            backend.close()
+            told = [str(call.args[0]) for call in report.call_args_list if "nscurl" in str(call.args[0])]
+            self.assertEqual(told, reasons)
+
+    def test_a_scan_that_fails_during_a_send_reports_it_with_curl(self):
+        backend = _Server(b'{"nscurl_enabled": true}')
+        self.addCleanup(backend.close)
+        worked = nscurl.subprocess.CompletedProcess([], 0, '{"nscurl_enabled": true}\n1 200', "")
+
+        def fail(*args):
+            nscurl._under_way.add("upload")
+            raise RuntimeError("made up")
+
+        with patch.object(nscurl, "_under_way", set()), patch.object(nscurl, "_failed", False), \
+                patch.object(nscurl, "usable", return_value=True), patch.object(nscurl, "_send", return_value=worked):
+            self.run_main(backend=backend, patches=(patch.object(adm, "_drop_superseded", fail),))
+        self.assertEqual([body.get("scan_event") for body in backend.bodies()], ["failed"])
+
     def test_a_scan_lets_the_connector_sweep_use_it(self):
         backend = _Server(b'{"nscurl_enabled": true}')
         self.addCleanup(backend.close)
@@ -672,17 +753,22 @@ class TestAScanFollowsTheSwitch(_DrivesMain, unittest.TestCase):
         self.assertIs(run_sweep.call_args.kwargs["send_hiding_key"], nscurl.send_hiding_key)
 
     def test_the_next_scan_starts_with_the_last_answer(self):
+        real_send = nscurl.send
+
         def scan(reply):
             """Which of the messages sent before the backend's answer were offered to nscurl."""
             backend, asked = _Server(reply), []
 
             def usable(url):
                 asked.append(len(backend.bodies()))
-                nscurl._failed = False  # as after a send that worked, so each message is asked about
                 return False
 
+            def send(*args, **kwargs):
+                nscurl._failed = False  # as after a send that worked, so each message is asked about
+                return real_send(*args, **kwargs)
+
             with patch.object(nscurl, "_failed", False), patch.object(nscurl, "_enabled", False), \
-                    patch.object(nscurl, "usable", usable):
+                    patch.object(nscurl, "usable", usable), patch.object(nscurl, "send", send):
                 self.seed_queue([{"device_id": "QUEUED", "tools": []}])
                 self.run_main(backend=backend)
             backend.close()

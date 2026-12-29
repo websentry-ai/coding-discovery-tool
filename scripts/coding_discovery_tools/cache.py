@@ -398,13 +398,13 @@ def mark_run_completed() -> None:
 
 
 def nscurl_enabled() -> bool:
-    """The org's nscurl switch as the backend last gave it to a scan on this machine; off before the first one."""
-    return read_cache().get("nscurl_enabled") is True
+    """The org's nscurl switch as the backend last gave it to a scan on this machine; on before the first one."""
+    return read_cache().get("nscurl_enabled") is not False
 
 
 def remember_nscurl_enabled(enabled: bool) -> None:
     cache = read_cache()
-    if (cache.get("nscurl_enabled") is True) != enabled:
+    if cache.get("nscurl_enabled") is not enabled:
         cache["nscurl_enabled"] = enabled
         atomic_write_cache(cache)
 

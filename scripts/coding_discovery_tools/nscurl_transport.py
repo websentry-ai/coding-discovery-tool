@@ -36,7 +36,7 @@ _CURL_CUT_OFF, _CURL_NO_REPLY = 18, 52
 
 # Set by the first failure or ineligible check, so a Mac pays for either once per run.
 _failed = False
-# The org's switch, the one its hooks follow. A scan starts with the last scan's answer, off before the first,
+# The org's switch, the one its hooks follow. A scan starts with the last scan's answer, on before the first,
 # and follows the backend's reply to its own start from then on.
 _enabled = False
 

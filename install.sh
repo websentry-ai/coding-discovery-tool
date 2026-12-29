@@ -19,7 +19,7 @@ set -e  # Exit on any error
 
 REPO_URL="https://github.com/websentry-ai/coding-discovery-tool.git"
 
-# The rules of nscurl_transport.py, with the org's switch as the last scan saved it.
+# The rules of nscurl_transport.py, with the org's switch as the last scan saved it, on before the first.
 nscurl_usable() {
     [ "$(uname -s)" = "Darwin" ] && [ "$(uname -r | cut -d. -f1)" -ge 25 ] && [ -x /usr/bin/nscurl ] || return 1
     [ -z "$https_proxy$HTTPS_PROXY$all_proxy$ALL_PROXY$CURL_CA_BUNDLE$SSL_CERT_FILE$SSL_CERT_DIR" ] || return 1
@@ -32,10 +32,11 @@ nscurl_usable() {
     done
     if [ ! -w "$state" ] || [ ! -x "$state" ]; then
         state="/var/tmp/unbound-$(id -u)"
-        [ -O "$state" ] && [ ! -L "$state" ] || return 1
+        [ -O "$state" ] && [ ! -L "$state" ] || state=""
     fi
-    [ -f "$state/discovery-cache.json" ] || return 1
-    [ "$(plutil -extract nscurl_enabled raw -expect bool -o - "$state/discovery-cache.json")" = "true" ] || return 1
+    if [ -n "$state" ] && [ -f "$state/discovery-cache.json" ]; then
+        [ "$(plutil -extract nscurl_enabled raw -expect bool -o - "$state/discovery-cache.json")" != "false" ] || return 1
+    fi
     proxies=$(run_for 2 /usr/sbin/scutil --proxy) || return 1
     ! printf '%s' "$proxies" | grep -qE '(HTTPEnable|HTTPSEnable|SOCKSEnable|ProxyAutoConfigEnable|ProxyAutoDiscoveryEnable) : 1$'
 }

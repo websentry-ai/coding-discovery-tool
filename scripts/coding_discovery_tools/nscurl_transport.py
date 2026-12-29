@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 from typing import Dict, Optional
+from urllib.parse import urlsplit
 
 NSCURL_PATH = "/usr/bin/nscurl"
 # Settings curl follows and nscurl does not.
@@ -39,6 +40,8 @@ _failed = False
 # The org's switch, the one its hooks follow. A scan starts with the last scan's answer, on before the first,
 # and follows the backend's reply to its own start from then on.
 _enabled = False
+# Sentry's hosts it failed for: they are not the backend's, so neither failure stops it for the other.
+_failed_error_hosts = set()
 
 
 def start_with(enabled: bool) -> None:
@@ -131,6 +134,22 @@ def send_hiding_key(method: str, url: str, headers: Dict[str, str], body: Option
     return result if result is not None and result.returncode == 0 else None
 
 
+def send_error_report(url: str, headers: Dict[str, str], body_path: str, max_time: int) -> bool:
+    """Whether Sentry answered. If not, curl may send it again: the event's id shows it is the same one."""
+    host, started = urlsplit(url).netloc, time.monotonic()
+    if not _enabled or host in _failed_error_hosts or max_time < 1:
+        return False
+    try:
+        result = usable(url) and _send("POST", url, headers, None, max_time, max_time, started, False, body_path,
+                                       busy_is_an_answer=True)
+    except Exception:
+        result = None
+    if result and result.returncode == 0:
+        return True
+    _failed_error_hosts.add(host)
+    return False
+
+
 def time_left(seconds: float, started: float) -> int:
     """Whole seconds left of a request's `seconds`, begun at `started`; at 0 nothing more may be sent.
     A tenth of a second is forgiven, so a check that took no time leaves curl its usual limit."""
@@ -168,7 +187,7 @@ def _key_config(authorization: str) -> bytes:
 
 def _send(method: str, url: str, headers: Dict[str, str], body: Optional[str], max_time: float, timeout: float,
           started: float, connects: bool, body_path: Optional[str] = None,
-          key_in_file: bool = False) -> Optional[subprocess.CompletedProcess]:
+          key_in_file: bool = False, busy_is_an_answer: bool = False) -> Optional[subprocess.CompletedProcess]:
     own_paths = []
 
     def private_file(data: bytes) -> str:
@@ -224,6 +243,8 @@ def _send(method: str, url: str, headers: Dict[str, str], body: Optional[str], m
                        f"nscurl: no reply ({code.group(1) if code else 'no error given'})")
 
     code = status.group(1).decode()
+    if busy_is_an_answer and code == "429":
+        return outcome(0, code)
     if code[0] != "2":
         # Not accepted, even if the reply is cut off. Something may be refusing nscurl alone, so curl asks again.
         return None

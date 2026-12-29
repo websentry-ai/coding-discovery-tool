@@ -40,7 +40,7 @@ _failed = False
 # The org's switch, the one its hooks follow. A scan starts with the last scan's answer, off before the first,
 # and follows the backend's reply to its own start from then on.
 _enabled = False
-# Sentry's hosts it failed for: they are not the backend's, so such a failure must not stop it for the backend.
+# Sentry's hosts it failed for: they are not the backend's, so neither failure stops it for the other.
 _failed_error_hosts = set()
 
 
@@ -137,7 +137,7 @@ def send_hiding_key(method: str, url: str, headers: Dict[str, str], body: Option
 def send_error_report(url: str, headers: Dict[str, str], body_path: str, max_time: int) -> bool:
     """Whether Sentry answered. If not, curl may send it again: the event's id shows it is the same one."""
     host, started = urlsplit(url).netloc, time.monotonic()
-    if _failed or not _enabled or host in _failed_error_hosts or max_time < 1:
+    if not _enabled or host in _failed_error_hosts or max_time < 1:
         return False
     try:
         result = usable(url) and _send("POST", url, headers, None, max_time, max_time, started, False, body_path,

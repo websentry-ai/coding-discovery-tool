@@ -193,11 +193,12 @@ class TestSendingWithNscurl(_ServerCase):
                 self.assertEqual(self.error_report(), (0, ["1", "2"]))
                 self.assertFalse(nscurl._failed)  # the backend's reports still go out with nscurl
 
-    def test_error_reports_follow_the_switch_and_what_the_backend_showed(self):
-        for name, value in (("_enabled", False), ("_failed", True)):
+    def test_error_reports_follow_the_switch_but_not_a_backend_failure(self):
+        for name, value, runs in (("_enabled", False, 0), ("_failed", True, 2)):
             with self.subTest(name=name), patch.object(nscurl, name, value):
                 self.failed_hosts = set()
-                self.assertEqual(self.error_report(), (0, ["1", "2"]))
+                self.assertEqual(self.error_report(), (runs, ["1", "2"]))
+                self.assertIs(getattr(nscurl, name), value)
 
     def test_curl_keeps_a_second_when_nscurl_hangs_on_an_error_report(self):
         self.failed_hosts = set()

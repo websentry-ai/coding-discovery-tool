@@ -37,11 +37,21 @@ _CURL_CUT_OFF, _CURL_NO_REPLY = 18, 52
 
 # Set by the first failure or ineligible check, so a Mac pays for either once per run.
 _failed = False
+# Why curl took over, as said by whichever failure or check came first. None on a Mac too old for nscurl.
+failure_reason: Optional[str] = None
+# What the last check found that keeps a new enough Mac on curl.
+_unsuitable: Optional[str] = None
+# One entry per request being sent.
+_under_way = set()
 # The org's switch, the one its hooks follow. A scan starts with the last scan's answer, on before the first,
 # and follows the backend's reply to its own start from then on.
 _enabled = False
 # Sentry's hosts it failed for: they are not the backend's, so neither failure stops it for the other.
 _failed_error_hosts = set()
+
+
+class _NotAccepted(Exception):
+    """Nothing was sent, or it was refused, so curl may send it; the text says why."""
 
 
 def start_with(enabled: bool) -> None:
@@ -73,23 +83,32 @@ def _curl_configured() -> bool:
 
 
 def _system_proxy_configured() -> bool:
-    """Whether macOS settings name a proxy, which nscurl follows and curl does not; True when unknown."""
-    try:
-        result = subprocess.run(["/usr/sbin/scutil", "--proxy"], capture_output=True, timeout=2)
-    except Exception:
-        return True
-    return result.returncode != 0 or bool(re.search(
+    """Whether macOS settings name a proxy, which nscurl follows and curl does not. Raises when unknown."""
+    result = subprocess.run(["/usr/sbin/scutil", "--proxy"], capture_output=True, timeout=2, check=True)
+    return bool(re.search(
         rb"\b(HTTPEnable|HTTPSEnable|SOCKSEnable|ProxyAutoConfigEnable|ProxyAutoDiscoveryEnable) : 1\b",
         result.stdout))
 
 
 def usable(url: str) -> bool:
+    global _unsuitable
     try:
-        return (sys.platform == "darwin" and int(os.uname().release.split(".")[0]) >= 25
-                and url.startswith("https://") and os.access(NSCURL_PATH, os.X_OK)
-                and not _curl_configured() and not _system_proxy_configured())
-    except Exception:
-        return False
+        if not (sys.platform == "darwin" and int(os.uname().release.split(".")[0]) >= 25
+                and url.startswith("https://")):
+            return False
+        _unsuitable = ("nscurl is missing" if not os.access(NSCURL_PATH, os.X_OK)
+                       else "curl has its own settings" if _curl_configured()
+                       else "a system proxy is set" if _system_proxy_configured() else None)
+    except Exception as error:
+        _unsuitable = f"the check failed ({type(error).__name__})"
+    return _unsuitable is None
+
+
+def leave_the_rest_to_curl_if_busy() -> None:
+    """For a run being stopped: what is still being sent may be hung, and its last message cannot wait to find out."""
+    global _failed
+    if _under_way:
+        _failed = True
 
 
 def send(method: str, url: str, headers: Dict[str, str], body: Optional[str], max_time: int, timeout: int,
@@ -101,26 +120,34 @@ def send(method: str, url: str, headers: Dict[str, str], body: Optional[str], ma
 
     A request that may have been delivered is never None: it comes back with curl's own exit code,
     so the caller's rules for an uncertain send apply. Raises TimeoutExpired as subprocess.run does."""
-    global _failed
+    global _failed, failure_reason
     if _failed or not _enabled:
         return None
-    _failed = True
     started = time.monotonic()
     if not usable(url):
+        _failed, failure_reason = True, failure_reason or _unsuitable
         return None
     if deadline is not None:
         max_time, timeout = min(max_time, deadline - started), min(timeout, deadline - started)
-    timed_out = False
+    result, timed_out, request = None, False, object()
+    _under_way.add(request)
     try:
         result = _send(method, url, headers, body, max_time, timeout, started, connects, body_path, key_in_file)
+        reason = result.stderr if result.returncode else None
     except subprocess.TimeoutExpired:
-        timed_out = True
-    except Exception:
-        return None
+        timed_out, reason = True, "no answer in time"
+    except _NotAccepted as error:
+        reason = str(error)
+    except Exception as error:
+        reason = type(error).__name__
+    if reason:
+        # Only a failure sets these: requests can overlap, and one that worked must not undo it.
+        _failed, failure_reason = True, failure_reason or reason
+    # After the failure is marked, so a run being stopped sees one or the other.
+    _under_way.discard(request)
     if timed_out:
         # A new one, raised out here: the original carries the command, and so the API key, into logs.
         raise subprocess.TimeoutExpired([NSCURL_PATH], timeout)
-    _failed = result is None or result.returncode != 0
     return result
 
 
@@ -187,7 +214,7 @@ def _key_config(authorization: str) -> bytes:
 
 def _send(method: str, url: str, headers: Dict[str, str], body: Optional[str], max_time: float, timeout: float,
           started: float, connects: bool, body_path: Optional[str] = None,
-          key_in_file: bool = False, busy_is_an_answer: bool = False) -> Optional[subprocess.CompletedProcess]:
+          key_in_file: bool = False, busy_is_an_answer: bool = False) -> subprocess.CompletedProcess:
     own_paths = []
 
     def private_file(data: bytes) -> str:
@@ -209,7 +236,7 @@ def _send(method: str, url: str, headers: Dict[str, str], body: Optional[str], m
         # The proxy check and writing the body can take seconds, which count against the caller's limits.
         left = time_left(max_time, started)
         if not left:
-            return None
+            raise _NotAccepted("no time left")
         args = [NSCURL_PATH, "-i", "--ignore-location", "--fast-connect-timeout",
                 "-m", str(left), "-M", method, *(("-T", body_path) if body_path else ()), *config,
                 # As curl asks. nscurl can print nothing at all of a compressed reply that was cut off.
@@ -218,8 +245,6 @@ def _send(method: str, url: str, headers: Dict[str, str], body: Optional[str], m
             # Named so the server's logs tell nscurl's reports from curl's.
             args += ["-H", f"{name}: {value} nscurl" if name == "User-Agent" else f"{name}: {value}"]
         result = subprocess.run(args + [url], capture_output=True, timeout=timeout - (time.monotonic() - started))
-    except OSError:
-        return None
     finally:
         for path in own_paths:
             try:
@@ -238,7 +263,7 @@ def _send(method: str, url: str, headers: Dict[str, str], body: Optional[str], m
         code = re.search(r"Domain=NSURLErrorDomain Code=(-\d+)", error)
         # No error at all proves nothing: nscurl can be killed right after the backend took the request.
         if code and (code.group(1) in _NEVER_SENT or _CONNECT_TIMED_OUT in error):
-            return None
+            raise _NotAccepted(f"not sent ({code.group(1)})")
         return outcome(_CURL_NO_REPLY, "\n1 000" if connects else "\n000",
                        f"nscurl: no reply ({code.group(1) if code else 'no error given'})")
 
@@ -247,7 +272,7 @@ def _send(method: str, url: str, headers: Dict[str, str], body: Optional[str], m
         return outcome(0, code)
     if code[0] != "2":
         # Not accepted, even if the reply is cut off. Something may be refusing nscurl alone, so curl asks again.
-        return None
+        raise _NotAccepted(f"HTTP {code}")
     head, *rest = re.split(rb"\r?\n\r?\n", reply, maxsplit=1)
     text = b"".join(rest).decode("utf-8", "replace")
     # nscurl still prints the status of a reply it lost part or all of, and says so only for some 2xx.

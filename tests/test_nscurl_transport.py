@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest.mock import patch
@@ -171,10 +172,18 @@ class TestSendingWithNscurl(_ServerCase):
         return self.nscurl_runs(), [path.split("/")[2] for path in self.server.paths]
 
     def test_error_reports_go_out_once_with_nscurl(self):
-        for status in (200, 429):  # busy, which curl would not be spared either
-            with self.subTest(status=status):
+        for status, mode in ((200, ""), (429, ""), (429, "chunked, cut off")):  # busy, which curl would not be spared
+            with self.subTest(status=status, mode=mode), patch.dict(os.environ, {"STAND_IN_MODE": mode}):
                 self.server.usual, self.failed_hosts = (status, b'{"id": "1"}'), set()
                 self.assertEqual(self.error_report(), (2, ["1", "2"]))
+
+    def test_error_reports_sent_together_all_go_out_with_nscurl(self):
+        self.server.usual, self.failed_hosts = (200, b'{"id": "1"}'), set()
+        event = self.log.with_name("event")
+        event.write_text("{}")
+        with patch.object(nscurl, "_failed_error_hosts", set()), ThreadPoolExecutor(4) as pool:
+            sent = list(pool.map(lambda _: nscurl.send_error_report(self.url, {}, str(event), 5), range(8)))
+        self.assertEqual((sent, self.nscurl_runs()), ([True] * 8, 8))
 
     def test_error_reports_nscurl_cannot_send_go_out_with_curl(self):
         for mode, paths in (("-1004", ["1", "2"]), ("lost", ["1", "1", "2"])):

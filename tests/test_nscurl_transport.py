@@ -598,7 +598,7 @@ class TestAScanFollowsTheSwitch(_DrivesMain, unittest.TestCase):
     def test_a_scan_uses_nscurl_only_after_a_reply_that_allows_it(self):
         for reply, used in ((b'{"nscurl_enabled": true}', True), (b'{"status": "heartbeat_updated"}', False)):
             with self.subTest(reply=reply):
-                cache.remember_nscurl_enabled(False)  # as on a machine's first scan
+                cache.remember_nscurl_enabled(False)
                 backend, asked = _Server(reply), []
 
                 def usable(url):
@@ -639,9 +639,9 @@ class TestAScanFollowsTheSwitch(_DrivesMain, unittest.TestCase):
             backend.close()
             return [n for n in (0, 1) if n in asked]  # 0: the queued report, 1: the scan start
 
-        cache.remember_nscurl_enabled(False)
         on, off = b'{"nscurl_enabled": true}', b'{"status": "heartbeat_updated"}'
-        self.assertEqual(scan(on), [])  # the first scan on this machine
+        self.assertEqual(scan(off), [0, 1])  # the first scan on this machine
+        self.assertEqual(scan(on), [])
         self.assertEqual(scan(on), [0, 1])
         self.assertEqual(scan(off), [0, 1])  # switched off: this scan learns it from its own start
         self.assertEqual(scan(on), [])

@@ -5502,7 +5502,7 @@ def main():
             except Exception as fix_err:
                 logger.warning(f"Memory file fixes failed: {fix_err}")
 
-        if nscurl_transport.failure_reason:
+        if nscurl_transport.is_enabled() and nscurl_transport.failure_reason:
             report_to_sentry(
                 RuntimeError(f"The scan used curl instead of nscurl: {nscurl_transport.failure_reason}"),
                 {**sentry_ctx, "phase": "nscurl"}, level="warning",

@@ -753,6 +753,16 @@ class TestAScanFollowsTheSwitch(_DrivesMain, unittest.TestCase):
             told = [str(call.args[0]) for call in report.call_args_list if "nscurl" in str(call.args[0])]
             self.assertEqual(told, reasons)
 
+    def test_a_scan_told_that_nscurl_is_off_does_not_report_why_it_used_curl(self):
+        backend, report = _Server(b'{"nscurl_enabled": false}'), Mock()
+        self.addCleanup(backend.close)
+        with patch.object(nscurl, "failure_reason", None), patch.object(nscurl, "_failed", False), \
+                patch.object(nscurl, "_enabled", False), patch.object(nscurl, "usable", return_value=False), \
+                patch.object(nscurl, "_unsuitable", "a system proxy is set"):
+            self.run_main(backend=backend, patches=(patch.object(adm, "report_to_sentry", report),))
+            self.assertEqual(nscurl.failure_reason, "a system proxy is set")  # before the backend's answer
+        self.assertEqual([call for call in report.call_args_list if "nscurl" in str(call.args[0])], [])
+
     def test_a_crashed_or_stopped_scan_also_says_why_it_used_curl(self):
         def fail(*args):
             raise RuntimeError("made up")

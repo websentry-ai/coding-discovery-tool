@@ -900,8 +900,11 @@ class TestWhichMacsUseIt(unittest.TestCase):
         with patch.object(nscurl, "_system_proxy_configured", REAL_PROXY_CHECK), \
                 patch.object(nscurl.subprocess, "run", side_effect=nscurl.subprocess.TimeoutExpired("scutil", 2)):
             self.assertEqual(reason(), "the check failed (TimeoutExpired)")
-        with patch.dict(os.environ, {nscurl.CURL_ENV_NAMES[0]: "http://user:s3cret@proxy.example"}):
-            self.assertEqual(reason(), "curl has its own settings")
+        with patch.dict(os.environ, {"HTTPS_PROXY": "http://user:s3cret@proxy.example"}):
+            self.assertEqual(reason(), "curl has its own settings (HTTPS_PROXY)")
+            Path(self.home.name, ".curlrc").write_text("proxy-user = user:s3cret")
+            self.assertEqual(reason(), "curl has its own settings (HTTPS_PROXY, .curlrc)")
+        self.assertEqual(reason(), "curl has its own settings (.curlrc)")
         with patch.object(nscurl, "NSCURL_PATH", "/does/not/exist"):
             self.assertEqual(reason(), "nscurl is missing")
 

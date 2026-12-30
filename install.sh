@@ -22,7 +22,7 @@ REPO_URL="https://github.com/websentry-ai/coding-discovery-tool.git"
 # The rules of nscurl_transport.py, with the org's switch as the last scan saved it, on before the first.
 nscurl_usable() {
     [ "$(uname -s)" = "Darwin" ] && [ "$(uname -r | cut -d. -f1)" -ge 25 ] && [ -x /usr/bin/nscurl ] || return 1
-    [ -z "$https_proxy$HTTPS_PROXY$all_proxy$ALL_PROXY$CURL_CA_BUNDLE$SSL_CERT_FILE$SSL_CERT_DIR" ] || return 1
+    [ -z "$https_proxy$HTTPS_PROXY$all_proxy$ALL_PROXY$CURL_CA_BUNDLE$SSL_CERT_DIR" ] || return 1
     local folder file state=~/.unbound proxies
     # curl also looks in the account's own home, whatever HOME says.
     for folder in "$CURL_HOME" "$XDG_CONFIG_HOME" "$HOME" "$(unset HOME; echo ~)"; do

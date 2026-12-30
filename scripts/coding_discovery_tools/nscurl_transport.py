@@ -19,9 +19,9 @@ from typing import Dict, List, Optional
 from urllib.parse import urlsplit
 
 NSCURL_PATH = "/usr/bin/nscurl"
-# Settings curl follows and nscurl does not.
+# Settings curl follows and nscurl does not. SSL_CERT_FILE is fine: Apple's curl only adds it to what macOS trusts.
 CURL_ENV_NAMES = ("https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY",
-                  "CURL_CA_BUNDLE", "SSL_CERT_FILE", "SSL_CERT_DIR")
+                  "CURL_CA_BUNDLE", "SSL_CERT_DIR")
 CURLRC_PLACES = (("CURL_HOME", ".curlrc"), ("CURL_HOME", ".config/curlrc"), ("XDG_CONFIG_HOME", ".curlrc"),
                  ("XDG_CONFIG_HOME", "curlrc"), ("HOME", ".curlrc"), ("HOME", ".config/curlrc"))
 

@@ -866,6 +866,8 @@ class TestWhichMacsUseIt(unittest.TestCase):
         for name in nscurl.CURL_ENV_NAMES:
             with self.subTest(name=name), patch.dict(os.environ, {name: "custom"}):
                 self.assertFalse(self.usable())
+        with patch.dict(os.environ, {"SSL_CERT_FILE": "/company-ca.pem"}):
+            self.assertTrue(self.usable())
         with patch.object(nscurl, "_system_proxy_configured", return_value=True):
             self.assertFalse(self.usable())
         Path(self.home.name, ".curlrc").write_text("proxy = proxy.example")

@@ -4242,6 +4242,7 @@ def _process_usage() -> Dict[str, Optional[float]]:
 
 def main():
     """Main entry point for the script."""
+    nscurl_transport.reset()
     parser = argparse.ArgumentParser(description='AI Tools Discovery Script')
     parser.add_argument('--api-key', type=str, help='API key for authentication and report submission (or set UNBOUND_API_KEY env)')
     parser.add_argument('--domain', type=str, help='Domain of the backend to send the report to')

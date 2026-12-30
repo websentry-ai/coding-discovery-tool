@@ -15,7 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 from urllib.parse import urlsplit
 
 NSCURL_PATH = "/usr/bin/nscurl"
@@ -71,15 +71,15 @@ def follow_switch(scan_start_response: Dict) -> None:
         _enabled = False
 
 
-def _curl_configured() -> bool:
-    if any(os.environ.get(name) for name in CURL_ENV_NAMES):
-        return True
+def _curl_settings() -> List[str]:
+    """Names only: a proxy's value can hold a password."""
+    names = [name for name in CURL_ENV_NAMES if os.environ.get(name)]
     places = [os.path.join(os.environ[key], name) for key, name in CURLRC_PLACES if os.environ.get(key)]
     # curl also looks in the account's own home, which a managed run's HOME can differ from.
     import pwd  # not on Windows
     home = pwd.getpwuid(os.geteuid()).pw_dir
     places += [os.path.join(home, ".curlrc"), os.path.join(home, ".config/curlrc")]
-    return any(os.path.isfile(place) for place in places)
+    return names + [".curlrc"] if any(os.path.isfile(place) for place in places) else names
 
 
 def _system_proxy_configured() -> bool:
@@ -96,8 +96,9 @@ def usable(url: str) -> bool:
         if not (sys.platform == "darwin" and int(os.uname().release.split(".")[0]) >= 25
                 and url.startswith("https://")):
             return False
+        settings = _curl_settings()
         _unsuitable = ("nscurl is missing" if not os.access(NSCURL_PATH, os.X_OK)
-                       else "curl has its own settings" if _curl_configured()
+                       else f"curl has its own settings ({', '.join(settings)})" if settings
                        else "a system proxy is set" if _system_proxy_configured() else None)
     except Exception as error:
         _unsuitable = f"the check failed ({type(error).__name__})"

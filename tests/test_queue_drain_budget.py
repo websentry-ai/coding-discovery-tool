@@ -357,7 +357,7 @@ class _DrivesMain:
                     patch.object(adm, "AIToolsDetector", return_value=detector),
                     patch.object(adm, "get_all_users_linux", return_value=list(users)),
                     patch.object(adm, "get_user_info", return_value={}),
-                    patch.object(adm, "get_audit_user", Mock(return_value=None)),
+                    patch.object(adm, "resolve_system_user", Mock(return_value=(None, None))),
                     patch.object(adm, "report_to_sentry", Mock()),
                     patch.object(utils_mod, "_SENTRY_DSN", ""),
                     patch.object(sys, "argv", argv),

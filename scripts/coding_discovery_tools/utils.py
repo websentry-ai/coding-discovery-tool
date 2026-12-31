@@ -1491,6 +1491,7 @@ def send_scan_event(
     response: Optional[Dict] = None,
     reason: Optional[str] = None,
     capabilities: Optional[List[str]] = None,
+    system_user_kind: Optional[str] = None,
 ) -> Tuple[bool, bool]:
     """
     Send scan lifecycle event to backend (in_progress, completed, failed, skipped).
@@ -1538,6 +1539,8 @@ def send_scan_event(
 
     if system_user:
         payload["system_user"] = system_user
+        if system_user_kind == "console":
+            payload["system_user_kind"] = system_user_kind
 
     if home_user:
         payload["home_user"] = home_user

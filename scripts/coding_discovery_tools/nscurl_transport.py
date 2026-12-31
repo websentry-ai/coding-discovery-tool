@@ -11,6 +11,7 @@ import json
 import os
 import plistlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -20,8 +21,9 @@ from urllib.parse import urlsplit
 
 NSCURL_PATH = "/usr/bin/nscurl"
 # Settings curl follows and nscurl does not.
-CURL_ENV_NAMES = ("https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY",
-                  "CURL_CA_BUNDLE", "SSL_CERT_FILE", "SSL_CERT_DIR")
+CURL_ENV_NAMES = ("https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY")
+# Apple's curl only adds these to what macOS trusts; another curl may trust nothing else.
+CERT_ENV_NAMES = ("CURL_CA_BUNDLE", "SSL_CERT_FILE", "SSL_CERT_DIR")
 CURLRC_PLACES = (("CURL_HOME", ".curlrc"), ("CURL_HOME", ".config/curlrc"), ("XDG_CONFIG_HOME", ".curlrc"),
                  ("XDG_CONFIG_HOME", "curlrc"), ("HOME", ".curlrc"), ("HOME", ".config/curlrc"))
 
@@ -73,7 +75,8 @@ def follow_switch(scan_start_response: Dict) -> None:
 
 def _curl_settings() -> List[str]:
     """Names only: a proxy's value can hold a password."""
-    names = [name for name in CURL_ENV_NAMES if os.environ.get(name)]
+    blocking = CURL_ENV_NAMES + (() if shutil.which("curl") == "/usr/bin/curl" else CERT_ENV_NAMES)
+    names = [name for name in blocking if os.environ.get(name)]
     places = [os.path.join(os.environ[key], name) for key, name in CURLRC_PLACES if os.environ.get(key)]
     # curl also looks in the account's own home, which a managed run's HOME can differ from.
     import pwd  # not on Windows

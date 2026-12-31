@@ -866,6 +866,11 @@ class TestWhichMacsUseIt(unittest.TestCase):
         for name in nscurl.CURL_ENV_NAMES:
             with self.subTest(name=name), patch.dict(os.environ, {name: "custom"}):
                 self.assertFalse(self.usable())
+        for name in nscurl.CERT_ENV_NAMES:
+            for curl, expected in (("/usr/bin/curl", True), ("/opt/homebrew/bin/curl", False)):
+                with self.subTest(name=name, curl=curl), patch.dict(os.environ, {name: "/company-ca.pem"}), \
+                        patch.object(nscurl.shutil, "which", return_value=curl):
+                    self.assertEqual(self.usable(), expected)
         with patch.object(nscurl, "_system_proxy_configured", return_value=True):
             self.assertFalse(self.usable())
         Path(self.home.name, ".curlrc").write_text("proxy = proxy.example")
